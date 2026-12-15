@@ -28,6 +28,10 @@ pub fn stock_inner(z: f64, inner: Option<f64>) -> Mesh {
         quad(&mut faces, t);
         quad(&mut faces, [b[3], b[2], b[1], b[0]]);
     }
+    from_faces(faces)
+}
+
+fn from_faces(faces: Vec<Triangle>) -> Mesh {
     let mut stl = vec![0; 80];
     stl.extend((faces.len() as u32).to_le_bytes());
     for face in faces {
@@ -38,4 +42,20 @@ pub fn stock_inner(z: f64, inner: Option<f64>) -> Mesh {
         stl.extend([0; 2]);
     }
     Mesh::from_stl(&stl).unwrap()
+}
+
+// The fixtures are convex or star-shaped about the origin of the cap fan.
+#[allow(dead_code)]
+pub fn prism(points: &[[f64; 2]]) -> Mesh {
+    let at = |i: usize, z: f64| [points[i][0], points[i][1], z];
+    let mut faces = Vec::new();
+    for i in 0..points.len() {
+        let j = (i + 1) % points.len();
+        quad(&mut faces, [at(i, 0.), at(j, 0.), at(j, 2.), at(i, 2.)]);
+    }
+    for i in 1..points.len() - 1 {
+        faces.push([at(0, 2.), at(i, 2.), at(i + 1, 2.)]);
+        faces.push([at(0, 0.), at(i + 1, 0.), at(i, 0.)]);
+    }
+    from_faces(faces)
 }

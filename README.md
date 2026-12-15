@@ -9,7 +9,7 @@ python scripts/fixtures.py fixtures
 cargo run --manifest-path app/Cargo.toml --locked -- fixtures/hole.stl
 ```
 
-Su Windows puoi usare `py -3` invece di `python`. Premi **Affetta modello**, regola lo zoom e passa tra gli strati. **Salva G-code** crea un nuovo file di simulazione; non sovrascrive i file esistenti. Puoi provare anche `cube.stl` e `thin-wall.stl` (quest'ultimo viene rifiutato con larghezza 0,40 mm).
+Su Windows puoi usare `py -3` invece di `python`. Premi **Affetta modello**, regola lo zoom e passa tra gli strati. **Salva G-code** crea un nuovo file di simulazione; non sovrascrive i file esistenti. Puoi provare anche `triangle.stl`, `cube.stl` e `thin-wall.stl` (quest'ultimo viene rifiutato con larghezza 0,40 mm).
 
 Senza desktop, per provare direttamente il core:
 ```sh
@@ -18,7 +18,7 @@ cargo run --locked --quiet --example inspect -- fixtures/hole.stl > hole.simulat
 ```
 
 ## Limiti
-L'import accetta STL ASCII e binario di mesh chiuse orientate; il primo generatore di percorsi supporta un solo modello con sezioni rettangolari e fori rettangolari separati. Usa un perimetro e riempimento rettilineo pieno. L'anteprima a strati e l'export leggono lo stesso insieme di movimenti. Il G-code contiene movimenti dimostrativi, **non è pronto per la stampa**: non include un preset hardware con avvio, homing, temperature, retrazioni o verifica su una stampante. Non inviarlo a una macchina.
+L'import accetta STL ASCII e binario di mesh chiuse orientate; il generatore di percorsi supporta sezioni convesse singole fino a 256 vertici, oltre a sezioni rettangolari con eventuali fori rettangolari separati. Le sezioni concave e i fori non rettangolari non sono ancora supportati. Usa un perimetro e riempimento rettilineo pieno. L'anteprima a strati e l'export leggono lo stesso insieme di movimenti. Il G-code contiene movimenti dimostrativi, **non è pronto per la stampa**: non include un preset hardware con avvio, homing, temperature, retrazioni o verifica su una stampante. Non inviarlo a una macchina.
 
 Il supporto più ampio alla geometria e ai preset viene prima di Bambu Connect. Per Bambu Lab si prevede l'integrazione ufficiale, senza API private.
 

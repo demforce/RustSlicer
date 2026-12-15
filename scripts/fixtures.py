@@ -23,6 +23,19 @@ def write(path, lo, hi, hole=None, height=2.0):
     if not hole:
         quad(*top)
         quad(*reversed(base))
+
+    write_faces(path, faces)
+
+def triangle(path):
+    base = [(10, 10, 0), (18, 10, 0), (10, 18, 0)]
+    top = [(x, y, 2) for x, y, _ in base]
+    faces = [tuple(reversed(base)), tuple(top)]
+    for i in range(3):
+        j = (i + 1) % 3
+        faces.extend([(base[i], base[j], top[j]), (base[i], top[j], top[i])])
+    write_faces(path, faces)
+
+def write_faces(path, faces):
     with path.open("wb") as stream:
         stream.write(b"Offline reference STL".ljust(80, b"\0"))
         stream.write(struct.pack("<I", len(faces)))
@@ -32,6 +45,7 @@ def write(path, lo, hi, hole=None, height=2.0):
 if __name__ == "__main__":
     root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "fixtures")
     root.mkdir(exist_ok=True, parents=True)
+    triangle(root / "triangle.stl")
     write(root / "cube.stl", 10, 18)
     write(root / "hole.stl", 10, 18, (12, 16))
     write(root / "thin-wall.stl", 10, 18, (10.3, 17.7))

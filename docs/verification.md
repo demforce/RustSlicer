@@ -15,3 +15,6 @@ python scripts/compare_reference.py cube.simulation.gcode ref/plate_1.gcode
 
 ### Baseline effettiva e controllo pareti
 Il blocco di configurazione nei G-code di riferimento riporta: ugello 0,40 mm, Arachne, rilevamento pareti sottili disattivato, feature minima 25%, larghezza minima del cordone 85% anche al primo strato; larghezza della linea del primo strato automatica. Con `--wall-generator=arachne --detect-thin-wall=0` il caso da 0,30 mm genera 10 layer; con `--wall-generator=classic --detect-thin-wall=0` è rifiutato per primo strato vuoto. Il pezzo di controllo con foro genera 10 layer con entrambi i generatori. Nel G-code Rust del foro, un controllo indipendente delle 700 traiettorie non trova incroci tra le 380 estrusioni e l'interno del foro; 219 traiettorie di solo spostamento lo attraversano, come consentito.
+
+## Sezioni convesse singole
+Il prisma triangolare STL generato da `scripts/fixtures.py` produce 10 strati a 0,20 mm via `examples/inspect.rs`. Un controllo indipendente sui movimenti esportati verifica entrambi gli estremi di ciascuna estrusione rispetto ai tre bordi interni del triangolo. I test coprono anche un quadrato ruotato, la diagnostica per un triangolo troppo piccolo per il perimetro e il rifiuto di una sezione concava. Restano invariati i tre STL rettangolari di riferimento.

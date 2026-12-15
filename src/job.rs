@@ -1,4 +1,5 @@
 use crate::{
+    convex::{ConvexSection, horizontal_span},
     mesh::Mesh,
     slice::{Point2, Volume, contours},
 };
@@ -37,10 +38,10 @@ struct Rect {
     hole: bool,
 }
 
-const UNSUPPORTED: &str =
-    "Questa versione esporta solo sezioni rettangolari con eventuali fori rettangolari separati.";
+const UNSUPPORTED: &str = "Questa versione supporta sezioni convesse singole o sezioni rettangolari con fori rettangolari separati.";
 const TOO_THIN: &str = "Una parete è troppo sottile per la larghezza di estrusione selezionata.";
 const MAX_MOVES: usize = 1_000_000;
+const TOO_MANY_MOVES: &str = "Troppi movimenti per questa versione.";
 impl Rect {
     fn from_ring(ring: &[Point2]) -> Result<Self, String> {
         if ring.len() != 5 {
@@ -121,6 +122,18 @@ impl Job {
         let mut last = [0., 0.];
         let mut total = 0usize;
         for layer in geometry {
+            if let [ring] = layer.contours.as_slice()
+                && Rect::from_ring(ring).is_err()
+            {
+                let moves = convex_moves(ring, s.width, &mut last, MAX_MOVES - total)?;
+                total += moves.len();
+                layers.push(PrintLayer {
+                    z: layer.top,
+                    thickness: layer.thickness,
+                    moves,
+                });
+                continue;
+            }
             let rects = layer
                 .contours
                 .iter()
@@ -175,9 +188,12 @@ impl Job {
                         left = left.max(b);
                     }
                     if total + moves.len() > MAX_MOVES {
-                        return Err("Troppi movimenti per questa versione.".into());
+                        return Err(TOO_MANY_MOVES.into());
                     }
                 }
+            }
+            if total + moves.len() > MAX_MOVES {
+                return Err(TOO_MANY_MOVES.into());
             }
             total += moves.len();
             layers.push(PrintLayer {
@@ -215,6 +231,41 @@ impl Job {
         code
     }
 }
+fn convex_moves(
+    ring: &[Point2],
+    width: f64,
+    last: &mut Point2,
+    budget: usize,
+) -> Result<Vec<Move>, String> {
+    let section = ConvexSection::from_ring(ring).ok_or(UNSUPPORTED)?;
+    let shell = section.inset(width / 2.).ok_or(TOO_THIN)?;
+    let mut moves = Vec::new();
+    append(&mut moves, last, shell[0], false);
+    for dest in shell.iter().skip(1).chain(&shell[..1]) {
+        append(&mut moves, last, *dest, true);
+    }
+    if moves.len() > budget {
+        return Err(TOO_MANY_MOVES.into());
+    }
+    if let Some(fill) = section.inset(width) {
+        let bottom = fill.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+        let top = fill.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+        let rows = ((top - bottom) / width).ceil() as usize;
+        let pitch = (top - bottom) / rows as f64;
+        for i in 0..rows {
+            let y = bottom + (i as f64 + 0.5) * pitch;
+            if let Some((x0, x1)) = horizontal_span(&fill, y) {
+                append(&mut moves, last, [x0, y], false);
+                append(&mut moves, last, [x1, y], true);
+                if moves.len() > budget {
+                    return Err(TOO_MANY_MOVES.into());
+                }
+            }
+        }
+    }
+    Ok(moves)
+}
+
 fn append(out: &mut Vec<Move>, last: &mut Point2, to: Point2, extrude: bool) {
     if *last != to {
         out.push(Move {
