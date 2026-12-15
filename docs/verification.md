@@ -1,0 +1,17 @@
+# Verifica iniziale
+- Rust 1.91.1, Linux. Test core e desktop; test dell'interfaccia egui in un contesto headless con tessellazione della schermata iniziale e di due layer. Non equivale a un collaudo interattivo su hardware GPU. Build desktop Linux; Windows/macOS non verificati.
+- Baseline: AppImage ufficiale OrcaSlicer v2.5.4 per Linux x86_64, SHA-256 verificato contro il metadato dell'asset GitHub prima dell'estrazione. Usata in modalità CLI offline solo su STL sintetici originali.
+- Con condizioni allineate (altezza iniziale e ordinaria 0,20 mm; larghezza parete esterna 0,40 mm), il cubo e il rettangolo con foro producono entrambi 10 strati in Rust e in Orca. Il primo strato presenta lo stesso ingombro esterno dei percorsi (7,60 × 7,60 mm). I test Rust verificano separatamente che il foro non riceva estrusione; non si afferma che tutti i percorsi interni coincidano.
+- Parete di 0,30 mm: Orca genera 10 strati, il prototipo Rust la rifiuta con una diagnostica e non emette G-code. Non interoperabile con tutti i modelli.
+
+Comando di riferimento, per ogni fixture:
+```sh
+OrcaSlicer --slice 0 --export-statistics --outputdir ref \
+  --layer-height=0.2 --initial-layer-print-height=0.2 \
+  --outer-wall-line-width=0.4 --use-relative-e-distances=0 fixtures/cube.stl
+cargo run --locked --quiet --example inspect -- fixtures/cube.stl > cube.simulation.gcode
+python scripts/compare_reference.py cube.simulation.gcode ref/plate_1.gcode
+```
+
+### Baseline effettiva e controllo pareti
+Il blocco di configurazione nei G-code di riferimento riporta: ugello 0,40 mm, Arachne, rilevamento pareti sottili disattivato, feature minima 25%, larghezza minima del cordone 85% anche al primo strato; larghezza della linea del primo strato automatica. Con `--wall-generator=arachne --detect-thin-wall=0` il caso da 0,30 mm genera 10 layer; con `--wall-generator=classic --detect-thin-wall=0` è rifiutato per primo strato vuoto. Il pezzo di controllo con foro genera 10 layer con entrambi i generatori. Nel G-code Rust del foro, un controllo indipendente delle 700 traiettorie non trova incroci tra le 380 estrusioni e l'interno del foro; 219 traiettorie di solo spostamento lo attraversano, come consentito.

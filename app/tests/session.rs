@@ -1,0 +1,44 @@
+use orca_rust_core::{job::Settings, slice::Volume};
+use orca_rust_desktop::Session;
+#[path = "../../tests/support/mod.rs"]
+mod support;
+const SETTINGS: Settings = Settings {
+    volume: Volume {
+        x: 100.,
+        y: 100.,
+        z: 100.,
+    },
+    position: [10., 10.],
+    height: 0.2,
+    width: 0.4,
+};
+fn stl() -> Vec<u8> {
+    let mesh = support::stock(2., true);
+    let mut out = vec![0; 80];
+    out.extend((mesh.face_count() as u32).to_le_bytes());
+    for face in mesh.triangles() {
+        out.extend([0; 12]);
+        for x in face.iter().flatten() {
+            out.extend((*x as f32).to_le_bytes());
+        }
+        out.extend([0; 2]);
+    }
+    out
+}
+#[test]
+fn replacing_or_moving_a_model_invalidates_the_prepared_export() {
+    let mut session = Session::new(SETTINGS);
+    assert!(session.prepare().is_err());
+    session.import(&stl()).unwrap();
+    session.prepare().unwrap();
+    assert!(session.job().is_some());
+    session.set_settings(Settings {
+        position: [20., 20.],
+        ..SETTINGS
+    });
+    assert!(session.job().is_none());
+    session.prepare().unwrap();
+    assert!(session.import(b"not an STL").is_err());
+    assert!(session.mesh().is_none());
+    assert!(session.job().is_none());
+}
