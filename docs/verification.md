@@ -18,3 +18,11 @@ Il blocco di configurazione nei G-code di riferimento riporta: ugello 0,40 mm, A
 
 ## Sezioni convesse singole
 Il prisma triangolare STL generato da `scripts/fixtures.py` produce 10 strati a 0,20 mm via `examples/inspect.rs`. Un controllo indipendente sui movimenti esportati verifica entrambi gli estremi di ciascuna estrusione rispetto ai tre bordi interni del triangolo. I test coprono anche un quadrato ruotato, la diagnostica per un triangolo troppo piccolo per il perimetro e il rifiuto di una sezione concava. Restano invariati i tre STL rettangolari di riferimento.
+
+## Viewport 3D wgpu
+La mesh (triangoli) e i percorsi (linee a Z reale) passano al vertex shader in coordinate mondo; egui usa un allegato di profondità a 24 bit. La prova offscreen usa la stessa integrazione wgpu/egui dell'app; legge i pixel a destra e sinistra di due superfici inclinate, invertendo l'ordine di disegno, e verifica la vista dopo rotazione e ridimensionamento. Il test desktop esercita i controlli in egui e verifica che gli estremi dei percorsi coincidano con quelli usati dall'export. Linux: adapter Mesa llvmpipe (Cpu, GL), non una GPU fisica. Resta da verificare su acceleratore fisico con finestra interattiva (Linux/Windows/macOS).
+
+Per richiedere che il test offscreen venga effettivamente eseguito anche su una macchina senza display:
+```sh
+EGL_PLATFORM=surfaceless ORCA_REQUIRE_WGPU_TEST=1 cargo test --manifest-path app/Cargo.toml --locked -- --nocapture
+```

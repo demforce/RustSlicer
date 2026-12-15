@@ -9,7 +9,7 @@ python scripts/fixtures.py fixtures
 cargo run --manifest-path app/Cargo.toml --locked -- fixtures/hole.stl
 ```
 
-Su Windows puoi usare `py -3` invece di `python`. Premi **Affetta modello**, regola lo zoom e passa tra gli strati. **Salva G-code** crea un nuovo file di simulazione; non sovrascrive i file esistenti. Puoi provare anche `triangle.stl`, `cube.stl` e `thin-wall.stl` (quest'ultimo viene rifiutato con larghezza 0,40 mm).
+Su Windows puoi usare `py -3` invece di `python`. Premi **Affetta modello**, regola lo zoom e passa tra gli strati. Nella vista 3D trascina con il tasto sinistro per orbitare, con il destro o centrale per spostare la vista e usa la rotella per lo zoom. **Dall’alto** riallinea l’orientamento della vista. **Salva G-code** crea un nuovo file di simulazione; non sovrascrive i file esistenti. Puoi provare anche `triangle.stl`, `cube.stl` e `thin-wall.stl` (quest'ultimo viene rifiutato con larghezza 0,40 mm).
 
 Senza desktop, per provare direttamente il core:
 ```sh

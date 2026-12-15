@@ -1717,8 +1717,10 @@ version = "0.1.0"
 name = "orca-rust-desktop"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "eframe",
  "orca-rust-core",
+ "pollster",
  "wgpu",
 ]
 
