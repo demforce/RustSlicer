@@ -131,11 +131,89 @@ fn triangle_that_cannot_fit_a_perimeter_is_rejected() {
     assert!(result.unwrap_err().contains("troppo sottile"));
 }
 
+fn split_at_axes(m: &orca_rust_core::job::Move, x: f64, y: f64) -> Vec<[f64; 2]> {
+    let [a, b] = [m.from, m.to];
+    let mut t = vec![0., 1.];
+    for (i, threshold) in [x, y].into_iter().enumerate() {
+        let crossing = (threshold - a[i]) / (b[i] - a[i]);
+        if (0. ..=1.).contains(&crossing) {
+            t.push(crossing);
+        }
+    }
+    t.sort_by(f64::total_cmp);
+    let midpoints = t.windows(2).map(|p| (p[0] + p[1]) / 2.).collect::<Vec<_>>();
+    t.into_iter()
+        .chain(midpoints)
+        .map(|t| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t])
+        .collect()
+}
+
 #[test]
-fn unsupported_concavity_is_not_silently_filled() {
-    let result = Job::prepare(
-        &support::prism(&[[0., 0.], [8., 0.], [8., 3.], [3., 3.], [3., 8.], [0., 8.]]),
+fn concave_prism_keeps_infill_and_perimeters_out_of_the_notch() {
+    let mesh = support::prism(&[[0., 0.], [8., 0.], [8., 3.], [3., 3.], [3., 8.], [0., 8.]]);
+    let job = Job::prepare(&mesh, SETTINGS).unwrap();
+    assert_eq!(job.layers().len(), 10);
+    for layer in job.layers() {
+        let paths = layer.moves.iter().filter(|m| m.extrude).collect::<Vec<_>>();
+        assert!(paths.len() > 15);
+        assert!(paths.iter().any(|m| m.to[0] > 17.));
+        assert!(paths.iter().any(|m| m.to[1] > 17.));
+        for p in paths.into_iter().flat_map(|m| split_at_axes(m, 13., 13.)) {
+            assert!(p[0] <= 13.000001 || p[1] <= 13.000001, "{p:?} in notch");
+        }
+    }
+}
+
+#[test]
+fn diamond_hole_is_kept_clear_even_where_a_segment_could_cross_it() {
+    let job = Job::prepare(
+        &support::from_faces(support::diamond_hole_faces()),
         SETTINGS,
-    );
-    assert!(result.unwrap_err().contains("convesse"));
+    )
+    .unwrap();
+    for layer in job.layers() {
+        let mut paths = layer.moves.iter().filter(|m| m.extrude).peekable();
+        assert!(paths.peek().is_some());
+        // Along a segment the L1 distance is piecewise linear, with breakpoints on those axes.
+        assert!(
+            paths
+                .flat_map(|m| split_at_axes(m, 14., 14.))
+                .all(|p| (p[0] - 14.).abs() + (p[1] - 14.).abs() > 2.01)
+        );
+    }
+}
+
+#[test]
+fn material_island_inside_hole_stays_separate() {
+    let mut faces = support::diamond_hole_faces();
+    faces.extend(support::prism_faces(&[
+        [3.5, 3.5],
+        [4.5, 3.5],
+        [4.5, 4.5],
+        [3.5, 4.5],
+    ]));
+    let job = Job::prepare(&support::from_faces(faces), SETTINGS).unwrap();
+    for layer in job.layers() {
+        let island = |p: [f64; 2]| p.into_iter().all(|v| (13.5..=14.5).contains(&v));
+        let paths = layer.moves.iter().filter(|m| m.extrude).collect::<Vec<_>>();
+        assert!(paths.iter().any(|m| island(m.from) && island(m.to)));
+        for m in paths {
+            if island(m.from) && island(m.to) {
+                continue;
+            }
+            assert!(
+                split_at_axes(m, 14., 14.)
+                    .into_iter()
+                    .all(|p| (p[0] - 14.).abs() + (p[1] - 14.).abs() > 2.01)
+            );
+        }
+    }
+}
+
+#[test]
+fn polygon_layer_rejects_an_isolated_component_that_disappears_at_shell_offset() {
+    let mut faces = support::diamond_hole_faces();
+    faces.extend(support::prism_faces(&[[9., 0.], [9.5, 0.], [9., 0.5]]));
+    let error = Job::prepare(&support::from_faces(faces), SETTINGS).unwrap_err();
+    assert!(error.contains("troppo sottile"), "{error}");
 }

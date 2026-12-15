@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub type Point2 = [f64; 2];
 type Grid = [i64; 2];
-const SCALE: f64 = 1_000_000.;
+pub(crate) const SCALE: f64 = 1_000_000.;
 const MAX_TRIANGLE_LAYER_PAIRS: usize = 30_000_000;
 const MAX_LAYERS: usize = 5_000;
 const SHAPE_ERROR: &str = "Contorni ambigui o aperti: slicing interrotto.";

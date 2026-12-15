@@ -35,6 +35,34 @@ def triangle(path):
         faces.extend([(base[i], base[j], top[j]), (base[i], top[j], top[i])])
     write_faces(path, faces)
 
+def concave(path):
+    xy = [(10, 10), (18, 10), (18, 13), (13, 13), (13, 18), (10, 18)]
+    points = [[(*p, z) for p in xy] for z in [0, 2]]
+    base, top = points
+    faces = []
+    for i, a in enumerate(base):
+        j = (i + 1) % len(xy)
+        faces.extend([(a, base[j], top[j]), (a, top[j], top[i])])
+    for i in range(1, len(xy) - 1):
+        faces.extend([(base[0], base[i + 1], base[i]), (top[0], top[i], top[i + 1])])
+    write_faces(path, faces)
+
+def diamond_hole(path):
+    outer = [(10, 10), (18, 10), (18, 18), (10, 18)]
+    inner = [(14, 12), (16, 14), (14, 16), (12, 14)]
+    faces = []
+    def quad(vertices, zs):
+        a, b, c, d = [(*xy, z) for xy, z in zip(vertices, zs)]
+        faces.extend([(a, b, c), (a, c, d)])
+    for i in range(4):
+        j = (i + 1) % 4
+        a, b, c, d = outer[i], outer[j], inner[i], inner[j]
+        quad([a, b, b, a], [0, 0, 2, 2])
+        quad([d, c, c, d], [0, 0, 2, 2])
+        quad([a, b, d, c], [2, 2, 2, 2])
+        quad([b, a, c, d], [0, 0, 0, 0])
+    write_faces(path, faces)
+
 def write_faces(path, faces):
     with path.open("wb") as stream:
         stream.write(b"Offline reference STL".ljust(80, b"\0"))
@@ -46,6 +74,8 @@ if __name__ == "__main__":
     root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "fixtures")
     root.mkdir(exist_ok=True, parents=True)
     triangle(root / "triangle.stl")
+    concave(root / "concave-l.stl")
+    diamond_hole(root / "diamond-hole.stl")
     write(root / "cube.stl", 10, 18)
     write(root / "hole.stl", 10, 18, (12, 16))
     write(root / "thin-wall.stl", 10, 18, (10.3, 17.7))

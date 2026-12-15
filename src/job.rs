@@ -1,6 +1,7 @@
 use crate::{
     convex::{ConvexSection, horizontal_span},
     mesh::Mesh,
+    polygon::{RASTER_BUDGET, moves_for_layer},
     slice::{Point2, Volume, contours},
 };
 use std::{f64::consts::PI, fmt::Write};
@@ -38,14 +39,14 @@ struct Rect {
     hole: bool,
 }
 
-const UNSUPPORTED: &str = "Questa versione supporta sezioni convesse singole o sezioni rettangolari con fori rettangolari separati.";
-const TOO_THIN: &str = "Una parete è troppo sottile per la larghezza di estrusione selezionata.";
+pub(crate) const TOO_THIN: &str =
+    "Una parete è troppo sottile per la larghezza di estrusione selezionata.";
 const MAX_MOVES: usize = 1_000_000;
-const TOO_MANY_MOVES: &str = "Troppi movimenti per questa versione.";
+pub(crate) const TOO_MANY_MOVES: &str = "Troppi movimenti per questa versione.";
 impl Rect {
-    fn from_ring(ring: &[Point2]) -> Result<Self, String> {
+    fn from_ring(ring: &[Point2]) -> Option<Self> {
         if ring.len() != 5 {
-            return Err(UNSUPPORTED.into());
+            return None;
         }
         let corners = &ring[..4];
         let l = corners.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
@@ -67,13 +68,13 @@ impl Rect {
                 .windows(2)
                 .any(|p| (p[0][0] == p[1][0]) == (p[0][1] == p[1][1]))
         {
-            return Err(UNSUPPORTED.into());
+            return None;
         }
         let sum = ring
             .windows(2)
             .map(|p| p[0][0] * p[1][1] - p[0][1] * p[1][0])
             .sum::<f64>();
-        Ok(Self {
+        Some(Self {
             l,
             b,
             r,
@@ -121,11 +122,40 @@ impl Job {
         let mut layers = Vec::new();
         let mut last = [0., 0.];
         let mut total = 0usize;
+        let mut raster_budget = RASTER_BUDGET;
         for layer in geometry {
-            if let [ring] = layer.contours.as_slice()
-                && Rect::from_ring(ring).is_err()
-            {
-                let moves = convex_moves(ring, s.width, &mut last, MAX_MOVES - total)?;
+            let rects = layer
+                .contours
+                .iter()
+                .map(|c| Rect::from_ring(c))
+                .collect::<Option<Vec<_>>>();
+            let rectangular = rects.and_then(|rects| {
+                if rects.is_empty() || rects.len() > 32 {
+                    return None;
+                }
+                let shell = rects
+                    .iter()
+                    .map(|r| r.shrink(s.width / 2.))
+                    .collect::<Vec<_>>();
+                validate_layout(&shell).ok().map(|()| (rects, shell))
+            });
+            let Some((rects, shell)) = rectangular else {
+                let moves = if let [ring] = layer.contours.as_slice()
+                    && let Some(section) = ConvexSection::from_ring(ring)
+                {
+                    convex_moves(&section, s.width, &mut last, MAX_MOVES - total)?
+                } else {
+                    if layer.contours.is_empty() {
+                        return Err("Lo strato non contiene una sezione stampabile.".into());
+                    }
+                    moves_for_layer(
+                        &layer.contours,
+                        s.width,
+                        &mut last,
+                        MAX_MOVES - total,
+                        &mut raster_budget,
+                    )?
+                };
                 total += moves.len();
                 layers.push(PrintLayer {
                     z: layer.top,
@@ -133,20 +163,7 @@ impl Job {
                     moves,
                 });
                 continue;
-            }
-            let rects = layer
-                .contours
-                .iter()
-                .map(|c| Rect::from_ring(c))
-                .collect::<Result<Vec<_>, _>>()?;
-            if rects.is_empty() || rects.len() > 32 {
-                return Err(UNSUPPORTED.into());
-            }
-            let shell = rects
-                .iter()
-                .map(|r| r.shrink(s.width / 2.))
-                .collect::<Vec<_>>();
-            validate_layout(&shell)?;
+            };
             let mut moves = Vec::new();
             for r in shell {
                 let p = r.outline();
@@ -232,12 +249,11 @@ impl Job {
     }
 }
 fn convex_moves(
-    ring: &[Point2],
+    section: &ConvexSection<'_>,
     width: f64,
     last: &mut Point2,
     budget: usize,
 ) -> Result<Vec<Move>, String> {
-    let section = ConvexSection::from_ring(ring).ok_or(UNSUPPORTED)?;
     let shell = section.inset(width / 2.).ok_or(TOO_THIN)?;
     let mut moves = Vec::new();
     append(&mut moves, last, shell[0], false);
@@ -266,7 +282,7 @@ fn convex_moves(
     Ok(moves)
 }
 
-fn append(out: &mut Vec<Move>, last: &mut Point2, to: Point2, extrude: bool) {
+pub(crate) fn append(out: &mut Vec<Move>, last: &mut Point2, to: Point2, extrude: bool) {
     if *last != to {
         out.push(Move {
             from: *last,

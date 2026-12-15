@@ -26,3 +26,6 @@ Per richiedere che il test offscreen venga effettivamente eseguito anche su una 
 ```sh
 EGL_PLATFORM=surfaceless ORCA_REQUIRE_WGPU_TEST=1 cargo test --manifest-path app/Cargo.toml --locked -- --nocapture
 ```
+
+## Poligoni concavi, fori angolati e isole
+Con OrcaSlicer v2.5.4, altezza ordinaria/iniziale 0,20 mm e larghezza esterna 0,40 mm, i due STL originali `concave-l.stl` e `diamond-hole.stl` producono ciascuno 10 strati e un ingombro esterno 7,60 × 7,60 mm in entrambe le versioni. Non è un confronto di tutti i percorsi o delle quantità estruse. `scripts/check_polygon_export.py` verifica il G-code Rust reale: 240 estrusioni per la L e 380 per il foro; nessuna entra nella rientranza o nel foro. I test Rust verificano inoltre un'isola di materiale dentro il foro e il rifiuto di un componente isolato troppo sottile.
