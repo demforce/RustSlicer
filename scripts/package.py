@@ -31,6 +31,9 @@ def notices(target):
         for path in sorted(files):
             text = path.read_text(encoding="utf-8", errors="replace").strip()
             licenses.setdefault(text, []).append(name)
+    for path in sorted((ROOT / "app/assets").rglob("*.txt")):
+        licenses.setdefault(path.read_text(encoding="utf-8").strip(), []).append(
+            str(path.relative_to(ROOT)))
     for text, owners in licenses.items():
         result.append("\n" + ", ".join(owners) + "\n\n" + text)
     return "\n".join(result) + "\n"
@@ -60,7 +63,9 @@ def package(binary, target):
         # Keep corresponding source alongside the binaries, even for offline copies.
         source = app / "source"
         for pattern in ("Cargo.*", "src/**/*.rs", "tests/**/*.rs", "tests/support/*.txt",
-                        "examples/*.rs", "app/Cargo.*", "app/src/*.rs", "app/tests/*.rs",
+                        "examples/*.rs", "app/Cargo.*", "app/src/**/*.rs", "app/tests/*.rs",
+                        "rust-toolchain.toml", "app/assets/**/*.txt", "app/assets/**/*.ttf",
+                        "app/assets/README.md",
                         "scripts/*.py", "samples/*.stl", "LICENSE", "docs/portable.txt",
                         "docs/development.md"):
             for path in ROOT.glob(pattern):

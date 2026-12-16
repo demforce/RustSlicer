@@ -81,13 +81,22 @@ impl Player {
         }
         let x = |time| bar.left() + bar.width() * (time / sim.duration()) as f32;
         let painter = u.painter();
-        painter.rect_filled(bar, 3., ui::Color32::from_gray(75));
+        painter.rect_filled(bar, 3., solidcraft_theme::Tokens::get().border);
         let cursor = x(self.time);
         painter.rect_filled(
             ui::Rect::from_min_max(bar.min, ui::pos2(cursor, bar.bottom())),
             3.,
             super::ACCENT,
         );
+        let t = solidcraft_theme::Tokens::get();
+        for layer in (1..sim.layer_count()).step_by(sim.layer_count().div_ceil(100)) {
+            let at = x(sim.start_time(sim.layer_steps(layer).start));
+            painter.vline(
+                at,
+                rect.top() + 2. ..=rect.bottom() - 2.,
+                ui::Stroke::new(1., t.text_dim),
+            );
+        }
         let mut last = -1.;
         for a in sim.alerts() {
             let pos = x(a.time);
@@ -102,7 +111,7 @@ impl Player {
     pub fn controls(&mut self, u: &mut ui::Ui, sim: &Simulation) {
         let now = u.input(|i| i.time);
         self.tick(now, sim);
-        let key = |k| !u.ctx().wants_keyboard_input() && u.input(|i| i.key_pressed(k));
+        let key = |k| !u.ctx().egui_wants_keyboard_input() && u.input(|i| i.key_pressed(k));
         if key(ui::Key::Space) {
             self.toggle(now, sim);
         }
@@ -115,26 +124,42 @@ impl Player {
 
         self.track(u, sim);
         u.horizontal_wrapped(|u| {
-            if u.button("Inizio").clicked() {
+            let mut transport = |what: &str, label: &str| {
+                let (rect, response) =
+                    u.allocate_exact_size(ui::vec2(28., 24.), ui::Sense::click());
+                let t = solidcraft_theme::Tokens::get();
+                if response.hovered() {
+                    u.painter().rect_filled(rect, t.radius_sm, t.hover);
+                }
+                solidcraft_ui_kit::icons::glyphs::transport_glyph(
+                    u.painter(),
+                    rect.center(),
+                    what,
+                    t.text,
+                );
+                response.on_hover_text(label).clicked()
+            };
+            if transport("first", "Inizio") {
                 self.seek(0., sim);
             }
-            if u.button("−1 fot.").clicked() {
+            if transport("back", "Indietro di un fotogramma") {
                 self.seek(self.time - FRAME, sim);
             }
-            let label = if self.last_tick.is_some() {
-                "Pausa"
+            let (action, label) = if self.last_tick.is_some() {
+                ("pause", "Pausa")
             } else {
-                "Riproduci"
+                ("play", "Riproduci")
             };
-            if u.button(label).clicked() {
+            if transport(action, label) {
                 self.toggle(now, sim);
             }
-            if u.button("+1 fot.").clicked() {
+            if transport("forward", "Avanti di un fotogramma") {
                 self.seek(self.time + FRAME, sim);
             }
-            if u.button("Fine").clicked() {
+            if transport("last", "Fine") {
                 self.seek(sim.duration(), sim);
             }
+            u.separator();
             ui::ComboBox::from_id_salt("speed")
                 .width(66.)
                 .selected_text(format!("{}×", self.rate))
@@ -156,9 +181,25 @@ impl Player {
             u.label(format!("/ {}", sim.layer_count()));
             let frame = sim.frame(self.time);
             let [x, y, z] = frame.position;
-            u.monospace(format!("X{x:.2}  Y{y:.2}  Z{z:.3} mm"));
+            let t = solidcraft_theme::Tokens::get();
+            u.separator();
+            for (name, value, color) in [
+                ("X", format!("{x:.2}"), t.axis_x),
+                ("Y", format!("{y:.2}"), t.axis_y),
+                ("Z", format!("{z:.3}"), t.axis_z),
+            ] {
+                u.label(
+                    ui::RichText::new(name)
+                        .color(color.lerp_to_gamma(ui::Color32::WHITE, 0.35))
+                        .font(solidcraft_ui_kit::type_face::semibold(13.)),
+                );
+                u.monospace(value);
+            }
+            u.label("mm");
+            u.separator();
             let step = &sim.steps()[frame.step];
             u.label(format!("Pendenza max {:.2}°", sim.slope(step.layer)));
+            u.separator();
             if step.thickness > 0. {
                 u.colored_label(
                     super::ACCENT,
@@ -263,10 +304,12 @@ mod tests {
         p.seek(p.time - FRAME, &sim);
         assert!(p.active(&sim).is_none());
         let ctx = ui::Context::default();
+        crate::shell::install(&ctx);
         p.seek(sim.alerts()[0].time, &sim);
-        let out = ctx.run(ui::RawInput::default(), |ctx| {
+        let mut out = ctx.run_ui(ui::RawInput::default(), |ctx| {
             ui::CentralPanel::default().show(ctx, |u| p.controls(u, &sim));
         });
+        out.textures_delta.clear();
         assert!(!ctx.tessellate(out.shapes, out.pixels_per_point).is_empty());
     }
 }

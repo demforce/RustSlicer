@@ -4,7 +4,7 @@ Il programma desktop funziona anche senza toolchain. Questi comandi servono per 
 
 ## Compilazione locale
 
-Usa Rust 1.91.1 con Cargo. Su Windows usa il target MSVC e i Build Tools C++ con Windows SDK. Su Linux servono un linker C, un desktop X11 o Wayland e driver compatibili con wgpu. L'interfaccia usa eframe/egui. I due manifest hanno lockfile separati. Alla prima compilazione Cargo scarica le dipendenze.
+Il file `rust-toolchain.toml` seleziona Rust 1.99.1 con Cargo per lo sviluppo. Su Windows usa il target MSVC e i Build Tools C++ con Windows SDK. Su Linux servono un linker C, un desktop X11 o Wayland e driver compatibili con wgpu. L’interfaccia usa [SolidCraft UI Kit e il relativo tema](../app/assets/README.md), con le patch di egui 0.37 e winit della stessa revisione. I due manifest hanno lockfile separati. La prima compilazione richiede la rete e spazio per il repository Git di SolidCraft. Conserva `app/Cargo.lock` per mantenere allineate le dipendenze DirectX di wgpu e gpu-allocator su Windows.
 
 ```sh
 cargo run --locked --manifest-path app/Cargo.toml -- samples/hole.stl
@@ -26,7 +26,7 @@ cargo clippy --locked --manifest-path app/Cargo.toml --all-targets -- -D warning
 python3 -m unittest discover -s scripts -v
 ```
 
-`OrcaRust --self-test` importa il modello incorporato, prepara la simulazione non planare A1 e restituisce codice zero se riesce senza avvisi. Non apre finestre né crea G-code. Prova anche la finestra reale con **Prova demo A1**, **Inizio** e **Riproduci**. Per gli script di confronto usa Python 3.10 o successivo.
+`OrcaRust --self-test` importa il modello incorporato, prepara la simulazione non planare A1 e restituisce codice zero se riesce senza avvisi. Non apre finestre né crea G-code. Prova anche la finestra reale con **Demo A1**, **Inizio** e **Riproduci**. Per gli script di confronto usa Python 3.10 o successivo.
 
 ## Creare gli archivi
 

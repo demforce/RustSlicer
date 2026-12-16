@@ -2,11 +2,13 @@
 
 [Scarica e avvia](../README.md#installazione) · [Configurazione A1](../docs/non-planar.md) · [Sviluppo](../docs/development.md)
 
+La barra superiore raccoglie i comandi di modello, processo, ispezione, vista ed esportazione. In una finestra stretta restano le icone. Passa il puntatore sopra un’icona per leggerne la funzione o usa **Cerca comandi**. Il pulsante del pannello in alto a sinistra nasconde e riapre **Progetto**.
+
 ## 1 · Prepara
 
-Su un piatto vuoto premi **Prova demo A1** per caricare il campione inclinato già affettato. La simulazione è in pausa al 9° strato di 10. **Inizio** riporta la testina al primo movimento.
+Su un piatto vuoto premi **Demo A1** per caricare il campione inclinato già affettato. La simulazione è in pausa al 9° strato di 10. **Inizio** riporta la testina al primo movimento.
 
-Per usare un altro modello trascina uno STL sulla finestra oppure inserisci il percorso completo senza virgolette e premi **Apri STL**. Puoi anche trascinare un file sull'icona dell'eseguibile se il sistema lo consente. Al cambio di modello le impostazioni restano attive. Disattiva **Slicing non planare** per tornare alla modalità planare.
+Per usare un altro modello trascina uno STL sulla finestra oppure premi **Apri STL**, inserisci il percorso completo senza virgolette e conferma. Puoi anche trascinare un file sull'icona dell'eseguibile se il sistema lo consente. Al cambio di modello le impostazioni restano attive. Disattiva **Slicing non planare** per tornare alla modalità planare.
 
 | Impostazione | Valore iniziale | Uso |
 |---|---|---|
@@ -16,30 +18,34 @@ Per usare un altro modello trascina uno STL sulla finestra oppure inserisci il p
 | Slicing non planare | Disattivato | Attivalo per scegliere il profilo geometrico. La demo usa Bambu Lab A1. |
 | Correzione locale | Disattivata | Se abilitata può abbassare il tetto entro la tolleranza indicata. Non modifica lo STL originale. |
 
-Premi **Affetta modello** dopo ogni modifica. Il programma invalida il percorso precedente per evitare di esportare un risultato obsoleto.
+Premi **Affetta** dopo ogni modifica. Il programma invalida il percorso precedente per evitare di esportare un risultato obsoleto.
 
 ## 2 · Anteprima
 
 Scorri **Strato (indice)** e regola lo zoom. In modalità non planare puoi vedere l'intervallo Z, la pendenza massima e la direzione di salita di ogni faccia in **Pendenze locali**. Attiva **Testina** per ispezionare un movimento. Gli ingombri di **Componenti A1 · stime** sono modificabili. Per usare misure da STL consulta la [guida geometrica](../docs/non-planar.md).
 
-## 3 · Simula
+### Vista 3D
+
+Trascina con il tasto sinistro per orbitare, con il destro per spostarti. Usa la rotellina o i pulsanti con le lenti per lo zoom. **Adatta** centra il pezzo mantenendo l’orientamento. La casa ripristina la vista iniziale. La bussola permette di selezionare ciascuna delle sei direzioni degli assi.
+
+## 3 · Simulazione
 
 ![Riproduzione della demo A1 con posizione della punta e materiale depositato](../docs/assets/simulazione-a1.png)
 
 | Comando | Effetto |
 |---|---|
 | **Riproduci**, **Pausa**, barra spaziatrice | Avvia o ferma la stampa simulata. |
-| **−1 fot.**, **+1 fot.**, frecce | Avanza o arretra di 1/60 s e mette in pausa. |
+| **Indietro di un fotogramma**, **Avanti di un fotogramma**, frecce | Avanza o arretra di 1/60 s e mette in pausa. |
 | Timeline, **Inizio**, **Fine**, numero dello strato | Porta la punta all'istante scelto, anche a metà di un segmento. |
 | 0,1× – 32× | Regola la velocità di riproduzione. |
-| **Spostamenti**, **Ingombro testina** | Mostra i trasferimenti dello strato corrente e i volumi stimati. |
+| **Viaggi**, **Testina** | Mostra i trasferimenti dello strato corrente e i volumi stimati. |
 
-La punta gialla segue XYZ. Il materiale dello strato corrente è verde chiaro, quello precedente è più scuro. Il tempo deriva dalla lunghezza dei movimenti e dalla velocità nominale e non comprende accelerazioni, riscaldamento o tempi del firmware.
+Il punto giallo segue le coordinate XYZ. Il disegno compatto dell’ugello è indicativo. **Testina** mostra in filo di ferro il cono e i volumi configurati. Lo strato corrente è azzurro e gli strati precedenti sono grigio-blu. Il tempo deriva dalla lunghezza dei movimenti e dalla velocità nominale e non comprende accelerazioni, riscaldamento o tempi del firmware.
 
 Un possibile contatto ferma la riproduzione e blocca l'esportazione. Usa **Precedente** e **Successivo** per esaminare gli avvisi. Per riprodurre questo caso con la demo A1 imposta temporaneamente una sporgenza simulata di 0,65 mm, poi affetta di nuovo. Ripristina il profilo selezionando A1.
 
 ## Salva una simulazione
 
-Indica un percorso in una cartella scrivibile, per esempio `C:\Users\Nome\Documents\prova.simulation.gcode` oppure `/home/nome/prova.simulation.gcode`. **Salva G-code** crea un nuovo file e rifiuta di sovrascrivere quello esistente. Per un percorso relativo conta la cartella di lavoro da cui è stato avviato il programma.
+Premi **G-code** nel gruppo **Esporta**. Indica un percorso in una cartella scrivibile, per esempio `C:\Users\Nome\Documents\prova.simulation.gcode` oppure `/home/nome/prova.simulation.gcode`. **Salva G-code** crea un nuovo file e rifiuta di sovrascrivere quello esistente. Per un percorso relativo conta la cartella di lavoro da cui è stato avviato il programma.
 
 **Solo simulazione.** Non inviare il file alla stampante. Il visualizzatore usa i movimenti generati dall'app. L'importazione di G-code esterno non è disponibile.

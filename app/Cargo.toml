@@ -1,11 +1,30 @@
 [package]
 name = "orca-rust-desktop"
-version = "0.1.0"
+version = "0.2.0"
+rust-version = "1.99"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
 orca-rust-core = { path = ".." }
-eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
-wgpu = { version = "=27.0.1", default-features = false, features = ["gles", "vulkan", "dx12", "metal"] }
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
+wgpu = { version = "30", default-features = false, features = ["gles", "vulkan", "dx12", "metal"] }
+
+# Shared CAD widgets and design tokens, without SolidCraft branding.
+solidcraft-ui-kit = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "cd79b2e649af882975faf2d7fdead78b65ba008d" }
+solidcraft-theme = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "cd79b2e649af882975faf2d7fdead78b65ba008d" }
+solidcraft-ui-text = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "cd79b2e649af882975faf2d7fdead78b65ba008d" }
+
+# Match the egui and winit patches used by this revision of the kit.
+[patch.crates-io]
+ecolor = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "cd79b2e649af882975faf2d7fdead78b65ba008d" }
+eframe = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "cd79b2e649af882975faf2d7fdead78b65ba008d" }
+egui = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "cd79b2e649af882975faf2d7fdead78b65ba008d" }
+egui-wgpu = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "cd79b2e649af882975faf2d7fdead78b65ba008d" }
+egui-winit = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "cd79b2e649af882975faf2d7fdead78b65ba008d" }
+egui_glow = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "cd79b2e649af882975faf2d7fdead78b65ba008d" }
+emath = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "cd79b2e649af882975faf2d7fdead78b65ba008d" }
+epaint = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "cd79b2e649af882975faf2d7fdead78b65ba008d" }
+epaint_default_fonts = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "cd79b2e649af882975faf2d7fdead78b65ba008d" }
+winit = { git = "https://github.com/tangency-labs/solidcraft.git", rev = "cd79b2e649af882975faf2d7fdead78b65ba008d" }

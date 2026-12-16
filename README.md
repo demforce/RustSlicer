@@ -24,7 +24,19 @@ Apri uno STL, esamina gli strati e segui la punta dell'ugello mentre deposita il
 > [!WARNING]
 > **Prototipo per simulazione.** Gli ingombri della testina sono stimati. Non inviare il G-code alla stampante. L'app non si collega alla macchina.
 
-![Simulazione A1 aperta al nono strato, con la punta in giallo, il materiale depositato in verde e i controlli di riproduzione](docs/assets/simulazione-a1.png)
+![Simulazione A1 aperta al nono strato, con il nuovo strato azzurro, la bussola XYZ e la cronologia di stampa](docs/assets/simulazione-a1.png)
+
+## Spazio di lavoro
+
+La barra dei comandi e la bussola 3D usano lo stesso [UI Kit di SolidCraft](https://github.com/tangency-labs/solidcraft/tree/cd79b2e649af882975faf2d7fdead78b65ba008d/crates/ui-kit). I comandi sono organizzati per fase di stampa.
+
+| Scheda | Operazioni |
+|---|---|
+| **Prepara** | Apri uno STL e imposta posizione, profilo e parametri nel pannello **Progetto**. |
+| **Anteprima** | Esamina uno strato, la quota Z e la pendenza. Con **Testina** controlla gli ingombri stimati. |
+| **Simulazione** | Riproduci la deposizione, verifica eventuali collisioni e salva il G-code di simulazione. |
+
+Trascina per ruotare il pezzo, usa il tasto destro per spostare la vista e la rotellina per lo zoom. Fai clic su un asse della bussola per orientare la vista o sulla casa per tornare alla posizione iniziale.
 
 ## Installazione
 
@@ -58,18 +70,18 @@ Hai usato **Code → Download ZIP** o `git clone`? Estrai prima tutto il progett
 | Windows x64 | Doppio clic su **`Avvia-Windows.cmd`** |
 | Linux x86-64 | Esegui **`sh Avvia-Linux.sh`** |
 
-Gli script cercano l'archivio del sistema accanto al launcher. Se manca, al primo avvio provano a scaricarlo dalla release GitHub `v0.1.0` e verificano l'hash SHA-256 prima di estrarlo. Il download richiede che la release sia pubblicata. Windows usa PowerShell, Linux usa `curl` o `wget`, `tar` e `sha256sum`. Le aperture successive usano la copia in `.portable/`. Per ripartire da zero puoi rimuovere questa cartella dopo aver chiuso il programma.
+Gli script cercano l'archivio del sistema accanto al launcher. Se manca, al primo avvio provano a scaricarlo dalla release GitHub `v0.2.0` e verificano l'hash SHA-256 prima di estrarlo. Il download richiede che la release sia pubblicata. Windows usa PowerShell, Linux usa `curl` o `wget`, `tar` e `sha256sum`. Le aperture successive usano la copia in `.portable/`. Per ripartire da zero puoi rimuovere questa cartella dopo aver chiuso il programma.
 
 ## Prima prova
 
-1. Premi **Prova demo A1** sul piatto vuoto. Il programma apre il campione inclinato al nono strato, in pausa.
+1. Premi **Demo A1** sul piatto vuoto. Il programma apre il campione inclinato al nono strato, in pausa.
 2. Premi **Inizio** e **Riproduci**. Il primo strato è piano. Nei successivi la quota Z segue gradualmente il colmo.
 3. Premi la **barra spaziatrice** per fermarti e usa **←** e **→** per avanzare o arretrare di un fotogramma. Trascina il cursore per saltare a un altro istante.
-4. Attiva **Ingombro testina** e riduci lo zoom per vedere i componenti. In caso di possibile collisione la riproduzione si ferma, il tratto viene evidenziato in rosso e l'esportazione viene bloccata.
+4. Attiva **Testina** e riduci lo zoom per vedere i componenti. In caso di possibile collisione la riproduzione si ferma, il tratto viene evidenziato in rosso e l'esportazione viene bloccata.
 
 ## Configura un tuo modello
 
-Trascina uno STL sulla finestra. Per la prima prova lascia **altezza strato 0,20 mm** e **larghezza linea 0,40 mm**. X e Y sono spostamenti aggiunti alle coordinate originali. Se il pezzo esce dal piatto, regola questi valori. Scegli la modalità e premi **Affetta modello**.
+Trascina uno STL sulla finestra. Per la prima prova lascia **altezza strato 0,20 mm** e **larghezza linea 0,40 mm**. X e Y sono spostamenti aggiunti alle coordinate originali. Se il pezzo esce dal piatto, regola questi valori. Scegli la modalità e premi **Affetta**.
 
 | Esempio incluso in [samples](samples) | Configurazione | Cosa osservare |
 |---|---|---|
@@ -100,7 +112,7 @@ Usa una sessione desktop con driver grafici aggiornati. Su Linux servono X11 o W
 <details>
 <summary>Non riesco a salvare la simulazione</summary>
 
-Dopo una modifica premi di nuovo **Affetta modello**. Controlla gli avvisi nella scheda **3 Simula**. Inserisci un percorso scrivibile e un nuovo nome con estensione `.simulation.gcode`. Il programma protegge i file esistenti dalla sovrascrittura.
+Dopo una modifica premi di nuovo **Affetta**. Controlla gli avvisi nella scheda **Simulazione**. Premi **G-code** e inserisci un percorso scrivibile e un nuovo nome con estensione `.simulation.gcode`. Il programma protegge i file esistenti dalla sovrascrittura.
 
 </details>
 
@@ -114,4 +126,4 @@ Dopo una modifica premi di nuovo **Affetta modello**. Controlla gli avvisi nella
 | [Verifica dei risultati](docs/verification.md) | Prove di distribuzione e confronto con OrcaSlicer |
 | [Sviluppo e pacchetti](docs/development.md) | Compilazione, test e preparazione delle release |
 
-Progetto indipendente, senza affiliazione con OrcaSlicer, SolidCraft o Bambu Lab. Interfaccia egui e wgpu, core in Rust. Codice distribuito con [GNU AGPL-3.0-only](LICENSE). Le dipendenze conservano le proprie licenze.
+Progetto indipendente, senza affiliazione con OrcaSlicer, SolidCraft o Bambu Lab. Interfaccia basata su SolidCraft UI Kit, egui e wgpu. [Componenti e licenze](app/assets/README.md). Codice distribuito con [GNU AGPL-3.0-only](LICENSE). Le dipendenze conservano le proprie licenze.

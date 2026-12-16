@@ -1,5 +1,12 @@
 # Verifiche
 
+## Interfaccia desktop 0.2.0
+
+- Su Linux x86-64, con Rust 1.99.1, sono passati 42 test Rust e 4 test Python. I test grafici senza schermo coprono le tre schede, le finestre di dialogo in modalità compatta, le sei direzioni della bussola e il blocco del comando di esportazione in presenza di collisioni.
+- Con una sessione X11 virtuale sono stati verificati il caricamento della demo, la vista del solido, lo slicing non planare e il salvataggio del G-code di simulazione in un nuovo file di 985 righe. Lo screenshot del README proviene dalla build Linux di rilascio.
+- Il binario Windows x64 è compilato con MinGW. Sotto Wine sono stati provati il test integrato, la finestra, la demo A1, la riproduzione, la pausa e l’allineamento della bussola. Manca il collaudo su Windows nativo.
+- Queste prove riguardano il software. I profili geometrici restano stime senza validazione fisica.
+
 ## Pacchetti desktop 0.1.0
 
 - Su Linux x86-64 con desktop virtuale X11 è stata verificata la demo incorporata con apertura, riproduzione e pausa. La chiusura normale con il messaggio WM_DELETE_WINDOW termina con codice zero. La distruzione forzata della finestra X11 durante una prova ha causato un errore in winit.

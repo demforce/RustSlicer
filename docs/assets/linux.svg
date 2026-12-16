@@ -2,7 +2,7 @@
   <clipPath id="frame"><rect width="174" height="34" rx="6"/></clipPath>
   <g clip-path="url(#frame)" font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold" font-size="12" text-anchor="middle" fill="#fff">
     <rect width="174" height="34" fill="#1b222c"/>
-    <rect x="100" width="74" height="34" fill="#087c70"/>
+    <rect x="100" width="74" height="34" fill="#375f96"/>
     <text x="50.0" y="22">Linux x64</text>
     <text x="137.0" y="22">TAR.GZ</text>
   </g>

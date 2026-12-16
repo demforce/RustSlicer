@@ -24,7 +24,9 @@ impl Mesh {
                     return Err("Troppe facce nello STL.".into());
                 }
                 data[84..]
-                    .chunks_exact(50)
+                    .as_chunks::<50>()
+                    .0
+                    .iter()
                     .map(|r| {
                         std::array::from_fn(|p| {
                             std::array::from_fn(|axis| {

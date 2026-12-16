@@ -17,7 +17,7 @@ if [ ! -x "$dir/OrcaRust/OrcaRust" ]; then
     if [ -f "$root/$name" ]; then
         cp "$root/$name" "$archive"
     else
-        url="https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.1.0/$name"
+        url="https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.2.0/$name"
         echo "Scarico OrcaRust per Linux da GitHub..."
         if command -v curl >/dev/null; then
             curl --fail --location --proto '=https' --retry 2 -o "$archive" "$url"

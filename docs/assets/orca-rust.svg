@@ -3,10 +3,10 @@
   <desc id="description">Laboratorio di slicing FDM. Un ugello segue una serie di strati che si incurvano progressivamente.</desc>
   <defs>
     <linearGradient id="background" x2="1" y2=".35">
-      <stop stop-color="#0e1621"/><stop offset="1" stop-color="#15323c"/>
+      <stop stop-color="#1e222b"/><stop offset="1" stop-color="#313c51"/>
     </linearGradient>
     <pattern id="grid" width="60" height="30" patternUnits="userSpaceOnUse">
-      <path d="M0 0 60 30M0 30 60 0" fill="none" stroke="#48737c" stroke-opacity=".29" stroke-width=".8"/>
+      <path d="M0 0 60 30M0 30 60 0" fill="none" stroke="#657890" stroke-opacity=".29" stroke-width=".8"/>
     </pattern>
     <linearGradient id="fade"><stop stop-color="white" stop-opacity="0"/><stop offset="1" stop-color="white"/></linearGradient>
     <mask id="right"><rect x="370" width="750" height="246" fill="url(#fade)"/></mask>
@@ -18,18 +18,18 @@
     <rect width="1120" height="246" fill="url(#background)"/>
     <rect width="1120" height="246" fill="url(#grid)" mask="url(#right)"/>
     <g font-family="DejaVu Sans, Arial, sans-serif">
-      <text x="54" y="58" fill="#6de9cb" font-size="15" font-weight="bold" letter-spacing="3">LABORATORIO DI SLICING FDM</text>
-      <text x="48" y="145" fill="#f3f9ff" font-size="84" font-weight="bold" letter-spacing="-4">Orca <tspan fill="#59e0be">/</tspan> Rust</text>
+      <text x="54" y="58" fill="#89c1ff" font-size="15" font-weight="bold" letter-spacing="3">LABORATORIO DI SLICING FDM</text>
+      <text x="48" y="145" fill="#f3f9ff" font-size="84" font-weight="bold" letter-spacing="-4">Orca <tspan fill="#50aaff">/</tspan> Rust</text>
       <text x="55" y="196" fill="#bfd2de" font-size="23">STL, strati e simulazione non planare</text>
     </g>
     <g transform="translate(665 165)" stroke-width="2.4" fill="none" stroke-linejoin="round">
-      <g stroke="#34888c"><use href="#layer"/><use href="#layer" y="-8"/><use href="#layer" y="-16"/></g>
-      <path stroke="#39a4a0" d="M0 -24 Q74 -15 167 36 Q256 15 326 -21 Q244 -60 163 -81 Q80 -70 0 -24Z"/>
-      <path stroke="#40b8ac" d="M0 -32 Q74 -41 167 28 Q256 15 326 -29 Q244 -87 163 -89 Q80 -92 0 -32Z"/>
-      <path stroke="#4ac9b6" d="M0 -40 Q74 -64 167 20 Q256 14 326 -37 Q244 -113 163 -97 Q80 -119 0 -40Z"/>
-      <path stroke="#56d7bd" d="M0 -48 Q74 -90 167 12 Q256 9 326 -45 Q244 -126 163 -105 Q80 -138 0 -48Z"/>
-      <use href="#curve" y="-56" stroke="#6ef5d0"/>
-      <path stroke="#83ffdc" stroke-dasharray="4 5" d="M0 -56 Q74 -116 167 4 Q256 4 326 -53"/>
+      <g stroke="#385e86"><use href="#layer"/><use href="#layer" y="-8"/><use href="#layer" y="-16"/></g>
+      <path stroke="#456e9a" d="M0 -24 Q74 -15 167 36 Q256 15 326 -21 Q244 -60 163 -81 Q80 -70 0 -24Z"/>
+      <path stroke="#4e82b8" d="M0 -32 Q74 -41 167 28 Q256 15 326 -29 Q244 -87 163 -89 Q80 -92 0 -32Z"/>
+      <path stroke="#5897d6" d="M0 -40 Q74 -64 167 20 Q256 14 326 -37 Q244 -113 163 -97 Q80 -119 0 -40Z"/>
+      <path stroke="#64aafa" d="M0 -48 Q74 -90 167 12 Q256 9 326 -45 Q244 -126 163 -105 Q80 -138 0 -48Z"/>
+      <use href="#curve" y="-56" stroke="#7ac1ff"/>
+      <path stroke="#99d1ff" stroke-dasharray="4 5" d="M0 -56 Q74 -116 167 4 Q256 4 326 -53"/>
       <path fill="#14222c" stroke="#ffd274" d="M225 -165V-71L250 -25H258L283 -71V-165M225 -71H283M236 -53H272"/>
       <circle cx="254" cy="-13" r="5" fill="#ffd274"/>
     </g>
