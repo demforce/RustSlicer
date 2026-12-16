@@ -29,13 +29,18 @@ pub struct LayoutState {
     reports: Option<crate::comparison::Reports>,
     query: String,
     path: String,
+    a1: crate::a1::Export,
+    sample: orca_rust_core::models::Sample,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Dialog {
+    Process,
     Open,
     Save,
     Commands(Option<usize>),
     Help,
+    A1,
+    Library,
     Compare,
 }
 
@@ -49,7 +54,7 @@ const GROUPS: &[(&str, &[Command])] = &[
     (
         "Modello",
         &[
-            ("open", "Apri STL", "Apri un file locale"),
+            ("open", "Apri file", "Apri un file locale"),
             (
                 "model",
                 "Demo A1",
@@ -99,7 +104,11 @@ const GROUPS: &[(&str, &[Command])] = &[
     ),
     (
         "Esporta",
-        &[("save", "G-code", "Salva il G-code per la sola simulazione")],
+        &[(
+            "save",
+            "G-code sim.",
+            "Salva il G-code per la sola simulazione",
+        )],
     ),
 ];
 
@@ -145,7 +154,7 @@ pub fn tool(u: &mut Ui, id: &str, label: &str) -> bool {
 
 impl Studio {
     pub(super) fn filename(&self) -> &str {
-        if self.session.mesh().is_none() {
+        if self.session.mesh().is_none() && !self.session.is_replay() {
             "Nessun modello"
         } else if self.input.is_empty() {
             "ridge.stl"
@@ -158,7 +167,11 @@ impl Studio {
         }
     }
     fn enabled(&self, id: &str) -> bool {
+        if self.session.is_replay() {
+            return !matches!(id, "save" | "a1" | "layers" | "flat" | "curve" | "compare");
+        }
         match id {
+            "a1" => self.session.job().is_some_and(|j| j.cad_layers().is_some()),
             "save" => self.session.job().is_some(),
             "layers" | "simulate" | "head" | "travel" => self.session.mesh().is_some(),
             _ => true,
@@ -175,6 +188,9 @@ impl Studio {
         }
     }
     fn select_view(&mut self, view: View) {
+        if self.session.is_replay() {
+            return;
+        }
         if view != View::Prepare && self.session.simulation().is_none() {
             self.slice();
         }
@@ -195,6 +211,15 @@ impl Studio {
             return;
         }
         match id {
+            "process" => {
+                self.player.pause();
+                self.layout.dialog = Some(Dialog::Process);
+            }
+            "library" => self.layout.dialog = Some(Dialog::Library),
+            "a1" => {
+                self.layout.a1 = crate::a1::Export::new(&self.session);
+                self.layout.dialog = Some(Dialog::A1);
+            }
             "open" => {
                 self.layout.path = self.input.clone();
                 self.layout.dialog = Some(Dialog::Open);
@@ -275,7 +300,7 @@ impl Studio {
             u.separator();
             for (id, label) in [
                 ("panel", "Pannello progetto"),
-                ("open", "Apri STL"),
+                ("open", "Apri file"),
                 ("home", "Vista iniziale"),
             ] {
                 if tool(u, id, label) {
@@ -302,7 +327,7 @@ impl Studio {
                     self.command("help");
                 }
                 u.separator();
-                u.label(ui::RichText::new("Solo simulazione").color(t.text_dim));
+                u.label(ui::RichText::new("A1 sperimentale").color(t.text_dim));
             });
         });
     }
@@ -515,9 +540,9 @@ impl Studio {
             )
         } else {
             (
-                "Apri modello STL",
-                "Inserisci il percorso del file o trascinalo sul piatto.",
-                "Apri STL",
+                "Apri file",
+                "STL oppure .gcode e .gcode.3mf A1 creati da Orca Rust.",
+                "Apri file",
             )
         };
         u.heading(heading);
@@ -590,8 +615,30 @@ impl Studio {
         let mut action = None;
         let mut close = false;
         let response=ui::Modal::new(ui::Id::unique("tools")).show(ctx,|u|{
-            u.set_width(if dialog==Dialog::Compare {590.} else {410.});
+            u.set_width(if dialog==Dialog::Process {(ctx.content_rect().width()-60.).min(1090.)}else if dialog==Dialog::Compare {590.} else {410.});
             match dialog {
+                Dialog::Process=>{let name=self.filename().to_owned();if let Some(session)=self.workshop.show(u,&self.session,&name){
+                    self.session = *session;
+                    self.finish_slice(Ok(()));
+                    self.view=View::Simulation;
+                    self.show_head=true;
+                    close=true;
+                }},
+                Dialog::Library=>{
+                    if crate::a1::library(u,&mut self.layout.sample){
+                        let sample=self.layout.sample;
+                        if let Err(e)=self.generate_sample(sample){self.status=Some((e,true));}
+                        self.layout.sample=sample;
+                        close=true;
+                    }
+                }
+                Dialog::A1=>{
+                    if let Some(reopen)=self.layout.a1.show(u,&self.session){
+                        close=true;
+                        self.status=Some(("File A1 salvato e verificato.".into(),false));
+                        if let Some(path)=reopen{self.input=path;self.open_input();}
+                    }
+                }
                 Dialog::Open|Dialog::Save=>close=self.file_dialog(u,dialog==Dialog::Save),
                 Dialog::Commands(group)=>{
                     action=self.command_dialog(u,group);
@@ -611,14 +658,18 @@ impl Studio {
                     u.label("Seleziona un asse della bussola per allineare la vista.");
                     u.label("Spazio per riprodurre o mettere in pausa. Frecce sinistra e destra per avanzare di un fotogramma.");
                     u.separator();
-                    u.label("Profili e ingombri stimati. G-code di sola simulazione.");
+                    u.label("Demo CAD A1 abilita l’esportazione sperimentale. Nessun invio alla stampante.");
                     u.small("Interfaccia basata su SolidCraft UI Kit · IBM Plex");
                 }
             }
             if u.button("Chiudi").clicked(){close=true;}
         });
         if close || response.should_close() {
+            if dialog == Dialog::Process {
+                self.workshop.cancel_task();
+            }
             self.layout.dialog = None;
+            self.layout.a1 = Default::default();
             self.layout.reports = None;
         }
         if let Some(id) = action {
@@ -631,11 +682,12 @@ impl Studio {
         let ctx = u.ctx().clone();
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().map(|d| d.path().to_owned()))
         {
-            self.layout.dialog = None;
+            if self.layout.dialog != Some(Dialog::Process) {
+                self.layout.dialog = None;
+            }
+            self.layout.a1 = Default::default();
             self.layout.reports = None;
             self.input = path.to_string_lossy().into_owned();
-            self.layout.dialog = None;
-            self.layout.reports = None;
             self.open_input();
         }
         let t = Tokens::get();
@@ -780,6 +832,8 @@ mod tests {
             Some(Dialog::Save),
             Some(Dialog::Commands(None)),
             Some(Dialog::Help),
+            Some(Dialog::Library),
+            Some(Dialog::Process),
         ] {
             studio.layout.dialog = dialog;
             let input = ui::RawInput {

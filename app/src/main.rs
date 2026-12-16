@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod a1;
 mod art;
 mod cad_view;
 mod comparison;
@@ -9,6 +10,7 @@ mod glyphs;
 mod player;
 mod shell;
 mod viewport;
+mod workshop;
 use player::{DANGER, Player};
 use shell::LayoutState;
 
@@ -58,7 +60,10 @@ fn main() -> eframe::Result {
         .nth(1)
         .is_some_and(|arg| arg == "--self-test")
     {
-        if let Err(message) = profile.and_then(|_| Studio::cad_demo()) {
+        if let Err(message) = profile
+            .and_then(|_| Studio::test_a1())
+            .and_then(|_| workshop::self_test())
+        {
             eprintln!("{message}");
             std::process::exit(1);
         }
@@ -91,6 +96,7 @@ fn main() -> eframe::Result {
 }
 
 struct Studio {
+    workshop: workshop::Workshop,
     layout: LayoutState,
     camera: viewport::Camera,
     session: Session,
@@ -110,6 +116,7 @@ struct Studio {
 impl Studio {
     fn new() -> Self {
         Self {
+            workshop: Default::default(),
             layout: LayoutState::default(),
             camera: viewport::Camera::default(),
             session: Session::new(Settings {
@@ -182,30 +189,50 @@ impl Studio {
     }
 
     fn open_input(&mut self) {
+        self.workshop.invalidate();
         self.camera = viewport::Camera::default();
         self.zoom = 1.;
         self.session.clear();
         self.layer = 0;
         self.view = View::Prepare;
         self.player.pause();
-        let result = read_model(Path::new(self.input.trim())).and_then(|b| self.session.import(&b));
+        let path = Path::new(self.input.trim());
+        let replay = path.extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("gcode") || ext.eq_ignore_ascii_case("3mf")
+        });
+        let result = read_model(path, replay).and_then(|b| {
+            if replay {
+                self.session.import_a1(&b)
+            } else {
+                self.session.import(&b)
+            }
+        });
+        if result.is_ok() && replay {
+            self.show_replay();
+            return;
+        }
         self.status = Some(match result {
             Ok(()) => ("Modello caricato.".into(), false),
             Err(e) => (e, true),
         });
     }
 }
-fn read_model(p: &Path) -> Result<Vec<u8>, String> {
-    let f = File::open(p).map_err(|e| format!("Non riesco ad aprire lo STL: {e}"))?;
+fn read_model(p: &Path, replay: bool) -> Result<Vec<u8>, String> {
+    let limit = if replay {
+        96 * 1024 * 1024
+    } else {
+        INPUT_LIMIT
+    };
+    let f = File::open(p).map_err(|e| format!("Apertura fallita · {e}"))?;
     if !f.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("Indica un file STL regolare.".into());
+        return Err("Indica un file regolare.".into());
     }
     let mut buffer = Vec::new();
-    f.take(INPUT_LIMIT + 1)
+    f.take(limit + 1)
         .read_to_end(&mut buffer)
         .map_err(|e| e.to_string())?;
-    if buffer.len() as u64 > INPUT_LIMIT {
-        return Err("Lo STL supera 64 MiB.".into());
+    if buffer.len() as u64 > limit {
+        return Err(format!("Dimensione massima {} MiB", limit >> 20));
     }
     Ok(buffer)
 }
@@ -330,7 +357,7 @@ fn machine_controls(u: &mut ui::Ui, machine: &mut Machine, component: &mut Compo
         }
         if let Some((index, name)) = import {
             component.result = Some(
-                read_model(Path::new(component.path.trim()))
+                read_model(Path::new(component.path.trim()), false)
                     .and_then(|data| orca_rust_core::mesh::Mesh::from_stl(&data))
                     .and_then(|mesh| h.fit_component(index, &mesh))
                     .map(|()| format!("Ingombro aggiornato · {name}")),
@@ -436,6 +463,40 @@ impl Studio {
                 .truncate(),
             );
         });
+        if u.button("Processo avanzato · Rete").clicked() {
+            self.command("process");
+        }
+        if u.button("Libreria non planare · A1").clicked() {
+            self.command("library");
+        }
+        if self.session.is_replay() {
+            let sim = self.session.simulation().unwrap();
+            shell::section(u, "simulate", "Lettura file A1");
+            u.label(format!(
+                "{} strati · {} comandi G1",
+                sim.layer_count(),
+                sim.steps().len()
+            ));
+            u.label(format!(
+                "{:.1} s nominali · {} avvisi",
+                sim.duration(),
+                sim.alerts().len()
+            ));
+            u.label("Solo percorso del pezzo. Posizione iniziale convenzionale. Calibrazione, spurgo e parcheggio esclusi.");
+            u.colored_label(DANGER, "File sperimentale. Nessun collaudo sulla macchina.");
+            if u.button("Apri un altro file").clicked() {
+                self.command("open");
+            }
+            return;
+        }
+        if self
+            .session
+            .job()
+            .is_some_and(|job| job.cad_layers().is_some())
+            && u.button("Esporta A1 · G-code / 3MF").clicked()
+        {
+            self.command("a1");
+        }
         if let Some(mesh) = self.session.mesh() {
             u.label(
                 ui::RichText::new(format!("      {} triangoli", mesh.face_count()))
@@ -450,45 +511,65 @@ impl Studio {
                 self.command("cad_demo");
             }
         }
-        shell::section(u, "fit", "Posizione sul piatto");
-        let mut s = self.session.settings();
-        let mut changed = false;
-        for (name, value) in ["X", "Y"].into_iter().zip(&mut s.position) {
+        if let Some(p) = self.session.process() {
+            shell::section(u, "head", "A1 non planare · CAD");
+            u.label(format!(
+                "{} pareti · {} · {} %",
+                p.walls,
+                p.fill.label(),
+                p.density
+            ));
+            u.label(
+                "Modifica il piatto in Processo avanzato e premi Simula A1 · CAD per riapplicarlo.",
+            );
+            if u.button("Torna al processo classico").clicked() {
+                self.session.leave_process();
+                self.player = Player::default();
+                self.view = View::Prepare;
+                self.layer = 0;
+                self.movement = 0;
+                self.status = None;
+            }
+        } else {
+            shell::section(u, "fit", "Posizione sul piatto");
+            let mut s = self.session.settings();
+            let mut changed = false;
+            for (name, value) in ["X", "Y"].into_iter().zip(&mut s.position) {
+                changed |= u
+                    .horizontal(|u| {
+                        u.add_sized([115., 20.], ui::Label::new(format!("Posizione {name}")));
+                        u.add(ui::DragValue::new(value).speed(0.5).suffix(" mm"))
+                            .changed()
+                    })
+                    .inner;
+            }
+            shell::section(u, "layers", "Parametri di stampa");
             changed |= u
                 .horizontal(|u| {
-                    u.add_sized([115., 20.], ui::Label::new(format!("Posizione {name}")));
-                    u.add(ui::DragValue::new(value).speed(0.5).suffix(" mm"))
-                        .changed()
+                    u.add_sized([115., 20.], ui::Label::new("Altezza strato"));
+                    u.add(
+                        ui::DragValue::new(&mut s.height)
+                            .range(0.02..=0.8)
+                            .speed(0.01)
+                            .suffix(" mm"),
+                    )
+                    .changed()
                 })
                 .inner;
-        }
-        shell::section(u, "layers", "Parametri di stampa");
-        changed |= u
-            .horizontal(|u| {
-                u.add_sized([115., 20.], ui::Label::new("Altezza strato"));
-                u.add(
-                    ui::DragValue::new(&mut s.height)
-                        .range(0.02..=0.8)
-                        .speed(0.01)
-                        .suffix(" mm"),
-                )
-                .changed()
-            })
-            .inner;
-        changed |= u
-            .horizontal(|u| {
-                u.add_sized([115., 20.], ui::Label::new("Larghezza linea"));
-                u.add(
-                    ui::DragValue::new(&mut s.width)
-                        .range(0.15..=1.2)
-                        .speed(0.01)
-                        .suffix(" mm"),
-                )
-                .changed()
-            })
-            .inner;
-        let mut non_planar = self.session.non_planar();
-        if u.checkbox(&mut non_planar, "Slicing non planare")
+            changed |= u
+                .horizontal(|u| {
+                    u.add_sized([115., 20.], ui::Label::new("Larghezza linea"));
+                    u.add(
+                        ui::DragValue::new(&mut s.width)
+                            .range(0.15..=1.2)
+                            .speed(0.01)
+                            .suffix(" mm"),
+                    )
+                    .changed()
+                })
+                .inner;
+            let mut non_planar = self.session.non_planar();
+            if u.checkbox(&mut non_planar, "Slicing non planare")
             .on_hover_text(
                 "Primo strato piano, poi segue la superficie superiore. Richiede pareti verticali.",
             )
@@ -497,36 +578,37 @@ impl Studio {
             self.session.set_non_planar(non_planar);
             changed = true;
         }
-        shell::section(u, "head", "Stampante");
-        if !non_planar {
-            u.label("FDM · un estrusore · 220 × 220 mm");
-        }
-        if non_planar {
-            let mut machine = self.session.machine();
-            if machine_controls(u, &mut machine, &mut self.component) {
-                self.session.set_machine(machine);
-                changed = true;
+            shell::section(u, "head", "Stampante");
+            if !non_planar {
+                u.label("FDM · un estrusore · 220 × 220 mm");
+            }
+            if non_planar {
+                let mut machine = self.session.machine();
+                if machine_controls(u, &mut machine, &mut self.component) {
+                    self.session.set_machine(machine);
+                    changed = true;
+                }
+            }
+            if changed {
+                self.movement = 0;
+                self.session.set_settings(s);
+                self.view = View::Prepare;
+                self.player.pause();
+                self.layer = 0;
+                self.status = None;
+            }
+            if non_planar
+                && self.session.machine().name == "A1"
+                && u.add_enabled(
+                    self.session.mesh().is_some(),
+                    ui::Button::new("Confronta profili A1"),
+                )
+                .clicked()
+            {
+                self.command("compare");
             }
         }
-        if changed {
-            self.movement = 0;
-            self.session.set_settings(s);
-            self.view = View::Prepare;
-            self.player.pause();
-            self.layer = 0;
-            self.status = None;
-        }
-        if non_planar
-            && self.session.machine().name == "A1"
-            && u.add_enabled(
-                self.session.mesh().is_some(),
-                ui::Button::new("Confronta profili A1"),
-            )
-            .clicked()
-        {
-            self.command("compare");
-        }
-        if non_planar
+        if self.session.non_planar()
             && self.session.machine().head.cad
             && self.view == View::Simulation
             && self.show_head
@@ -590,6 +672,10 @@ impl Studio {
     fn slice(&mut self) {
         self.layer = 0;
         let result = self.session.prepare();
+        self.finish_slice(result);
+    }
+    fn finish_slice(&mut self, result: Result<(), String>) {
+        self.layer = 0;
         self.movement = self
             .session
             .job()

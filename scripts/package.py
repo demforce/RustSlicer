@@ -17,7 +17,7 @@ def notices(target):
         "--manifest-path", str(ROOT / "app/Cargo.toml"), "--filter-platform", target
     ])
     result = ["OrcaRust | Componenti di terze parti"]
-    licenses = {}
+    licenses = {(ROOT / "profiles/a1/README.md").read_text(encoding="utf-8"): ["Bambu Studio A1"]}
     for dep in json.loads(metadata)["packages"]:
         if not dep["source"]:
             continue
@@ -58,7 +58,7 @@ def package(binary, target, local_a1=False):
         "31cb9591c456cc838f07835aa29d471cf55bf937d08df34b111181b15eb02582"
     ):
         raise ValueError("Il profilo STEP non corrisponde alla testina verificata")
-    folder = DIST / "v0.3.0"
+    folder = DIST / "v0.6.0"
     if local_a1:
         folder = folder / "local-a1"
     folder.mkdir(parents=True, exist_ok=True)
@@ -80,7 +80,12 @@ def package(binary, target, local_a1=False):
                         "rust-toolchain.toml", "app/assets/**/*.txt", "app/assets/**/*.ttf",
                         "app/assets/README.md",
                         "scripts/*.py", "samples/*.stl", "LICENSE", "docs/portable.txt",
-                        "docs/development.md", "docs/a1-locale.md"):
+                        "docs/development.md", "docs/a1-locale.md", "docs/a1-export.md",
+                        "profiles/a1/*", "docs/assets/a1-export.png",
+                        "docs/a1-confronto.md", "docs/a1-collaudo.md", "docs/results/a1-0.4.0.csv",
+                        "docs/results/a1-0.4.1.csv", "docs/results/a1-xyz.csv", "docs/a1-misure.md",
+                        "docs/a1-xyz.md", "docs/process.md", "docs/assets/process.png", "CONTRIBUTING.md",
+                        "docs/a1-process.md", "docs/results/a1-060-*.csv", "docs/assets/a1-process.png"):
             for path in ROOT.glob(pattern):
                 dest = source / path.relative_to(ROOT)
                 dest.parent.mkdir(parents=True, exist_ok=True)

@@ -2,14 +2,90 @@ use super::{
     Job, MAX_MOVES, Move, Point2, PrintLayer, Segment, Settings, clearance, paths, validate_width,
 };
 use crate::{
-    machine::{BAMBU, Toolhead},
+    machine::{BAMBU, Machine, Toolhead},
     mesh::{Mesh, Point, Triangle},
+    process::{self, Plate},
     slice::{MAX_LAYERS, layout, section},
 };
 
 const SHAPE: &str = "Lo slicing non planare richiede fondo piano, pareti verticali e una sola superficie superiore senza sbalzi.";
 const LIMIT: &str = "Troppi segmenti per lo slicing non planare.";
 const EPS: f64 = 1e-8;
+
+// paths() emits closed rectangular walls, then horizontal fill strokes.
+// Reorder strokes before splitting at triangle edges so collision checks,
+// preview and both A1 dosage models see the same directed lines.
+fn serpentine(path: &mut Vec<Segment>, wall_count: usize) {
+    path.retain(|m| m.extrude);
+    let rows = &mut path[wall_count * 4..];
+    rows.sort_by(|a, b| {
+        a.from[0]
+            .total_cmp(&b.from[0])
+            .then(a.to[0].total_cmp(&b.to[0]))
+            .then(a.from[1].total_cmp(&b.from[1]))
+    });
+    for strip in rows.chunk_by_mut(|a, b| a.from[0] == b.from[0] && a.to[0] == b.to[0]) {
+        for row in strip.iter_mut().skip(1).step_by(2) {
+            std::mem::swap(&mut row.from, &mut row.to);
+        }
+    }
+}
+
+// Diagnostic raster for the A1 motion regression. Lines x+y=k are
+// clipped to the inner rectangle. Measure pitch perpendicular to the lines.
+fn diagonal(path: &mut Vec<Segment>, rings: &[Vec<Point2>], width: f64) -> Result<(), String> {
+    let [ring] = rings else {
+        return Err("La prova diagonale richiede un solo rettangolo senza fori.".into());
+    };
+    let r = super::Rect::from_ring(ring)?.shrink(width);
+    if r.l >= r.r || r.b >= r.t {
+        return Err(super::TOO_THIN.into());
+    }
+    let span = (r.r - r.l) + (r.t - r.b);
+    let count = (span / (width * std::f64::consts::SQRT_2)).ceil() as usize;
+    if count > MAX_MOVES - 4 {
+        return Err(LIMIT.into());
+    }
+    path.truncate(4);
+    for i in 0..count {
+        let k = r.l + r.b + span * (i as f64 + 0.5) / count as f64;
+        let a = [(k - r.t).max(r.l), (k - r.l).min(r.t)];
+        let b = [(k - r.b).min(r.r), (k - r.r).max(r.b)];
+        let (from, to) = if i % 2 == 0 { (a, b) } else { (b, a) };
+        path.push(Segment {
+            from,
+            to,
+            extrude: true,
+        });
+    }
+    Ok(())
+}
+
+impl Plate {
+    pub fn a1_settings(&self, mesh: &Mesh) -> Settings {
+        let position = std::array::from_fn(|i| {
+            let (lo, hi) = mesh
+                .triangles()
+                .iter()
+                .flatten()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                    (a.min(v[i]), b.max(v[i]))
+                });
+            128. + self.offset[i] - (lo + hi) * 0.5
+        });
+        Settings {
+            position,
+            volume: BAMBU[0].volume,
+            height: self.height,
+            width: self.width,
+        }
+    }
+}
+enum Strategy<'a> {
+    Classic,
+    Diagnostic,
+    Advanced(&'a Plate),
+}
 
 impl Job {
     /// Slice a vertical-sided solid between a flat bed and a triangulated height field.
@@ -50,6 +126,18 @@ impl Job {
         minimum: f64,
         bottom: f64,
         roof: &[Triangle],
+    ) -> Result<(Self, Option<clearance::Conflict>), String> {
+        Self::raster(mesh, s, head, minimum, bottom, roof, Strategy::Classic)
+    }
+
+    fn raster(
+        mesh: &Mesh,
+        s: Settings,
+        head: Toolhead,
+        minimum: f64,
+        bottom: f64,
+        roof: &[Triangle],
+        strategy: Strategy,
     ) -> Result<(Self, Option<clearance::Conflict>), String> {
         let extent = roof.iter().flatten().map(|p| p[2]).fold(0., f64::max);
         let count = ((extent / s.height - 1e-10).ceil() as usize).max(1);
@@ -124,47 +212,114 @@ impl Job {
             return Err("Spazio Z insufficiente per sollevare l’ugello.".into());
         }
         let rings = section(mesh, bottom + first / 2., s.position)?;
-        let path = paths(&rings, s.width, &mut [0., 0.], 0)?;
-        if path.len().saturating_mul(roof.len()) > 30_000_000 {
-            return Err(LIMIT.into());
-        }
-
-        // Every layer shares the same XY footprint. Intersect each extrusion
-        // just once, preserving the breakpoints at all changes of slope.
         let mut profile = Vec::new();
-        for segment in path.iter().filter(|m| m.extrude) {
-            project(segment, roof, &mut profile)?;
-            if profile.len() > MAX_MOVES / count {
+        let mut warning = None;
+        let advanced = if let Strategy::Advanced(p) = strategy {
+            Some((p, process::footprint(p, &rings, count)?))
+        } else {
+            let mut path = paths(&rings, s.width, &mut [0., 0.], 0)?;
+            if head.cad {
+                serpentine(&mut path, rings.len());
+                if matches!(strategy, Strategy::Diagnostic) {
+                    diagonal(&mut path, &rings, s.width)?;
+                }
+            }
+            if path.len().saturating_mul(roof.len()) > 30_000_000 {
                 return Err(LIMIT.into());
             }
-        }
 
-        let mut warning = clearance::check_paths(roof, &profile, head, count, first, s.width)?;
-        if warning.is_none()
-            && let Some((face, l)) = limits.iter().enumerate().find(|(_, l)| l.angle >= l.limit)
-        {
-            // A face can extend past the last line centre. Highlight its
-            // nearest path as a preventive warning, not a measured contact.
-            let distance = |p: Point| (p[0] - l.center[0]).hypot(p[1] - l.center[1]);
-            let segment = (0..profile.len())
-                .min_by(|&i, &j| distance(profile[i][0]).total_cmp(&distance(profile[j][0])))
-                .unwrap();
-            warning = Some(clearance::Conflict {
-                segment,
-                face,
-                message: format!(
-                    "Pendenza {:.2}° presso X{:.2} Y{:.2}. Limite testina {:.2}° ({})",
-                    l.angle, l.center[0], l.center[1], l.limit, l.component
-                ),
-            });
-        }
+            // Every layer shares the same XY footprint. Intersect each extrusion
+            // just once, preserving the breakpoints at all changes of slope.
+
+            for segment in path.iter().filter(|m| m.extrude) {
+                project(segment, roof, &mut profile)?;
+                if profile.len() > MAX_MOVES / count {
+                    return Err(LIMIT.into());
+                }
+            }
+
+            warning = clearance::check_paths(roof, &profile, head, count, first, s.width)?;
+            None
+        };
+        let mut work = 0usize;
         let mut layers = Vec::with_capacity(count);
         let mut cursor = [0.; 3];
         let mut total = 0;
         for i in 0..count {
+            let mut tuning = Vec::new();
+            if let Some((p, plan)) = &advanced {
+                profile.clear();
+                let lines = &plan[i].lines;
+                if lines.len().saturating_mul(roof.len()) > 30_000_000 {
+                    return Err(LIMIT.into());
+                }
+                let xy = |[x, y, _]: Point| [x, y].map(|v| (v * 1e6).round() / 1e6);
+                for line in lines {
+                    let segment = Segment {
+                        from: xy(line.a),
+                        to: xy(line.b),
+                        extrude: true,
+                    };
+                    let begin = profile.len();
+                    project(&segment, roof, &mut profile)
+                        .map_err(|e| format!("{e} {:?} → {:?}", segment.from, segment.to))?;
+                    // Intersections within one output unit of a vertex would
+                    // serialize to a zero-length G1. Keep both line endpoints
+                    // and merge the sub-micron sliver into its neighbour.
+                    let mut j = begin;
+                    while j < profile.len() && profile.len() > begin + 1 {
+                        let [a, b] = profile[j];
+                        if (a[0] - b[0]).hypot(a[1] - b[1]) <= 1e-6 {
+                            if j + 1 < profile.len() {
+                                profile[j + 1][0] = a;
+                            } else {
+                                profile[j - 1][1] = b;
+                            }
+                            profile.remove(j);
+                        } else {
+                            j += 1
+                        }
+                    }
+                    if profile.len() + total > MAX_MOVES {
+                        return Err(LIMIT.into());
+                    }
+                    tuning.resize(profile.len(), (line.role, line.speed.min(40.), p.max_flow));
+                }
+                work = work.saturating_add(profile.len().saturating_mul(roof.len()));
+                if work > 30_000_000 {
+                    return Err(LIMIT.into());
+                }
+                // Variable infill cannot use the last layer as a proxy for earlier paths.
+                if i > 0 && warning.is_none() {
+                    let at_layer = |[x, y, z]: Point| [x, y, layer_z(z, first, i, count)];
+                    let faces: Vec<_> = roof.iter().map(|t| t.map(at_layer)).collect();
+                    let paths: Vec<_> = profile.iter().map(|line| line.map(at_layer)).collect();
+                    warning = clearance::check_paths(&faces, &paths, head, i + 1, first, s.width)?;
+                }
+            }
+            if i + 1 == count
+                && warning.is_none()
+                && let Some((face, l)) = limits.iter().enumerate().find(|(_, l)| l.angle >= l.limit)
+            {
+                // A face can extend past the last line centre. Highlight its
+                // nearest path as a preventive warning, not a measured contact.
+                let distance = |p: Point| (p[0] - l.center[0]).hypot(p[1] - l.center[1]);
+                let segment = (0..profile.len())
+                    .min_by(|&i, &j| distance(profile[i][0]).total_cmp(&distance(profile[j][0])))
+                    .unwrap();
+                warning = Some(clearance::Conflict {
+                    layer: count - 1,
+                    segment,
+                    face,
+                    message: format!(
+                        "Pendenza {:.2}° presso X{:.2} Y{:.2}. Limite testina {:.2}° ({})",
+                        l.angle, l.center[0], l.center[1], l.limit, l.component
+                    ),
+                });
+            }
             let z = layer_z(extent, first, i, count) + head.clearance;
             let mut moves = Vec::new();
-            for &[a, b] in &profile {
+            for (index, &[a, b]) in profile.iter().enumerate() {
                 let start = [a[0], a[1], layer_z(a[2], first, i, count)];
                 let end = [b[0], b[1], layer_z(b[2], first, i, count)];
                 if cursor[..2] != start[..2] {
@@ -179,7 +334,14 @@ impl Job {
                 } else {
                     ((a[2] + b[2]) / 2. - first) / (count - 1) as f64
                 };
+                if !tuning.is_empty() && (a[0] - b[0]).hypot(a[1] - b[1]) <= 1e-6 {
+                    return Err("Frammento CAD sotto la risoluzione XYZ.".into());
+                }
                 push(&mut moves, &mut cursor, end, thickness);
+                if let Some(&(role, speed, max_flow)) = tuning.get(index) {
+                    moves.last_mut().unwrap().process =
+                        Some((role, speed.min(max_flow / (s.width * thickness * 0.98))));
+                }
                 if total + moves.len() > MAX_MOVES {
                     return Err(LIMIT.into());
                 }
@@ -203,6 +365,8 @@ impl Job {
                 layers,
                 width: s.width,
                 non_planar: true,
+                head: Some(head),
+                roof: if head.cad { roof.to_vec() } else { Vec::new() },
                 cad_layers: head.cad.then(|| {
                     let n = (count - 1).max(1) as f64;
                     super::CadLayers {
@@ -217,10 +381,70 @@ impl Job {
                 }),
                 limits,
                 correction: None,
+                process: advanced.map(|(p, _)| Box::new(p.clone())),
             },
             warning,
         ))
     }
+}
+
+// G1 coordinates are rounded to six decimal places. Each deposit must
+// stay on a single affine face, including both endpoints. Recompute the
+// local progression without assuming any correspondence between XY paths.
+pub(super) fn check_replay(
+    roof: &[Triangle],
+    layers: &[PrintLayer],
+    head: Toolhead,
+    deposits: usize,
+) -> Result<(), String> {
+    let n = layers.len();
+    let err = "Superficie o progressione A1 incoerente.";
+    if roof.len().saturating_mul(deposits) > 30_000_000 {
+        return Err(LIMIT.into());
+    }
+    let parts = head.parts();
+    for &face in roof {
+        let l = super::slope::analyze(face, &head, &parts)?;
+        if l.angle >= l.limit
+            || l.angle >= head.slope_limit()
+            || (n > 1
+                && (l.angle.to_radians().tan() / (n - 1) as f64)
+                    .atan()
+                    .to_degrees()
+                    > head.step_deg + 1e-8)
+        {
+            return Err(err.into());
+        }
+        for [x, y, z] in face {
+            if !(0.0..=256.).contains(&x)
+                || !(0.0..=256.).contains(&y)
+                || !(0.2..=256.).contains(&z)
+                || (n == 1 && (z - 0.2).abs() > 1e-8)
+                || (n > 1 && !(0.079999..=0.280001).contains(&((z - 0.2) / (n - 1) as f64)))
+            {
+                return Err(err.into());
+            }
+        }
+    }
+    for (i, l) in layers.iter().enumerate() {
+        for m in l.moves.iter().filter(|m| m.extrude) {
+            if !roof.iter().any(|&[a, b, c]| {
+                let on_face = |p: Point2, z: f64| {
+                    let area = side(a, b, [c[0], c[1]]);
+                    let top = a[2]
+                        + ((b[2] - a[2]) * side(c, a, p) + (c[2] - a[2]) * side(a, b, p)) / area;
+                    (layer_z(top, 0.2, i, n) - z).abs() <= 0.000002
+                        && [(a, b), (b, c), (c, a)]
+                            .into_iter()
+                            .all(|(u, v)| side(u, v, p) >= -1e-6 * (u[0] - v[0]).hypot(u[1] - v[1]))
+                };
+                on_face(m.from, m.from_z) && on_face(m.to, m.to_z)
+            }) {
+                return Err(err.into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn layer_z(top: f64, first: f64, i: usize, count: usize) -> f64 {
@@ -236,6 +460,7 @@ fn layer_z(top: f64, first: f64, i: usize, count: usize) -> f64 {
 fn push(moves: &mut Vec<Move>, cursor: &mut Point, end: Point, thickness: f64) {
     if *cursor != end {
         moves.push(Move {
+            process: None,
             from: [cursor[0], cursor[1]],
             to: [end[0], end[1]],
             from_z: cursor[2],
@@ -284,8 +509,15 @@ pub(super) fn surface(mesh: &Mesh, bottom: f64, offset: Point2) -> Result<Vec<Tr
 fn clip(s: &Segment, [a, b, c]: Triangle) -> Option<(f64, f64, f64, f64)> {
     let (mut lo, mut hi) = (0_f64, 1_f64);
     for (p, q) in [(a, b), (b, c), (c, a)] {
-        let u = side(p, q, s.from);
-        let v = side(p, q, s.to);
+        // The same collinear edge evaluated in reverse can otherwise
+        // produce two different intersections from round-off alone.
+        let tol = 1e-11 * (p[0] - q[0]).hypot(p[1] - q[1]);
+        let signed = |point| {
+            let v = side(p, q, point);
+            if v.abs() <= tol { 0. } else { v }
+        };
+        let u = signed(s.from);
+        let v = signed(s.to);
         if u < 0. && v < 0. {
             return None;
         }
@@ -355,6 +587,63 @@ fn project(s: &Segment, roof: &[Triangle], out: &mut Vec<[Point; 2]>) -> Result<
         return Err(SHAPE.into());
     }
     Ok(())
+}
+
+impl super::simulation::Simulation {
+    /// Plan in the advanced plate's centered coordinate system. Never fall
+    /// back to the rectangular raster or to an unverified toolhead.
+    pub fn prepare_a1_process(
+        mesh: &Mesh,
+        plate: &Plate,
+        machine: Machine,
+    ) -> Result<Self, String> {
+        plate.validate_a1()?;
+        if machine.name != "A1" || !machine.head.cad || machine.max_drop != 0. {
+            return Err("Seleziona A1 CAD senza correzione della superficie.".into());
+        }
+        let s = machine.settings_for(mesh, plate.a1_settings(mesh))?;
+        machine.head.validate()?;
+        let (bottom, _, _) = layout(mesh, s.volume, s.position, s.height)?;
+        let roof = surface(mesh, bottom, s.position)?;
+        let (job, warning) = Job::raster(
+            mesh,
+            s,
+            machine.head,
+            0.08,
+            bottom,
+            &roof,
+            Strategy::Advanced(plate),
+        )?;
+        Ok(Self::verify(
+            job,
+            warning,
+            &clearance::Envelope::new(machine.head),
+        ))
+    }
+
+    /// Offline coverage of simultaneous XYZ deposition. Does not change the default slicer.
+    pub fn a1_diagonal_test(mesh: &Mesh, settings: Settings) -> Result<Self, String> {
+        let machine = BAMBU[0].with_cad(true)?;
+        let s = machine.settings_for(mesh, settings)?;
+        validate_width(s)?;
+        machine.head.validate()?;
+        let (bottom, _, _) = layout(mesh, s.volume, s.position, s.height)?;
+        let roof = surface(mesh, bottom, s.position)?;
+        let (job, warning) = Job::raster(
+            mesh,
+            s,
+            machine.head,
+            0.08,
+            bottom,
+            &roof,
+            Strategy::Diagnostic,
+        )?;
+        Ok(Self::verify(
+            job,
+            warning,
+            &clearance::Envelope::new(machine.head),
+        ))
+    }
 }
 
 #[cfg(test)]

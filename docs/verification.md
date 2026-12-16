@@ -1,5 +1,40 @@
 # Verifiche
 
+[Confronto del G-code finale](a1-confronto.md) · [Protocollo di collaudo progressivo](a1-collaudo.md)
+
+## [A1 non planare e processo avanzato · 0.6.0](a1-process.md)
+
+- Superati 70 test del core, 13 del desktop e 13 Python. Formattazione e Clippy verificati in entrambi i progetti Rust. Compilazione Linux e Windows x64 con MinGW.
+- 72 slicing Studio, 48 G-code Rust con i corrispondenti 3MF. Rilettura con CAD integrato e STEP locale. La configurazione Sandwich con griglia al 30% mostra differenze di volume e retrazioni ancora aperte.
+- La prova separata dei vecchi percorsi planari su cubo e foro ha dato +1,32% e +2,48%. Verificati anche 970 movimenti della cresta, di cui 360 con XY e Z simultanei.
+- Prova grafica Linux con `samples/ridge.stl` dal piatto avanzato alla riapertura del 3MF. Nessuna prova sulla stampante.
+
+## Processo avanzato · 0.5.0
+
+- Superati 64 test Rust del core e delle integrazioni, 12 test desktop e 13 test Python. Controllati formattazione e Clippy.
+- L'app Linux ha generato un corpo di processo di 25 strati per `samples/polyhole.stl` con parete precisa, sandwich, scarf da 15 mm, rotazione dei polyholes e triangoli. Controllata anche la finestra a 800 × 540.
+- In `tests/process.rs` si verificano anche i provini, il distacco dei supporti e la mensola sul nastro. In `tests/network.rs` tre server di loopback ricevono le richieste HTTP di stato e controllo. Nessuna comunicazione con stampanti reali.
+- La build Windows usa MinGW e l'autotest sotto Wine. Restano aperti Windows nativo, convalida dei firmware, misure fisiche e integrazione con server reali.
+
+## A1 · Estensione della prova XYZ
+
+- Superati 51 test Rust del core, 12 desktop e 13 Python. Verificati formattazione e Clippy.
+- [Firmware e XYZ](a1-xyz.md) su 10 casi e 9 STL. Tutti i 20 archivi Rust sono stati riletti con il CAD integrato e lo STEP registrato. La verifica del firmware installato resta aperta.
+
+## Esportazione sperimentale A1 0.4.1
+
+- Superati 49 test Rust del core, 12 desktop e 11 Python. Verificati formattazione e Clippy.
+- [Confronto completo](a1-confronto.md) sui nove modelli con [misure 0.4.1](results/a1-0.4.1.csv) e [riferimento 0.4.0](results/a1-0.4.0.csv). Tre esecuzioni Studio per modello e due modalità di estrusione Rust. I 18 archivi Rust hanno superato la verifica geometrica di Studio con `--info`.
+- Verificata anche la rilettura di 36 file precedenti in formato v1. Nell'interfaccia Linux l'onda XY produce un 3MF identico a quello automatico, con 3.238 comandi G1 del modello e 121,6 s nominali.
+- Non è stata eseguita nessuna prova fisica. Rimangono da verificare macchina, firmware e Windows nativo.
+
+## Esportazione sperimentale A1 0.4.0
+
+- Superati 46 test Rust del core, 12 del desktop e 4 Python. Verificati formattazione e Clippy.
+- [Quattro campioni parametrici](a1-export.md) per due metodi di estrusione. Tutti gli otto 3MF contengono lo stesso G-code del corrispondente file separato. Bambu Studio 02.09.02.65 con `--info` ha letto le otto mesh e riconosciuto una parte chiusa di 96 facce per file. Questa prova riguarda esclusivamente la geometria.
+- Dall'interfaccia Linux il campione Onda in proiezione XY produce lo stesso 3MF della prova automatizzata. La rilettura nel visualizzatore mostra 10 strati, 3.832 movimenti e 162,7 s nominali senza avvisi.
+- Autotest Linux e Windows x64 sotto Wine. Restano aperti Windows nativo, interpretazione del G-code da parte del firmware e prove fisiche sulla A1.
+
 ## Testina integrata 0.3.0
 
 - Superati 51 test Rust e 4 Python. Verificati anche la formattazione e Clippy con gli avvisi trattati come errori.

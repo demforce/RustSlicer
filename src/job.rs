@@ -12,7 +12,9 @@ pub use correction::Correction;
 mod non_planar;
 mod slope;
 pub use slope::LocalSlope;
+pub mod machine_a1;
 pub mod simulation;
+pub mod toolpath;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
@@ -23,6 +25,8 @@ pub struct Settings {
 }
 #[derive(Debug)]
 pub struct Move {
+    /// Advanced planner role and maximum feed in mm/s, before machine limits.
+    pub process: Option<(crate::process::Role, f64)>,
     pub from: Point2,
     pub to: Point2,
     pub from_z: f64,
@@ -33,7 +37,9 @@ pub struct Move {
 }
 impl Move {
     pub fn feed_rate(&self) -> u32 {
-        if self.from == self.to {
+        if let Some((_, speed)) = self.process {
+            (speed * 60.).floor().max(1.) as u32
+        } else if self.from == self.to {
             Z_FEED
         } else if self.extrude {
             1200
@@ -69,6 +75,9 @@ pub struct CadLayers {
 
 #[derive(Debug)]
 pub struct Job {
+    process: Option<Box<crate::process::Plate>>,
+    head: Option<crate::machine::Toolhead>,
+    roof: Vec<crate::mesh::Triangle>,
     cad_layers: Option<CadLayers>,
     layers: Vec<PrintLayer>,
     width: f64,
@@ -171,6 +180,7 @@ impl Job {
             let moves: Vec<_> = path
                 .into_iter()
                 .map(|m| Move {
+                    process: None,
                     from: m.from,
                     to: m.to,
                     from_z: layer.top,
@@ -191,9 +201,12 @@ impl Job {
             layers,
             width: s.width,
             non_planar: false,
+            head: None,
+            roof: Vec::new(),
             cad_layers: None,
             limits: Vec::new(),
             correction: None,
+            process: None,
         })
     }
     pub fn cad_layers(&self) -> Option<CadLayers> {

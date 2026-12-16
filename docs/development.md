@@ -26,7 +26,7 @@ cargo clippy --locked --manifest-path app/Cargo.toml --all-targets -- -D warning
 python3 -m unittest discover -s scripts -v
 ```
 
-`OrcaRust --self-test` importa il modello incorporato, prepara la simulazione non planare A1 e restituisce codice zero se riesce senza avvisi. Non apre finestre né crea G-code. Prova anche la finestra reale con **Demo A1**, **Inizio** e **Riproduci**. Per gli script di confronto usa Python 3.10 o successivo.
+`OrcaRust --self-test` importa il modello incorporato, prepara la simulazione non planare A1 e restituisce codice zero se riesce senza avvisi. Genera e rilegge G-code e 3MF in memoria senza aprire finestre o scrivere programmi macchina su disco. Prova anche la finestra reale con **Demo A1**, **Inizio** e **Riproduci**. Per gli script di confronto usa Python 3.10 o successivo.
 
 ## Creare gli archivi
 
@@ -49,7 +49,7 @@ if ($p.ExitCode -ne 0) { throw "Demo A1 non riuscita" }
 py -3 scripts/package.py x86_64-pc-windows-msvc app/target/release/orca-rust-desktop.exe
 ```
 
-Per una compilazione incrociata con MinGW usa il target `x86_64-pc-windows-gnu` in Cargo e in `package.py`, indicando il percorso dell'eseguibile sotto la directory di quel target. Il pacchetto contiene i sorgenti corrispondenti, gli esempi, la licenza e le note sulle dipendenze. Lo script usa la cache locale di Cargo e scrive l'archivio e il relativo file `.sha256` in `dist/v0.3.0/`. Con `--local-a1` crea una copia privata nella sottocartella `local-a1` con head.bin accanto al programma. Per riprodurre l'asset originale si usa scripts/prepare_head.py solo sullo STEP allineato indicato nello script. Le build standard generano il CAD direttamente in Rust.
+Per una compilazione incrociata con MinGW usa il target `x86_64-pc-windows-gnu` in Cargo e in `package.py`, indicando il percorso dell'eseguibile sotto la directory di quel target. Il pacchetto contiene i sorgenti corrispondenti, gli esempi, la licenza e le note sulle dipendenze. Lo script usa la cache locale di Cargo e scrive l'archivio e il relativo file `.sha256` in `dist/v0.6.0/`. Con `--local-a1` crea una copia privata nella sottocartella `local-a1` con head.bin accanto al programma. Per riprodurre l'asset originale si usa scripts/prepare_head.py solo sullo STEP allineato indicato nello script. Le build standard generano il CAD direttamente in Rust.
 
 Il comando `--self-test` verifica anche la demo CAD, segnala il profilo caricato e fallisce se il file opzionale è corrotto.
 

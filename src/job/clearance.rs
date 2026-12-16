@@ -68,6 +68,7 @@ pub(super) fn hit(tri: Triangle, path: [Point; 2], planes: &[Plane], contact: f6
 
 #[derive(Debug)]
 pub(crate) struct Conflict {
+    pub layer: usize,
     pub segment: usize,
     pub face: usize,
     pub message: String,
@@ -222,6 +223,7 @@ pub(super) fn check_paths(
             };
             if let Some(part) = conflict {
                 return Ok(Some(Conflict {
+                    layer: count - 1,
                     segment,
                     face,
                     message: format!(

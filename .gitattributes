@@ -3,3 +3,4 @@
 *.stl binary
 *.png binary
 *.svg text eol=lf
+profiles/a1/* text eol=lf

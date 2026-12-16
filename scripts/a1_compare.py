@@ -23,14 +23,14 @@ def split_once(text, marker):
     return text.split(marker)
 
 
-def studio_blocks(code):
+def studio_blocks(code, overrides=None):
     header, executable = split_once(code, "; EXECUTABLE_BLOCK_START\n")
     require(f"; BambuStudio {VERSION}\n" in header, "Versione Studio inattesa")
     _, config = split_once(header, "; CONFIG_BLOCK_START\n")
     config, _ = split_once(config, "; CONFIG_BLOCK_END\n")
     params = dict(s[2:].split(" = ", 1) for s in config.splitlines()
                   if s.startswith("; ") and " = " in s)
-    for k, v in COMMON.items():
+    for k, v in (COMMON | (overrides or {})).items():
         require(params.get(k) == v, f"Studio ha cambiato {k} in {params.get(k)}")
     executable, _ = split_once(executable, "; EXECUTABLE_BLOCK_END\n")
     for line in executable.splitlines():
@@ -139,10 +139,12 @@ def compare(blocks, body):
     return report, candidate
 
 
-def run(studio, bbl, stl, output):
+def studio_reference(studio, bbl, stl, output, overrides=None):
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    import_profiles(bbl, output)
+    presets = import_profiles(bbl, output)
+    if overrides:
+        save(output / "process.json", presets["process"] | overrides)
     require(stl.suffix.lower() == ".stl" and stl.stat().st_size <= 64 * 1024**2,
             "Serve uno STL da massimo 64 MiB")
     data = stl.read_bytes()
@@ -156,6 +158,12 @@ def run(studio, bbl, stl, output):
     with ZipFile(output / "reference.3mf") as archive:
         raw = archive.read("Metadata/plate_1.gcode")
     require(raw == (output / "plate_1.gcode").read_bytes(), "G-code diverso nel 3MF")
+    return data, raw
+
+
+def run(studio, bbl, stl, output):
+    output = output.resolve()
+    data, raw = studio_reference(studio, bbl, stl, output)
     reference = raw.decode("utf-8").replace("\r\n", "\n")
     blocks = studio_blocks(reference)
     config = blocks[0]

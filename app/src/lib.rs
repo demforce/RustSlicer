@@ -2,8 +2,10 @@ use orca_rust_core::{
     job::{Job, Settings, simulation::Simulation},
     machine::{BAMBU, Machine},
     mesh::Mesh,
+    process::Plate,
 };
 pub struct Session {
+    process: Option<Plate>,
     settings: Settings,
     mesh: Option<Mesh>,
     simulation: Option<Simulation>,
@@ -14,6 +16,7 @@ impl Session {
     pub fn new(settings: Settings) -> Self {
         Self {
             settings,
+            process: None,
             mesh: None,
             simulation: None,
             non_planar: false,
@@ -21,6 +24,7 @@ impl Session {
         }
     }
     pub fn clear(&mut self) {
+        self.process = None;
         self.mesh = None;
         self.simulation = None;
     }
@@ -28,6 +32,18 @@ impl Session {
         self.clear();
         self.mesh = Some(Mesh::from_stl(data)?);
         Ok(())
+    }
+    pub fn import_a1(&mut self, data: &[u8]) -> Result<(), String> {
+        self.clear();
+        let sim = Simulation::replay_a1(data)?;
+        self.machine = BAMBU[0].with_cad(true)?;
+        self.machine.head = sim.toolhead().ok_or("Testina A1 mancante")?;
+        self.non_planar = true;
+        self.simulation = Some(sim);
+        Ok(())
+    }
+    pub fn is_replay(&self) -> bool {
+        self.simulation().is_some_and(Simulation::is_replay)
     }
     pub fn settings(&self) -> Settings {
         self.settings
@@ -41,6 +57,7 @@ impl Session {
     }
     pub fn set_non_planar(&mut self, enabled: bool) {
         if enabled != self.non_planar {
+            self.process = None;
             self.non_planar = enabled;
             self.simulation = None;
         }
@@ -52,9 +69,29 @@ impl Session {
         self.machine = machine;
         self.simulation = None;
     }
+    pub fn process(&self) -> Option<&Plate> {
+        self.process.as_ref()
+    }
+    pub fn from_process(mesh: Mesh, plate: Plate, machine: Machine) -> Result<Self, String> {
+        let mut s = Self::new(plate.a1_settings(&mesh));
+        s.machine = machine.with_cad(true)?;
+        s.mesh = Some(mesh);
+        s.non_planar = true;
+        s.process = Some(plate);
+        s.prepare()?;
+        Ok(s)
+    }
+    pub fn leave_process(&mut self) {
+        self.process = None;
+        self.simulation = None;
+    }
     pub fn prepare(&mut self) -> Result<(), String> {
         self.simulation = None;
         let mesh = self.mesh.as_ref().ok_or("Apri prima un modello STL.")?;
+        if let Some(p) = &self.process {
+            self.simulation = Some(Simulation::prepare_a1_process(mesh, p, self.machine)?);
+            return Ok(());
+        }
         self.simulation = Some(Simulation::prepare(
             mesh,
             self.settings,
@@ -124,6 +161,9 @@ impl Session {
     pub fn compare_a1(&self) -> [Result<ProfileReport, String>; 2] {
         [false, true].map(|cad| {
             let mesh = self.mesh().ok_or("Apri prima un modello STL.")?;
+            if self.process.is_some() && !cad {
+                return Err("Il processo avanzato A1 richiede la testina CAD.".into());
+            }
             let machine = self.machine.with_cad(cad)?;
             if self.non_planar
                 && cad == self.machine.head.cad

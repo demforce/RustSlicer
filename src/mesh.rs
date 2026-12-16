@@ -5,7 +5,7 @@ pub type Triangle = [Point; 3];
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FACES: usize = 500_000;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Mesh(Vec<Triangle>);
 
 impl Mesh {
@@ -49,7 +49,7 @@ impl Mesh {
         &self.0
     }
 
-    fn validate(faces: Vec<Triangle>) -> Result<Self, String> {
+    pub(crate) fn validate(faces: Vec<Triangle>) -> Result<Self, String> {
         if faces.is_empty() {
             return Err("Lo STL non contiene facce.".into());
         }

@@ -1,0 +1,37 @@
+; SKIPTYPE: timelapse
+M622.1 S1
+M1002 judge_flag timelapse_record_flag
+M622 J1
+G92 E0
+G1 Z@LIFT@
+G1 X0 Y@CY@ F18000
+G1 X-48.2 F3000
+M400
+M1004 S5 P1
+M400 P300
+M971 S11 C11 O0
+G92 E0
+G1 X0 F18000
+M623
+; SKIPTYPE: head_wrap_detect
+M622.1 S1
+M1002 judge_flag g39_3rd_layer_detect_flag
+M622 J1
+M400
+G90
+M83
+M204 S5000
+G0 Z2 F4000
+G0 X261 Y250 F20000
+M400 P200
+G39 S1
+G0 Z2 F4000
+M622.1 S1
+M1002 judge_flag g39_detection_flag
+M622 J1
+M622.1 S0
+M1002 judge_flag g39_mass_exceed_flag
+M622 J1
+M623
+M623
+M623

@@ -23,7 +23,39 @@ Simula una stampa FDM strato per strato. Apri uno STL, scegli lo slicing planare
 **La v0.3.0 include la testina 3D della Bambu Lab A1 ricostruita in Rust.** I pacchetti portatili funzionano offline, senza compilazione, programmi CAD o file STEP esterni.
 
 > [!WARNING]
-> **Solo simulazione.** La geometria è una stima e manca la validazione sulla macchina reale. Non inviare il G-code alla stampante.
+> **Nessun collaudo sulla macchina reale.** La geometria è una stima. Non inviare direttamente i file alla stampante.
+
+## Processo avanzato e A1 non planare · 0.6.0
+
+**I pulsanti di download e i launcher puntano ancora alla release 0.3.0.** Per provare le nuove funzioni usa il pacchetto 0.6.0 estratto direttamente o [compila i sorgenti](docs/development.md). Avvia **OrcaRust.exe** su Windows o **./OrcaRust** su Linux.
+
+Per il primo test apri `samples/ridge.stl` → **Processo avanzato · Rete** → **+ A1 non planare · CAD** → **Simula A1 · CAD**. Regola pareti, giunzione e riempimento, poi verifica il percorso nella timeline. Se ci sono avvisi di collisione l'esportazione A1 viene bloccata.
+
+[Prova guidata e confronto con Bambu Studio](docs/a1-process.md) · 48 archivi verificati offline. Sui dieci casi con riempimento pieno del nuovo motore lo scarto di volume resta entro il 2,61%. Con tre pareti e griglia al 30% rimangono differenze fino al 9,60% e più retrazioni.
+
+![Simulazione A1 da un 3MF prodotto con il processo avanzato](docs/assets/a1-process.png)
+
+### Altri profili e calibrazioni
+
+Trascina `samples/polyhole.stl` nella finestra. Apri **Processo avanzato · Rete** → **Qualità**, attiva Polyholes, seleziona Triangoli e premi **Genera percorsi**. In **Calibrazione** puoi generare una torre anche senza STL.
+
+![Anteprima del processo con triangoli, polyholes e scarf](docs/assets/process.png)
+
+- [Guida e limiti del processo](docs/process.md) · 27 profili, sei calibrazioni, pareti, supporti, brim, nastro e carrelli indipendenti.
+- [Collegamento ai server di stampa](docs/process.md#rete) · Moonraker, OctoPrint e PrusaLink. Solo operazioni esplicite. Prove eseguite su server simulati.
+- [Come contribuire](CONTRIBUTING.md) · test di regressione e segnalazione di problemi.
+
+I piatti planari e a nastro producono un corpo di analisi in `.gcode.txt`, senza sequenze di avvio e arresto. Il piatto A1 non planare passa dalla simulazione CAD e consente di esportare G-code e 3MF sperimentali.
+
+## A1 sperimentale · 0.4.1 e successive
+
+La 0.4.1 riduce le retrazioni, corregge il dosaggio dei perimetri iniziali e integra le sequenze condizionali di Studio. Il [confronto aggiornato](docs/a1-confronto.md) riporta i risultati sui nove modelli. La versione in sviluppo include la [libreria parametrica, l’esportazione G-code e 3MF e la rilettura A1](docs/a1-export.md).
+
+**Libreria non planare · A1** → **Onda** → **Genera e simula** → **Esporta A1 · G-code / 3MF** → **Salva e verifica**. Seleziona la riapertura per esaminare il file salvato nella timeline.
+
+![Esportazione sperimentale A1 e confronto dei volumi XY e XYZ](docs/assets/a1-export.png)
+
+## Testina integrata
 
 ![Demo CAD A1 con testina 3D, strati adattivi e posizione XYZ della punta nella cronologia di stampa](docs/assets/a1-integrata.png)
 
@@ -115,7 +147,7 @@ Trascina uno STL sulla finestra. Per la prima prova lascia **altezza strato 0,20
 | `corner.stl` | Non planare · A1 · correzione locale 0,10 mm | Riduzione del rilievo nell'angolo ripido |
 | `thin-wall.stl` | Planare · linea 0,40 mm | Rifiuto previsto della parete troppo sottile |
 
-**Geometrie supportate.** Un solo STL ASCII o binario chiuso, con sezioni rettangolari ed eventuali fori rettangolari separati. Il generatore usa un perimetro e riempimento pieno. Per il non planare servono base piana, pareti verticali e una sola quota superiore per ogni punto di materiale. La simulazione riproduce i percorsi generati dall'app. Non importa G-code esterno.
+**Processo classico.** Un solo STL ASCII o binario chiuso, con sezioni rettangolari ed eventuali fori rettangolari separati. Il generatore usa un perimetro e riempimento pieno. Per il non planare servono base piana, pareti verticali e una sola quota superiore per ogni punto di materiale. La simulazione riproduce i percorsi generati dall'app. Il lettore riconosce i file sperimentali A1 prodotti da Orca Rust. Il [piatto avanzato](docs/a1-process.md) supporta anche contorni poligonali e fori circolari.
 
 ## Risoluzione dei problemi
 
@@ -145,6 +177,11 @@ Dopo una modifica premi di nuovo **Affetta**. Controlla gli avvisi nella scheda 
 | Guida | Contenuto |
 |---|---|
 | [App desktop](app/README.md) | Impostazioni, comandi della timeline, esportazione |
+| [Firmware e traiettorie XYZ](docs/a1-xyz.md) | Rampa diagonale, 3.136 scenari condizionali e [misure sulla A1](docs/a1-misure.md) |
+| [A1 non planare 0.6.0](docs/a1-process.md) | Percorsi avanzati, simulazione CAD e confronto su 72 slicing Studio |
+| [Confronto G-code A1](docs/a1-confronto.md) | Nove modelli, 27 riferimenti Studio e 18 esportazioni Rust |
+| [Collaudo progressivo A1](docs/a1-collaudo.md) | Criteri di arresto, riferimento ufficiale e prove ancora bloccate |
+| [Export A1 0.4.1](docs/a1-export.md) | Profili, calcolo dei volumi, 3MF e controlli sul G-code |
 | [Testina A1](docs/a1-locale.md) | Ricostruzione integrata, limiti e profilo STEP opzionale |
 | [Geometria non planare](docs/non-planar.md) | Profili Bambu Lab, stime della testina, limiti angolari e collisioni |
 | [Confronto A1 con Bambu Studio](docs/a1.md) | Procedura sperimentale separata, misure e verifiche ancora aperte |

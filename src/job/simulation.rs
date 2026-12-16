@@ -34,6 +34,7 @@ pub struct Alert {
 
 #[derive(Debug)]
 pub struct Simulation {
+    replay_origin: Option<Point>,
     job: Job,
     steps: Vec<Step>,
     starts: Vec<usize>,
@@ -66,6 +67,27 @@ impl Simulation {
         let mut sim = Self::index(job);
         sim.detect(envelope, warning);
         sim
+    }
+
+    pub(super) fn from_replay(
+        job: Job,
+        origin: Point,
+        times: Vec<f64>,
+        envelope: &Envelope,
+    ) -> Self {
+        let mut sim = Self::index(job);
+        sim.replay_origin = Some(origin);
+        for (step, end) in sim.steps.iter_mut().zip(times) {
+            step.end = end;
+        }
+        sim.detect(envelope, None);
+        sim
+    }
+    pub fn toolhead(&self) -> Option<crate::machine::Toolhead> {
+        self.job.head
+    }
+    pub fn is_replay(&self) -> bool {
+        self.replay_origin.is_some()
     }
 
     pub(crate) fn into_job(self) -> Result<Job, String> {
@@ -128,6 +150,7 @@ impl Simulation {
         }
         let span = (0..3).map(|i| max[i] - min[i]).fold(0., f64::max);
         Self {
+            replay_origin: None,
             bounds: (lerp(min, max, 0.5), span),
             job,
             steps,
@@ -140,7 +163,7 @@ impl Simulation {
         self.bounds
     }
     pub fn exportable(&self) -> Option<&Job> {
-        self.alerts.is_empty().then_some(&self.job)
+        (self.alerts.is_empty() && !self.is_replay()).then_some(&self.job)
     }
     pub fn steps(&self) -> &[Step] {
         &self.steps
@@ -174,7 +197,7 @@ impl Simulation {
     }
     pub fn from(&self, step: usize) -> Point {
         if step == 0 {
-            [0.; 3]
+            self.replay_origin.unwrap_or([0.; 3])
         } else {
             self.steps[step - 1].to
         }
@@ -228,8 +251,16 @@ impl Simulation {
     }
 
     fn detect(&mut self, envelope: &Envelope, warning: Option<Conflict>) {
-        // Layers have identical footprints and strictly increasing local Z.
-        // Earlier ribbons are covered by the immediately preceding layer.
+        // With changing XY paths, even a much earlier bead may be exposed.
+        // Discard it only when every remaining move stays above its top.
+        let mut floor = vec![f64::INFINITY; self.layer_count() + 1];
+        if self.job.process.is_some() {
+            for layer in (0..self.layer_count()).rev() {
+                floor[layer] = self.layer_steps(layer).fold(floor[layer + 1], |low, i| {
+                    low.min(self.from(i)[2]).min(self.steps[i].to[2])
+                });
+            }
+        }
         let mut previous = Vec::new();
         let mut current = Vec::new();
         for layer in 0..self.layer_count() {
@@ -237,11 +268,15 @@ impl Simulation {
             for i in self.layer_steps(layer) {
                 let step = &self.steps[i];
                 let path = [self.from(i), step.to];
+                if path[0] == path[1] {
+                    continue;
+                }
                 let low = path[0][2].min(path[1][2]);
                 if high > low + 1e-8 {
                     // The lift at a layer change departs from the last bead of
                     // the old layer, still inside its deposition contact zone.
-                    let departing = i == self.starts[layer]
+                    let departing = (i == self.starts[layer]
+                        || (i == self.starts[layer] + 1 && self.from(i - 1) == path[0]))
                         && path[0][..2] == path[1][..2]
                         && path[1][2] > path[0][2];
                     let reach = envelope.reach(high - low) + self.job.width / 2.;
@@ -257,7 +292,8 @@ impl Simulation {
                         if bead.high <= low + 1e-8 || bead.outside(region) {
                             continue;
                         }
-                        let same = departing || self.steps[bead.step].layer == layer;
+                        let same = self.steps[bead.step].layer == layer
+                            || (departing && self.steps[bead.step].layer + 1 == layer);
                         if let Some((t, part)) = bead.contact(
                             path,
                             envelope,
@@ -295,14 +331,19 @@ impl Simulation {
                     current.push(bead);
                 }
             }
-            std::mem::swap(&mut previous, &mut current);
-            current.clear();
+            if self.job.process.is_some() {
+                previous.append(&mut current);
+                previous.retain(|b| b.high > floor[layer + 1] + 1e-8);
+            } else {
+                std::mem::swap(&mut previous, &mut current);
+                current.clear();
+            }
         }
         if let Some(w) = warning {
             // Preserve the slicer's stricter rejection even if the material in
             // question hasn't been deposited at that time.
             let i = self
-                .layer_steps(self.layer_count() - 1)
+                .layer_steps(w.layer)
                 .filter(|&i| self.steps[i].thickness > 0.)
                 .nth(w.segment)
                 .unwrap();
@@ -403,4 +444,40 @@ fn cad_previous_ribbon_catches_the_housing_during_travel() {
     assert!(t > 0.1 && t < 0.5);
     assert!(part.contains("23"));
     assert!(ribbon(6.).contact(path, &envelope, 0.4, 0.).is_none());
+}
+
+#[test]
+fn variable_paths_keep_exposed_material_from_two_layers_ago() {
+    use crate::{machine::BAMBU, process::Plate};
+    let machine = BAMBU[0].with_cad(true).unwrap();
+    let mesh = Mesh::from_stl(include_bytes!("../../samples/ridge.stl")).unwrap();
+    let mut sim = Simulation::prepare_a1_process(&mesh, &Plate::a1_cad(), machine).unwrap();
+    // A tall bead at Y155, a distant second layer, then a low traverse
+    // whose midpoint sweeps the housing through the first layer.
+    sim.starts = vec![0, 2, 4];
+    sim.steps = [
+        (0, [100., 154., 6.3], 0.),
+        (0, [100., 156., 6.3], 0.2),
+        (1, [50., 10., 8.], 0.),
+        (1, [50., 11., 8.], 0.2),
+        (2, [50., 100., 1.], 0.),
+        (2, [150., 100., 1.], 0.),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (layer, to, thickness))| Step {
+        end: (i + 1) as f64,
+        layer,
+        to,
+        thickness,
+    })
+    .collect();
+    sim.alerts.clear();
+    sim.detect(&Envelope::new(machine.head), None);
+    assert!(
+        sim.alerts
+            .iter()
+            .any(|a| a.step == 5 && a.obstacle == Some(1))
+    );
+    assert!(sim.exportable().is_none());
 }

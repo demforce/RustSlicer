@@ -70,3 +70,29 @@ fn changing_head_geometry_invalidates_the_export() {
     assert!(session.prepare().is_err());
     assert!(session.job().is_none());
 }
+
+#[test]
+fn reslicing_keeps_the_advanced_plate_and_export() {
+    use orca_rust_core::{job::toolpath::Extrusion, machine::BAMBU, mesh::Mesh, process::Plate};
+    let mesh = Mesh::from_stl(include_bytes!("../../samples/ridge.stl")).unwrap();
+    let p = Plate::a1_cad();
+    let mut session = Session::from_process(mesh, p.clone(), BAMBU[0]).unwrap();
+    assert!(session.machine().head.cad && session.non_planar());
+    let code = |s: &Session| {
+        s.simulation()
+            .unwrap()
+            .export_a1(Extrusion::Projected)
+            .unwrap()
+            .gcode()
+            .to_owned()
+    };
+    let first = code(&session);
+    assert!(first.contains("; ORCA_VARIABLE_PATHS "));
+    session.prepare().unwrap();
+    assert_eq!(session.process(), Some(&p));
+    assert!(first == code(&session));
+    session.leave_process();
+    assert!(session.job().is_none());
+    session.prepare().unwrap();
+    assert!(!code(&session).contains("; ORCA_VARIABLE_PATHS "));
+}

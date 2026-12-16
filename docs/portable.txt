@@ -1,9 +1,25 @@
-ORCA / RUST    |    Laboratorio di slicing offline
+ORCA / RUST    |    Processo avanzato 0.6.0
 
 Estrai tutta la cartella in una posizione in cui puoi scrivere.
 Su Windows apri OrcaRust.exe. Su Linux apri OrcaRust oppure esegui
 ./OrcaRust nella cartella estratta. Se necessario usa chmod +x OrcaRust.
 Servono un desktop e driver grafici aggiornati. Non serve installare Cargo.
+
+A1 NON PLANARE
+Apri samples/ridge.stl. Scegli Processo avanzato · Rete, poi
++ A1 non planare · CAD e Simula A1 · CAD. Esamina la timeline.
+Il comando Esporta A1 genera file sperimentali da verificare offline.
+Nessun collaudo fisico. Non inviare il file alla macchina.
+Dettagli e confronto con Bambu Studio in source/docs/a1-process.md.
+
+PROCESSO AVANZATO
+Trascina samples/polyhole.stl, apri Processo avanzato · Rete, quindi
+Qualità. Attiva Polyholes e scegli Triangoli. Premi Genera percorsi.
+Con samples/overhang.stl prova i supporti. Da Calibrazione scegli una
+torre anche senza caricare un modello. Guida in source/docs/process.md.
+Esporta corpo produce un .gcode.txt incompleto per analisi offline.
+Non inviarlo alla macchina. La scheda Rete opera su server reali solo
+su richiesta. Usa solo file esterni già verificati.
 
 TESTINA A1 INTEGRATA
 Scegli Prova demo CAD A1 nel pannello sinistro. La ricostruzione è inclusa.
@@ -17,8 +33,17 @@ PRIMA PROVA
 3. Trascina un modello dalla cartella samples sul piatto per cambiare pezzo.
    Per hole.stl disattiva Slicing non planare e premi Affetta.
 
-ESPORTAZIONE
-Premi G-code e indica un percorso in una cartella scrivibile. I file esistenti sono protetti.
+ESPORTAZIONE A1 SPERIMENTALE · 0.4.1
+1. Nel pannello Progetto scegli Libreria non planare · A1, poi Onda.
+2. Premi Genera e simula e poi Esporta A1 · G-code / 3MF.
+3. Seleziona il formato e indica un nuovo file in una cartella scrivibile.
+4. Seleziona Riapri nel visualizzatore e premi Salva e verifica.
+I file contengono comandi macchina reali. Firmware e hardware non collaudati.
+Non inviarli direttamente alla stampante. La timeline mostra solo il pezzo.
+Guida in source/docs/a1-export.md.
+
+SIMULAZIONE GENERICA
+Premi G-code sim. e indica un percorso in una cartella scrivibile. I file esistenti sono protetti.
 Il G-code serve solo per la simulazione. Non inviarlo alla stampante.
 Gli ingombri della testina sono stime. Nessuna connessione alla stampante.
 

@@ -10,3 +10,4 @@ __pycache__/
 
 # Private A1 geometry, derived from the supplied STEP
 /local-a1/
+/result.json
