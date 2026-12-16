@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="166" height="34" role="img" aria-label="Windows x64 · ZIP">
+  <clipPath id="frame"><rect width="166" height="34" rx="6"/></clipPath>
+  <g clip-path="url(#frame)" font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold" font-size="12" text-anchor="middle" fill="#fff">
+    <rect width="166" height="34" fill="#1b222c"/>
+    <rect x="116" width="50" height="34" fill="#2764bf"/>
+    <text x="58.0" y="22">Windows x64</text>
+    <text x="141.0" y="22">ZIP</text>
+  </g>
+</svg>

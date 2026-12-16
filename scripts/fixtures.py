@@ -6,11 +6,15 @@ import sys
 def ring(lo, hi, z):
     return [(lo, lo, z), (hi, lo, z), (hi, hi, z), (lo, hi, z)]
 
-def write(path, lo, hi, hole=None, height=2.0):
+def write(path, lo, hi, hole=None, height=2.0, ridge=False, corner=False):
     faces = []
     def quad(a, b, c, d):
         faces.extend([(a, b, c), (a, c, d)])
     base, top = ring(lo, hi, 0), ring(lo, hi, height)
+    if corner:
+        top[1] = (hi, lo, height + 2.1)
+    if ridge:
+        top = [(x, y, z - abs(x - y) / (hi - lo)) for x, y, z in top]
     if hole:
         inner_base, inner_top = ring(*hole, 0), ring(*hole, height)
     for i in range(4):
@@ -35,3 +39,5 @@ if __name__ == "__main__":
     write(root / "cube.stl", 10, 18)
     write(root / "hole.stl", 10, 18, (12, 16))
     write(root / "thin-wall.stl", 10, 18, (10.3, 17.7))
+    write(root / "ridge.stl", 10, 18, ridge=True)
+    write(root / "corner.stl", 10, 18, height=9.0, corner=True)

@@ -4,6 +4,15 @@ use crate::{
 };
 use std::{f64::consts::PI, fmt::Write};
 
+mod a1;
+mod clearance;
+mod correction;
+pub use correction::Correction;
+mod non_planar;
+mod slope;
+pub use slope::LocalSlope;
+pub mod simulation;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     pub volume: Volume,
@@ -15,18 +24,47 @@ pub struct Settings {
 pub struct Move {
     pub from: Point2,
     pub to: Point2,
+    pub from_z: f64,
+    pub to_z: f64,
     pub extrude: bool,
+    /// Mean vertical thickness along the segment, zero for travel.
+    pub thickness: f64,
+}
+impl Move {
+    pub fn feed_rate(&self) -> u32 {
+        if self.from == self.to {
+            Z_FEED
+        } else if self.extrude {
+            1200
+        } else {
+            3600
+        }
+    }
+}
+const Z_FEED: u32 = 600;
+
+#[derive(Debug)]
+struct Segment {
+    from: Point2,
+    to: Point2,
+    extrude: bool,
 }
 #[derive(Debug)]
 pub struct PrintLayer {
+    /// Upper bound of the layer, including travel.
     pub z: f64,
+    /// Maximum vertical thickness.
     pub thickness: f64,
+    pub max_slope_deg: f64,
     pub moves: Vec<Move>,
 }
 #[derive(Debug)]
 pub struct Job {
     layers: Vec<PrintLayer>,
     width: f64,
+    non_planar: bool,
+    limits: Vec<LocalSlope>,
+    correction: Option<Correction>,
 }
 #[derive(Clone, Copy, Debug)]
 struct Rect {
@@ -113,83 +151,48 @@ impl Rect {
 }
 impl Job {
     pub fn prepare(mesh: &Mesh, s: Settings) -> Result<Self, String> {
-        if !s.width.is_finite() || !(0.15..=1.2).contains(&s.width) || s.height > s.width {
-            return Err("Larghezza di estrusione non valida per questo strato.".into());
-        }
+        validate_width(s)?;
         let geometry = contours(mesh, s.volume, s.position, s.height)?;
         let mut layers = Vec::new();
         let mut last = [0., 0.];
         let mut total = 0usize;
         for layer in geometry {
-            let rects = layer
-                .contours
-                .iter()
-                .map(|c| Rect::from_ring(c))
-                .collect::<Result<Vec<_>, _>>()?;
-            if rects.is_empty() || rects.len() > 32 {
-                return Err(UNSUPPORTED.into());
-            }
-            let shell = rects
-                .iter()
-                .map(|r| r.shrink(s.width / 2.))
-                .collect::<Vec<_>>();
-            validate_layout(&shell)?;
-            let mut moves = Vec::new();
-            for r in shell {
-                let p = r.outline();
-                append(&mut moves, &mut last, p[0], false);
-                for dest in &p[1..] {
-                    append(&mut moves, &mut last, *dest, true);
-                }
-            }
-            // In the first engine every layer uses a solid raster.  The 1.0-width
-            // inset puts infill adjacent to the wall's nominal inner edge.
-            for outer in rects.iter().copied().filter(|r| !r.hole) {
-                let fill = outer.shrink(s.width);
-                let holes = rects
-                    .iter()
-                    .copied()
-                    .filter(|r| r.hole && outer.encloses(*r))
-                    .map(|r| r.shrink(s.width))
-                    .collect::<Vec<_>>();
-                let rows = ((fill.t - fill.b) / s.width).ceil().max(0.) as usize;
-                if rows == 0 || fill.l >= fill.r {
-                    continue;
-                }
-                let pitch = (fill.t - fill.b) / rows as f64;
-                for i in 0..rows {
-                    let y = fill.b + (i as f64 + 0.5) * pitch;
-                    let mut gaps = holes
-                        .iter()
-                        .filter(|h| h.b <= y && y <= h.t)
-                        .map(|h| (h.l, h.r))
-                        .collect::<Vec<_>>();
-                    gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
-                    let mut left = fill.l;
-                    for (a, b) in gaps.into_iter().chain([(fill.r, fill.r)]) {
-                        let right = a.min(fill.r);
-                        if right - left > 1e-6 {
-                            append(&mut moves, &mut last, [left, y], false);
-                            append(&mut moves, &mut last, [right, y], true);
-                        }
-                        left = left.max(b);
-                    }
-                    if total + moves.len() > MAX_MOVES {
-                        return Err("Troppi movimenti per questa versione.".into());
-                    }
-                }
-            }
+            let path = paths(&layer.contours, s.width, &mut last, total)?;
+            let moves: Vec<_> = path
+                .into_iter()
+                .map(|m| Move {
+                    from: m.from,
+                    to: m.to,
+                    from_z: layer.top,
+                    to_z: layer.top,
+                    extrude: m.extrude,
+                    thickness: if m.extrude { layer.thickness } else { 0. },
+                })
+                .collect();
             total += moves.len();
             layers.push(PrintLayer {
                 z: layer.top,
                 thickness: layer.thickness,
+                max_slope_deg: 0.,
                 moves,
             });
         }
         Ok(Self {
             layers,
             width: s.width,
+            non_planar: false,
+            limits: Vec::new(),
+            correction: None,
         })
+    }
+    pub fn correction(&self) -> Option<Correction> {
+        self.correction
+    }
+    pub fn local_slopes(&self) -> &[LocalSlope] {
+        &self.limits
+    }
+    pub fn is_non_planar(&self) -> bool {
+        self.non_planar
     }
     pub fn layers(&self) -> &[PrintLayer] {
         &self.layers
@@ -199,25 +202,119 @@ impl Job {
         let mut code = String::from(
             "; SIMULATION ONLY - NOT FOR PRINTERS\n; No hardware profile, startup or homing sequence\nG21\nG90\nM83\n",
         );
+        if let Some(c) = self.correction {
+            writeln!(
+                code,
+                "; SURFACE ADJUSTED: {} faces, {} flattened, max Z reduction {:.6} mm",
+                c.faces, c.flat, c.max_drop
+            )
+            .unwrap();
+        }
         for (i, l) in self.layers.iter().enumerate() {
-            let flow = self.width * l.thickness / (PI * 0.875_f64.powi(2));
-            writeln!(code, ";LAYER:{i}\nG1 Z{:.6} F600", l.z).unwrap();
+            writeln!(code, ";LAYER:{i}").unwrap();
+            if !self.non_planar {
+                writeln!(code, "G1 Z{:.6} F{Z_FEED}", l.z).unwrap();
+            }
             for m in &l.moves {
-                write!(code, "G1 X{:.6} Y{:.6}", m.to[0], m.to[1]).unwrap();
-                if m.extrude {
-                    let len = (m.to[0] - m.from[0]).hypot(m.to[1] - m.from[1]);
-                    writeln!(code, " E{:.7} F1200", len * flow).unwrap();
-                } else {
-                    code.push_str(" F3600\n");
+                if m.from == m.to {
+                    writeln!(code, "G1 Z{:.6} F{Z_FEED}", m.to_z).unwrap();
+                    continue;
                 }
+                write!(code, "G1 X{:.6} Y{:.6}", m.to[0], m.to[1]).unwrap();
+                if self.non_planar {
+                    write!(code, " Z{:.6}", m.to_z).unwrap();
+                }
+                if m.extrude {
+                    // Integrate vertical thickness over the projected XY footprint.
+                    let flow = self.width * m.thickness / (PI * 0.875_f64.powi(2));
+                    let len = (m.to[0] - m.from[0]).hypot(m.to[1] - m.from[1]);
+                    write!(code, " E{:.7}", len * flow).unwrap();
+                }
+                writeln!(code, " F{}", m.feed_rate()).unwrap();
             }
         }
         code
     }
 }
-fn append(out: &mut Vec<Move>, last: &mut Point2, to: Point2, extrude: bool) {
+fn validate_width(s: Settings) -> Result<(), String> {
+    if !s.width.is_finite() || !(0.15..=1.2).contains(&s.width) || s.height > s.width {
+        return Err("Larghezza di estrusione non valida per questo strato.".into());
+    }
+    Ok(())
+}
+
+fn paths(
+    rings: &[Vec<Point2>],
+    width: f64,
+    last: &mut Point2,
+    total: usize,
+) -> Result<Vec<Segment>, String> {
+    let rects = rings
+        .iter()
+        .map(|c| Rect::from_ring(c))
+        .collect::<Result<Vec<_>, _>>()?;
+    if rects.is_empty() || rects.len() > 32 {
+        return Err(UNSUPPORTED.into());
+    }
+    let shell = rects
+        .iter()
+        .map(|r| r.shrink(width / 2.))
+        .collect::<Vec<_>>();
+    validate_layout(&shell)?;
+    let mut moves = Vec::new();
+    for r in shell {
+        let p = r.outline();
+        append(&mut moves, last, p[0], false);
+        for dest in &p[1..] {
+            append(&mut moves, last, *dest, true);
+        }
+    }
+    // In the first engine every layer uses a solid raster.  The 1.0-width
+    // inset puts infill adjacent to the wall's nominal inner edge.
+    for outer in rects.iter().copied().filter(|r| !r.hole) {
+        let fill = outer.shrink(width);
+        let holes = rects
+            .iter()
+            .copied()
+            .filter(|r| r.hole && outer.encloses(*r))
+            .map(|r| r.shrink(width))
+            .collect::<Vec<_>>();
+        let rows = ((fill.t - fill.b) / width).ceil().max(0.) as usize;
+        if rows == 0 || fill.l >= fill.r {
+            continue;
+        }
+        let pitch = (fill.t - fill.b) / rows as f64;
+        for i in 0..rows {
+            let y = fill.b + (i as f64 + 0.5) * pitch;
+            let mut gaps = holes
+                .iter()
+                .filter(|h| h.b <= y && y <= h.t)
+                .map(|h| (h.l, h.r))
+                .collect::<Vec<_>>();
+            gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut left = fill.l;
+            for (a, b) in gaps.into_iter().chain([(fill.r, fill.r)]) {
+                let right = a.min(fill.r);
+                if right - left > 1e-6 {
+                    append(&mut moves, last, [left, y], false);
+                    append(&mut moves, last, [right, y], true);
+                }
+                left = left.max(b);
+            }
+            if total + moves.len() > MAX_MOVES {
+                return Err("Troppi movimenti per questa versione.".into());
+            }
+        }
+    }
+    if total + moves.len() > MAX_MOVES {
+        return Err("Troppi movimenti per questa versione.".into());
+    }
+    Ok(moves)
+}
+
+fn append(out: &mut Vec<Segment>, last: &mut Point2, to: Point2, extrude: bool) {
     if *last != to {
-        out.push(Move {
+        out.push(Segment {
             from: *last,
             to,
             extrude,

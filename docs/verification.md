@@ -1,4 +1,13 @@
-# Verifica iniziale
+# Verifiche
+
+## Pacchetti desktop 0.1.0
+
+- Su Linux x86-64 con desktop virtuale X11 è stata verificata la demo incorporata con apertura, riproduzione e pausa. La chiusura normale con il messaggio WM_DELETE_WINDOW termina con codice zero. La distruzione forzata della finestra X11 durante una prova ha causato un errore in winit.
+- Il binario Windows x64 è stato compilato con MinGW e provato sotto Wine 10. Sono stati verificati il caricamento della demo e la riproduzione. Rimane aperto il collaudo su Windows nativo.
+- Entrambi i binari eseguono il test integrato `--self-test`. Sono stati verificati l'uso degli archivi locali in un percorso con spazi, il riutilizzo della cache e il rifiuto di archivi alterati. Per Windows è stata provata la parte PowerShell del launcher separatamente dall'eseguibile.
+- Il confronto A1 con Bambu Studio è documentato [qui](a1.md). La validazione hardware resta aperta.
+
+## Verifica iniziale del prototipo
 - Rust 1.91.1, Linux. Test core e desktop; test dell'interfaccia egui in un contesto headless con tessellazione della schermata iniziale e di due layer. Non equivale a un collaudo interattivo su hardware GPU. Build desktop Linux; Windows/macOS non verificati.
 - Baseline: AppImage ufficiale OrcaSlicer v2.5.4 per Linux x86_64, SHA-256 verificato contro il metadato dell'asset GitHub prima dell'estrazione. Usata in modalità CLI offline solo su STL sintetici originali.
 - Con condizioni allineate (altezza iniziale e ordinaria 0,20 mm; larghezza parete esterna 0,40 mm), il cubo e il rettangolo con foro producono entrambi 10 strati in Rust e in Orca. Il primo strato presenta lo stesso ingombro esterno dei percorsi (7,60 × 7,60 mm). I test Rust verificano separatamente che il foro non riceva estrusione; non si afferma che tutti i percorsi interni coincidano.

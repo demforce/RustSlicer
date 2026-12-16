@@ -5,7 +5,7 @@ pub type Point2 = [f64; 2];
 type Grid = [i64; 2];
 const SCALE: f64 = 1_000_000.;
 const MAX_TRIANGLE_LAYER_PAIRS: usize = 30_000_000;
-const MAX_LAYERS: usize = 5_000;
+pub(crate) const MAX_LAYERS: usize = 5_000;
 const SHAPE_ERROR: &str = "Contorni ambigui o aperti: slicing interrotto.";
 
 #[derive(Debug)]
@@ -28,6 +28,33 @@ pub fn contours(
     offset: [f64; 2],
     height: f64,
 ) -> Result<Vec<Layer>, String> {
+    let (bottom, extent, n) = layout(mesh, volume, offset, height)?;
+    let mut layers = Vec::with_capacity(n);
+    for i in 0..n {
+        let start = (i as f64) * height;
+        let end = (((i + 1) as f64) * height).min(extent);
+        let z = start + (end - start) / 2.;
+        let plane = bottom + z;
+        let paths = section(mesh, plane, offset)?;
+        layers.push(Layer {
+            z,
+            top: end,
+            thickness: end - start,
+            contours: paths,
+        });
+    }
+    if layers.iter().all(|l| l.contours.is_empty()) {
+        return Err("Nessuna sezione stampabile trovata.".into());
+    }
+    Ok(layers)
+}
+
+pub(crate) fn layout(
+    mesh: &Mesh,
+    volume: Volume,
+    offset: Point2,
+    height: f64,
+) -> Result<(f64, f64, usize), String> {
     if !height.is_finite()
         || !(0.02..=2.).contains(&height)
         || offset.iter().any(|x| !x.is_finite())
@@ -58,63 +85,51 @@ pub fn contours(
     if n > MAX_LAYERS || mesh.face_count().saturating_mul(n) > MAX_TRIANGLE_LAYER_PAIRS {
         return Err("Modello o numero di strati oltre il limite di questa versione.".into());
     }
-    let mut layers = Vec::with_capacity(n);
-    for i in 0..n {
-        let start = (i as f64) * height;
-        let end = (((i + 1) as f64) * height).min(extent);
-        let z = start + (end - start) / 2.;
-        let plane = bottom + z;
-        let mut next = BTreeMap::<Grid, Grid>::new();
-        let mut has_incoming = BTreeSet::<Grid>::new();
-        for face in mesh.triangles() {
-            if let Some((a, b)) = intersect(face, plane, offset)
-                && (next.insert(a, b).is_some() || !has_incoming.insert(b))
+    Ok((bottom, extent, n))
+}
+
+pub(crate) fn section(mesh: &Mesh, plane: f64, offset: Point2) -> Result<Vec<Vec<Point2>>, String> {
+    let mut next = BTreeMap::<Grid, Grid>::new();
+    let mut has_incoming = BTreeSet::<Grid>::new();
+    for face in mesh.triangles() {
+        if let Some((a, b)) = intersect(face, plane, offset)
+            && (next.insert(a, b).is_some() || !has_incoming.insert(b))
+        {
+            return Err(SHAPE_ERROR.into());
+        }
+    }
+    let mut paths = Vec::new();
+    while let Some((&start, _)) = next.first_key_value() {
+        let mut here = start;
+        let mut ring = Vec::new();
+        loop {
+            ring.push(here);
+            here = next.remove(&here).ok_or(SHAPE_ERROR)?;
+            if here == start {
+                break;
+            }
+        }
+        let mut linear = Vec::new();
+        for j in 0..ring.len() {
+            let a = ring[(j + ring.len() - 1) % ring.len()];
+            let b = ring[j];
+            let c = ring[(j + 1) % ring.len()];
+            let [ux, uy] = [b[0] - a[0], b[1] - a[1]].map(i128::from);
+            let [vx, vy] = [c[0] - b[0], c[1] - b[1]].map(i128::from);
+            // Rounding to the grid can introduce a one-micron kink.
+            if (ux * vy - uy * vx).abs() > (ux.abs() + uy.abs() + vx.abs() + vy.abs())
+                || ux * vx + uy * vy < 0
             {
-                return Err(SHAPE_ERROR.into());
+                linear.push(b.map(|x| x as f64 / SCALE));
             }
         }
-        let mut paths = Vec::new();
-        while let Some((&start, _)) = next.first_key_value() {
-            let mut here = start;
-            let mut ring = Vec::new();
-            loop {
-                ring.push(here);
-                here = next.remove(&here).ok_or(SHAPE_ERROR)?;
-                if here == start {
-                    break;
-                }
-            }
-            let mut linear = Vec::new();
-            for j in 0..ring.len() {
-                let a = ring[(j + ring.len() - 1) % ring.len()];
-                let b = ring[j];
-                let c = ring[(j + 1) % ring.len()];
-                let [ux, uy] = [b[0] - a[0], b[1] - a[1]].map(i128::from);
-                let [vx, vy] = [c[0] - b[0], c[1] - b[1]].map(i128::from);
-                // Rounding to the grid can introduce a one-micron kink.
-                if (ux * vy - uy * vx).abs() > (ux.abs() + uy.abs() + vx.abs() + vy.abs())
-                    || ux * vx + uy * vy < 0
-                {
-                    linear.push(b.map(|x| x as f64 / SCALE));
-                }
-            }
-            if linear.len() < 3 {
-                return Err(SHAPE_ERROR.into());
-            }
-            linear.push(linear[0]);
-            paths.push(linear);
+        if linear.len() < 3 {
+            return Err(SHAPE_ERROR.into());
         }
-        layers.push(Layer {
-            z,
-            top: end,
-            thickness: end - start,
-            contours: paths,
-        });
+        linear.push(linear[0]);
+        paths.push(linear);
     }
-    if layers.iter().all(|l| l.contours.is_empty()) {
-        return Err("Nessuna sezione stampabile trovata.".into());
-    }
-    Ok(layers)
+    Ok(paths)
 }
 
 fn intersect(t: &Triangle, z: f64, offset: [f64; 2]) -> Option<(Grid, Grid)> {

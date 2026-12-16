@@ -1,0 +1,60 @@
+# Sviluppo e pacchetti portatili
+
+Il programma desktop funziona anche senza toolchain. Questi comandi servono per modificare e ricompilare i sorgenti. I comandi partono dalla cartella che contiene `Cargo.toml` e `app/`.
+
+## Compilazione locale
+
+Usa Rust 1.91.1 con Cargo. Su Windows usa il target MSVC e i Build Tools C++ con Windows SDK. Su Linux servono un linker C, un desktop X11 o Wayland e driver compatibili con wgpu. L'interfaccia usa eframe/egui. I due manifest hanno lockfile separati. Alla prima compilazione Cargo scarica le dipendenze.
+
+```sh
+cargo run --locked --manifest-path app/Cargo.toml -- samples/hole.stl
+cargo run --locked --quiet --example inspect -- samples/ridge.stl --non-planar A1
+cargo run --locked --quiet --example inspect -- samples/corner.stl --non-planar A1 --max-drop 0.1
+```
+
+Per rigenerare gli STL in una cartella temporanea usa `python3 scripts/fixtures.py fixtures`. Su Windows puoi sostituire `python3` con `py -3`. I cinque modelli in `samples/` sono già pronti. Il desktop incorpora `samples/ridge.stl` durante la compilazione.
+
+## Regressione
+
+```sh
+cargo fmt --check
+cargo fmt --manifest-path app/Cargo.toml --check
+cargo test --locked
+cargo test --locked --manifest-path app/Cargo.toml
+cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --manifest-path app/Cargo.toml --all-targets -- -D warnings
+python3 -m unittest discover -s scripts -v
+```
+
+`OrcaRust --self-test` importa il modello incorporato, prepara la simulazione non planare A1 e restituisce codice zero se riesce senza avvisi. Non apre finestre né crea G-code. Prova anche la finestra reale con **Prova demo A1**, **Inizio** e **Riproduci**. Per gli script di confronto usa Python 3.10 o successivo.
+
+## Creare gli archivi
+
+Compila su ciascuna piattaforma. Per mantenere la compatibilità Linux con glibc 2.35 usa un ambiente di compilazione Ubuntu 22.04 o controlla i simboli richiesti dal binario con `objdump -T`. Un sistema più recente può produrre un eseguibile incompatibile con distribuzioni precedenti.
+
+**Linux x86-64**
+
+```sh
+cargo build --manifest-path app/Cargo.toml --release --locked
+app/target/release/orca-rust-desktop --self-test
+python3 scripts/package.py x86_64-unknown-linux-gnu app/target/release/orca-rust-desktop
+```
+
+**Windows x64, PowerShell**
+
+```powershell
+cargo build --manifest-path app/Cargo.toml --release --locked
+$p = Start-Process app/target/release/orca-rust-desktop.exe -ArgumentList --self-test -PassThru -Wait
+if ($p.ExitCode -ne 0) { throw "Demo A1 non riuscita" }
+py -3 scripts/package.py x86_64-pc-windows-msvc app/target/release/orca-rust-desktop.exe
+```
+
+Per una compilazione incrociata con MinGW usa il target `x86_64-pc-windows-gnu` in Cargo e in `package.py`, indicando il percorso dell'eseguibile sotto la directory di quel target. Il pacchetto contiene i sorgenti corrispondenti, gli esempi, la licenza e le note sulle dipendenze. Lo script usa la cache locale di Cargo e scrive l'archivio e il relativo file `.sha256` in `dist/`.
+
+## Preparare una nuova versione
+
+1. Scegli un tag nuovo e aggiorna la versione dell'app, il README e i riferimenti al tag in entrambi gli script di avvio.
+2. Crea i pacchetti finali e riunisci le due righe dei file `.sha256` in `SHA256SUMS` nella radice del repository. Non riutilizzare i valori di un'altra compilazione.
+3. Prova l'estrazione in una cartella con spazi. Copia gli archivi accanto agli script e verifica i due avvii. Controlla che un archivio alterato venga rifiutato a cache vuota.
+4. Per distribuire su GitHub, associa al tag del codice verificato i due archivi originali e `SHA256SUMS`. I nomi attesi sono `OrcaRust-windows-x64.zip` e `OrcaRust-linux-x64.tar.gz`. Evita di ricomprimere gli archivi dopo la verifica.
+5. Prova un clone pulito e verifica anche la seconda apertura senza rete. I launcher usano prima un archivio locale e poi la release del tag indicato. Non scaricano aggiornamenti automatici.

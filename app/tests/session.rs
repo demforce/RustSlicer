@@ -42,3 +42,31 @@ fn replacing_or_moving_a_model_invalidates_the_prepared_export() {
     assert!(session.mesh().is_none());
     assert!(session.job().is_none());
 }
+
+#[test]
+fn changing_slicing_mode_invalidates_the_export() {
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    session.prepare().unwrap();
+    assert!(!session.job().unwrap().is_non_planar());
+    session.set_non_planar(true);
+    assert!(session.job().is_none());
+    session.prepare().unwrap();
+    assert!(session.job().unwrap().is_non_planar());
+    session.set_non_planar(false);
+    assert!(session.job().is_none());
+}
+
+#[test]
+fn changing_head_geometry_invalidates_the_export() {
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    session.set_non_planar(true);
+    session.prepare().unwrap();
+    let mut machine = session.machine();
+    machine.head.nozzle_height = 0.;
+    session.set_machine(machine);
+    assert!(session.job().is_none());
+    assert!(session.prepare().is_err());
+    assert!(session.job().is_none());
+}

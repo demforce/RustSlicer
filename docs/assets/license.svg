@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="174" height="34" role="img" aria-label="Licenza · AGPL 3.0">
+  <clipPath id="frame"><rect width="174" height="34" rx="6"/></clipPath>
+  <g clip-path="url(#frame)" font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold" font-size="12" text-anchor="middle" fill="#fff">
+    <rect width="174" height="34" fill="#1b222c"/>
+    <rect x="84" width="90" height="34" fill="#435162"/>
+    <text x="42.0" y="22">Licenza</text>
+    <text x="129.0" y="22">AGPL 3.0</text>
+  </g>
+</svg>

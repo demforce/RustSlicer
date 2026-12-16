@@ -1,0 +1,20 @@
+ORCA / RUST    |    Laboratorio di slicing offline
+
+Estrai tutta la cartella in una posizione in cui puoi scrivere.
+Su Windows apri OrcaRust.exe. Su Linux apri OrcaRust oppure esegui
+./OrcaRust nella cartella estratta. Se necessario usa chmod +x OrcaRust.
+Servono un desktop e driver grafici aggiornati. Non serve installare Cargo.
+
+PRIMA PROVA
+1. Premi Prova demo A1. La simulazione si apre in pausa a stampa avanzata.
+2. Premi Inizio e poi Riproduci. La barra spaziatrice attiva la pausa.
+3. Trascina un modello dalla cartella samples sul piatto per cambiare pezzo.
+   Per hole.stl disattiva Slicing non planare e premi Affetta modello.
+
+ESPORTAZIONE
+Indica un percorso in una cartella scrivibile. I file esistenti sono protetti.
+Il G-code serve solo per la simulazione. Non inviarlo alla stampante.
+Gli ingombri della testina sono stime. Nessuna connessione alla stampante.
+
+Progetto indipendente. Licenza AGPL-3.0-only. Codice in source.
+https://github.com/demforce/OrcaSlicer-in-Rust

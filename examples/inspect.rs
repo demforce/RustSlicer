@@ -1,13 +1,45 @@
 use orca_rust_core::{
     job::{Job, Settings},
+    machine::BAMBU,
     mesh::Mesh,
     slice::Volume,
 };
 use std::io::Read;
 fn inspect() -> Result<(), String> {
-    let input = std::env::args_os()
-        .nth(1)
-        .ok_or("Uso: cargo run --example inspect -- <file.stl>")?;
+    const USAGE: &str =
+        "Uso: cargo run --example inspect -- <file.stl> [--non-planar [modello] [--max-drop mm]]";
+    let mut args = std::env::args_os().skip(1).peekable();
+    let input = args.next().ok_or(USAGE)?;
+    let machine = match args.next() {
+        None => None,
+        Some(arg) if arg == "--non-planar" => {
+            let mut selected = BAMBU[0];
+            if args.peek().is_some_and(|s| s != "--max-drop") {
+                let name = args.next().unwrap();
+                selected = *BAMBU
+                    .iter()
+                    .find(|m| name == m.name)
+                    .ok_or("Modello Bambu Lab sconosciuto.")?;
+            }
+            if let Some(flag) = args.next() {
+                if flag != "--max-drop" {
+                    return Err(USAGE.into());
+                }
+                selected.max_drop = args
+                    .next()
+                    .ok_or(USAGE)?
+                    .to_str()
+                    .ok_or(USAGE)?
+                    .parse()
+                    .map_err(|_| USAGE)?;
+                if args.next().is_some() {
+                    return Err(USAGE.into());
+                }
+            }
+            Some(selected)
+        }
+        _ => return Err(USAGE.into()),
+    };
     let file = std::fs::File::open(input).map_err(|e| e.to_string())?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("Serve un file STL regolare.".into());
@@ -27,7 +59,17 @@ fn inspect() -> Result<(), String> {
         height: 0.2,
         width: 0.4,
     };
-    let job = Job::prepare(&mesh, settings)?;
+    let job = if let Some(machine) = machine {
+        machine.prepare(&mesh, settings)?
+    } else {
+        Job::prepare(&mesh, settings)?
+    };
+    if let Some(c) = job.correction() {
+        eprintln!(
+            "Superficie modificata. Triangoli corretti {}, appiattiti {}. Riduzione Z massima {:.6} mm.",
+            c.faces, c.flat, c.max_drop
+        );
+    }
     print!("{}", job.simulation_gcode());
     Ok(())
 }

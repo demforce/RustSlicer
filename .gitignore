@@ -2,3 +2,8 @@
 /app/target/
 /fixtures/
 *.simulation.gcode
+__pycache__/
+/dist/
+/.portable/
+/OrcaRust-*.zip
+/OrcaRust-*.tar.gz
