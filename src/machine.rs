@@ -9,7 +9,7 @@ pub use assembly::{A1_PARTS, Part};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Toolhead {
-    /// Registered local A1 assembly. Geometry is fixed in the active tip frame.
+    /// A1 assembly. Geometry is fixed in the active tip frame.
     pub cad: bool,
     /// Included angle of the *outer* cone, in degrees. The axis stays vertical.
     pub cone_deg: f64,
@@ -59,8 +59,7 @@ impl Toolhead {
             return Err("Angoli, ingombri o margine della testina non validi.".into());
         }
         if self.cad {
-            if !crate::cad::AVAILABLE
-                || self.assembly.is_some()
+            if self.assembly.is_some()
                 || self.offset != [0., 0.]
                 || self.tip_diameter != 1.
                 || self.cone_deg != crate::cad::CONE_DEG
@@ -89,8 +88,8 @@ pub struct Machine {
 impl Machine {
     /// Exchange only the geometry, retaining the user's process limits.
     pub fn with_cad(mut self, enabled: bool) -> Result<Self, String> {
-        if self.name != "A1" || (enabled && !crate::cad::AVAILABLE) {
-            return Err("Il modello CAD locale richiede il profilo A1 e i dati STEP.".into());
+        if self.name != "A1" {
+            return Err("Il modello CAD richiede il profilo A1.".into());
         }
         if self.head.cad == enabled {
             return Ok(self);

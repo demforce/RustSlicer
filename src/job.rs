@@ -220,7 +220,8 @@ impl Job {
         if let Some(plan) = self.cad_layers {
             writeln!(
                 code,
-                "; A1 LOCAL CAD | layers {} -> {} | thickness {:.6}..{:.6} mm",
+                "; A1 CAD | {} | layers {} -> {} | thickness {:.6}..{:.6} mm",
+                crate::cad::label(),
                 plan.nominal,
                 self.layers.len(),
                 plan.minimum,

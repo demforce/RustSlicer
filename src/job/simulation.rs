@@ -392,7 +392,7 @@ impl Bead {
     }
 }
 
-#[cfg(all(test, local_a1))]
+#[cfg(test)]
 #[test]
 fn cad_previous_ribbon_catches_the_housing_during_travel() {
     let head = crate::machine::BAMBU[0].with_cad(true).unwrap().head;

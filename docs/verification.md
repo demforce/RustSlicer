@@ -1,5 +1,12 @@
 # Verifiche
 
+## Testina integrata 0.3.0
+
+- Superati 51 test Rust e 4 Python. Verificati anche la formattazione e Clippy con gli avvisi trattati come errori.
+- La demo CAD sul pacchetto Linux mostra 8 strati, una pendenza massima di 10,02° e zero avvisi. Le schermate della testina e del confronto provengono dal pacchetto standard senza file CAD esterni.
+- Gli autotest degli eseguibili estratti sono passati su Linux x86-64 e sotto Wine per Windows x64. La prova su Windows nativo rimane aperta.
+- Sulle rampe estese in 360 direzioni, con margine di 0,2 mm e considerando solo la testina, lo scarto massimo tra limite geometrico ricostruito e riferimento STEP è inferiore a 0,004°. La prova non garantisce lo stesso risultato su ostacoli locali. Vedi [limiti del modello A1](a1-locale.md).
+
 ## Interfaccia desktop 0.2.0
 
 - Su Linux x86-64, con Rust 1.99.1, sono passati 42 test Rust e 4 test Python. I test grafici senza schermo coprono le tre schede, le finestre di dialogo in modalità compatta, le sei direzioni della bussola e il blocco del comando di esportazione in presenza di collisioni.

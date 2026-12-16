@@ -297,11 +297,7 @@ impl Studio {
                     );
                 });
             u.with_layout(ui::Layout::right_to_left(ui::Align::Center), |u| {
-                if orca_rust_core::cad::AVAILABLE {
-                    u.small("A1 · CAD locale");
-                } else {
-                    u.small(concat!("v", env!("CARGO_PKG_VERSION")));
-                }
+                u.small(format!("A1 · {}", orca_rust_core::cad::label()));
                 if u.button("Guida").clicked() {
                     self.command("help");
                 }

@@ -6,6 +6,8 @@ La barra superiore raccoglie i comandi di modello, processo, ispezione, vista ed
 
 ## 1 · Prepara
 
+Seleziona **Prova demo CAD A1** per vedere la testina ricostruita, già inclusa nel programma. Con **Confronta profili A1** puoi verificare le differenze di pendenza e strato rispetto al profilo parametrico. Vedi la [guida alla testina](../docs/a1-locale.md).
+
 Su un piatto vuoto premi **Demo A1** per caricare il campione inclinato già affettato. La simulazione è in pausa al 9° strato di 10. **Inizio** riporta la testina al primo movimento.
 
 Per usare un altro modello trascina uno STL sulla finestra oppure premi **Apri STL**, inserisci il percorso completo senza virgolette e conferma. Puoi anche trascinare un file sull'icona dell'eseguibile se il sistema lo consente. Al cambio di modello le impostazioni restano attive. Disattiva **Slicing non planare** per tornare alla modalità planare.
@@ -19,6 +21,8 @@ Per usare un altro modello trascina uno STL sulla finestra oppure premi **Apri S
 | Correzione locale | Disattivata | Se abilitata può abbassare il tetto entro la tolleranza indicata. Non modifica lo STL originale. |
 
 Premi **Affetta** dopo ogni modifica. Il programma invalida il percorso precedente per evitare di esportare un risultato obsoleto.
+
+![Confronto dei profili A1 sulla demo con otto strati adattivi](../docs/assets/a1-confronto.png)
 
 ## 2 · Anteprima
 

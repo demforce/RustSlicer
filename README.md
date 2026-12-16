@@ -3,32 +3,97 @@
 </p>
 
 <p align="center">
-  <a href="#windows"><img alt="Windows x64 · ZIP" src="docs/assets/windows.svg"></a>
-  <a href="#linux"><img alt="Linux x64 · tar.gz" src="docs/assets/linux.svg"></a>
+  <a href="https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/OrcaRust-windows-x64.zip"><img alt="Scarica per Windows x64 · ZIP" src="docs/assets/windows.svg"></a>
+  <a href="https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/OrcaRust-linux-x64.tar.gz"><img alt="Scarica per Linux x64 · tar.gz" src="docs/assets/linux.svg"></a>
   <a href="LICENSE"><img alt="Licenza AGPL 3.0" src="docs/assets/license.svg"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/demforce/OrcaSlicer-in-Rust/releases"><strong>Pacchetti su GitHub</strong></a> ·
-  <a href="#prima-prova">Demo A1</a> ·
+  <a href="https://github.com/demforce/OrcaSlicer-in-Rust/releases/tag/v0.3.0"><strong>Novità della v0.3.0</strong></a> ·
+  <a href="#prima-prova">Demo CAD A1</a> ·
+  <a href="#avvio-dal-repository">Avvio dal repository</a> ·
   <a href="app/README.md">Guida desktop</a> ·
   <a href="docs/development.md">Sviluppo</a>
 </p>
 
 # OrcaSlicer in Rust
 
-Apri uno STL, esamina gli strati e segui la punta dell'ugello mentre deposita il materiale. Puoi passare dallo slicing planare a quello non planare e vedere dove la testina potrebbe interferire con il pezzo.
+Simula una stampa FDM strato per strato. Apri uno STL, scegli lo slicing planare o non planare e segui la testina mentre il materiale si deposita. Se un movimento rischia di urtare il pezzo, la simulazione si ferma sul tratto interessato.
 
-**L'app desktop è portatile.** I pacchetti per Windows e Linux includono una demo A1 e cinque STL. Puoi usarli offline senza installare Rust, Cargo, Python o Bambu Studio.
+**La v0.3.0 include la testina 3D della Bambu Lab A1 ricostruita in Rust.** I pacchetti portatili funzionano offline, senza compilazione, programmi CAD o file STEP esterni.
 
 > [!WARNING]
-> **Prototipo per simulazione.** Gli ingombri della testina sono stimati. Non inviare il G-code alla stampante. L'app non si collega alla macchina.
+> **Solo simulazione.** La geometria è una stima e manca la validazione sulla macchina reale. Non inviare il G-code alla stampante.
 
-![Simulazione A1 aperta al nono strato, con il nuovo strato azzurro, la bussola XYZ e la cronologia di stampa](docs/assets/simulazione-a1.png)
+![Demo CAD A1 con testina 3D, strati adattivi e posizione XYZ della punta nella cronologia di stampa](docs/assets/a1-integrata.png)
+
+## Installazione
+
+Scegli un solo download. Estrai l'intero archivio in una cartella scrivibile.
+
+| Download della v0.3.0 | Avvio |
+|---|---|
+| [Windows 10 e 11 x64 · ZIP](https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/OrcaRust-windows-x64.zip) | Apri la cartella `OrcaRust` e fai doppio clic su **OrcaRust.exe**. |
+| [Linux x86-64 · TAR.GZ](https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/OrcaRust-linux-x64.tar.gz) | Dalla cartella estratta esegui **`./OrcaRust`**. Servono un desktop e glibc 2.35 o successiva. |
+| [Progetto completo · ZIP](https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/OrcaRust-completo.zip) | Include sorgenti, entrambi i pacchetti e la guida offline **INIZIA-QUI.html**. Usa i [launcher](#avvio-dal-repository). |
+
+<details>
+<summary>Verifica dei download e comandi di estrazione</summary>
+
+### Windows
+
+L'eseguibile è privo di firma digitale. Confronta il risultato di `Get-FileHash .\OrcaRust-windows-x64.zip` in PowerShell con [SHA256SUMS](https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/SHA256SUMS). Fai clic destro sullo ZIP e scegli **Estrai tutto**.
+
+### Linux
+
+Confronta il risultato di `sha256sum OrcaRust-linux-x64.tar.gz` con [SHA256SUMS](https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/SHA256SUMS). Nella cartella del download esegui
+
+```sh
+tar -xzf OrcaRust-linux-x64.tar.gz
+./OrcaRust/OrcaRust
+```
+
+Se il gestore archivi ha rimosso il permesso di esecuzione, ripristinalo con `chmod +x OrcaRust/OrcaRust`.
+
+</details>
+
+### Avvio dal repository
+
+Se hai scelto **Code → Download ZIP**, estrai prima tutto il progetto. Anche con `git clone` puoi avviare l'app dalla cartella principale senza installare Rust o Cargo.
+
+| Sistema | Comando |
+|---|---|
+| Windows x64 | Doppio clic su **Avvia-Windows.cmd** |
+| Linux x86-64 | **`sh Avvia-Linux.sh`** |
+
+Gli script cercano il pacchetto accanto al launcher. Gli archivi automatici dei sorgenti di GitHub non contengono i binari, quindi al primo avvio il launcher scarica il pacchetto della piattaforma dalla release `v0.3.0`. Verifica il codice SHA-256 prima di estrarlo in `.portable/`. Le aperture successive funzionano offline. Windows usa PowerShell, Linux usa `curl` o `wget`, `tar` e `sha256sum`.
+
+## Prima prova
+
+1. A piatto vuoto, scegli **Prova demo CAD A1** nel pannello a sinistra. Si apre `ridge.stl` in pausa, con la testina già visibile. Il pulsante **Demo A1** nella barra superiore usa il profilo parametrico.
+2. Premi **Inizio** e **Riproduci**. Il primo strato è piano. Nei successivi il rilievo cresce gradualmente fino alla superficie del pezzo.
+3. Premi **Spazio** per la pausa e **←** o **→** per muoverti di un fotogramma. Trascina il cursore per saltare a un istante preciso.
+4. Scegli **Dettaglio punta** per osservare la deposizione. Con **Vista intera** torni all'assieme completo. Scorri il pannello se i comandi sono fuori vista.
+5. Apri **Confronta profili A1** per confrontare i due calcoli sullo stesso pezzo senza cambiare la simulazione attiva.
+
+### Cosa cambia con il CAD integrato
+
+La stessa geometria 3D serve a disegnare la testina e a verificare lo spazio disponibile lungo i movimenti. Il limite di pendenza dipende dalla direzione di salita e dall'estensione della superficie. Il programma adatta il numero degli strati rispettando i vincoli di spessore e di variazione angolare.
+
+| Demo `ridge.stl` a 0,20 mm | Parametrico | CAD integrato |
+|---|---:|---:|
+| Strati | 10 | 8 |
+| Pendenza massima | 10,02° | 10,02° |
+| Durata simulata | 120,7 s | 97,0 s |
+| Avvisi | 0 | 0 |
+
+I risultati si riferiscono a questa demo. Entrambi i profili conservano la superficie finale. La **Correzione locale automatica** è un'opzione separata che può abbassare il rilievo entro la tolleranza impostata.
+
+[Apri la schermata di confronto](docs/assets/a1-confronto.png) · [Geometria, limiti e profilo STEP opzionale](docs/a1-locale.md)
 
 ## Spazio di lavoro
 
-La barra dei comandi e la bussola 3D usano lo stesso [UI Kit di SolidCraft](https://github.com/tangency-labs/solidcraft/tree/cd79b2e649af882975faf2d7fdead78b65ba008d/crates/ui-kit). I comandi sono organizzati per fase di stampa.
+La barra dei comandi e la bussola 3D usano lo stesso [UI Kit di SolidCraft](https://github.com/tangency-labs/solidcraft/tree/cd79b2e649af882975faf2d7fdead78b65ba008d/crates/ui-kit).
 
 | Scheda | Operazioni |
 |---|---|
@@ -38,50 +103,9 @@ La barra dei comandi e la bussola 3D usano lo stesso [UI Kit di SolidCraft](http
 
 Trascina per ruotare il pezzo, usa il tasto destro per spostare la vista e la rotellina per lo zoom. Fai clic su un asse della bussola per orientare la vista o sulla casa per tornare alla posizione iniziale.
 
-## Installazione
-
-Scegli **un solo pacchetto** per il tuo sistema nella sezione [Releases](https://github.com/demforce/OrcaSlicer-in-Rust/releases) di GitHub, sotto **Assets**. Se hai già lo ZIP completo del progetto con entrambi i pacchetti, passa direttamente agli [script di avvio](#avvio-dal-repository). Gli archivi automatici *Source code* contengono solo i sorgenti.
-
-### Windows
-
-1. Su Windows 10 o 11 x64 scarica **`OrcaRust-windows-x64.zip`**.
-2. Fai clic destro sullo ZIP e scegli **Estrai tutto**. Apri la cartella `OrcaRust`.
-3. Fai doppio clic su **`OrcaRust.exe`**. Non serve un programma di installazione.
-
-L'eseguibile è privo di firma digitale. Prima di aprirlo puoi confrontare il risultato di `Get-FileHash .\OrcaRust-windows-x64.zip` in PowerShell con [SHA256SUMS](SHA256SUMS).
-
-### Linux
-
-Su un desktop x86-64 con glibc 2.35 o successiva, ad esempio Ubuntu 22.04 o Debian 12, estrai **`OrcaRust-linux-x64.tar.gz`** e apri **`OrcaRust`**. Dal terminale nella cartella del download bastano due comandi.
-
-```sh
-tar -xzf OrcaRust-linux-x64.tar.gz
-./OrcaRust/OrcaRust
-```
-
-Se il gestore archivi ha rimosso il permesso di esecuzione, ripristinalo con `chmod +x OrcaRust/OrcaRust`. Per controllare l'archivio confronta `sha256sum OrcaRust-linux-x64.tar.gz` con [SHA256SUMS](SHA256SUMS).
-
-### Avvio dal repository
-
-Hai usato **Code → Download ZIP** o `git clone`? Estrai prima tutto il progetto in una cartella scrivibile.
-
-| Sistema | Avvio dalla cartella principale |
-|---|---|
-| Windows x64 | Doppio clic su **`Avvia-Windows.cmd`** |
-| Linux x86-64 | Esegui **`sh Avvia-Linux.sh`** |
-
-Gli script cercano l'archivio del sistema accanto al launcher. Se manca, al primo avvio provano a scaricarlo dalla release GitHub `v0.2.0` e verificano l'hash SHA-256 prima di estrarlo. Il download richiede che la release sia pubblicata. Windows usa PowerShell, Linux usa `curl` o `wget`, `tar` e `sha256sum`. Le aperture successive usano la copia in `.portable/`. Per ripartire da zero puoi rimuovere questa cartella dopo aver chiuso il programma.
-
-## Prima prova
-
-1. Premi **Demo A1** sul piatto vuoto. Il programma apre il campione inclinato al nono strato, in pausa.
-2. Premi **Inizio** e **Riproduci**. Il primo strato è piano. Nei successivi la quota Z segue gradualmente il colmo.
-3. Premi la **barra spaziatrice** per fermarti e usa **←** e **→** per avanzare o arretrare di un fotogramma. Trascina il cursore per saltare a un altro istante.
-4. Attiva **Testina** e riduci lo zoom per vedere i componenti. In caso di possibile collisione la riproduzione si ferma, il tratto viene evidenziato in rosso e l'esportazione viene bloccata.
-
 ## Configura un tuo modello
 
-Trascina uno STL sulla finestra. Per la prima prova lascia **altezza strato 0,20 mm** e **larghezza linea 0,40 mm**. X e Y sono spostamenti aggiunti alle coordinate originali. Se il pezzo esce dal piatto, regola questi valori. Scegli la modalità e premi **Affetta**.
+Trascina uno STL sulla finestra. Per la prima prova lascia **altezza strato 0,20 mm** e **larghezza linea 0,40 mm**. X e Y sono spostamenti aggiunti alle coordinate originali. Se il pezzo esce dal piatto, regola questi valori. Per usare la testina 3D scegli **Non planare → A1 → CAD integrato → Simula**. Attiva **Testina** per vedere il modello in movimento.
 
 | Esempio incluso in [samples](samples) | Configurazione | Cosa osservare |
 |---|---|---|
@@ -121,6 +145,7 @@ Dopo una modifica premi di nuovo **Affetta**. Controlla gli avvisi nella scheda 
 | Guida | Contenuto |
 |---|---|
 | [App desktop](app/README.md) | Impostazioni, comandi della timeline, esportazione |
+| [Testina A1](docs/a1-locale.md) | Ricostruzione integrata, limiti e profilo STEP opzionale |
 | [Geometria non planare](docs/non-planar.md) | Profili Bambu Lab, stime della testina, limiti angolari e collisioni |
 | [Confronto A1 con Bambu Studio](docs/a1.md) | Procedura sperimentale separata, misure e verifiche ancora aperte |
 | [Verifica dei risultati](docs/verification.md) | Prove di distribuzione e confronto con OrcaSlicer |

@@ -134,12 +134,11 @@ mod tests {
         assert!(limit(50., 0.1, 0.).limit < front.limit);
     }
 
-    #[cfg(local_a1)]
     #[test]
     fn cad_reference_ramps_match_step_and_respect_finite_span() {
         let mut h = BAMBU[0].with_cad(true).unwrap().head;
         h.clearance = 0.2;
-        h.rod_height = 100.; // isolate the STEP from the separate gantry estimate
+        h.rod_height = 100.; // isolate the head from the separate gantry estimate
         let check = |span: f64, x: f64, y: f64| {
             analyze(
                 [
@@ -163,6 +162,16 @@ mod tests {
             assert!(l.component.contains("23"));
         }
         assert_eq!(check(4., 0., 0.1).limit, h.slope_limit());
+        for (azimuth, expected) in [
+            (45_f64, 5.181),
+            (135., 5.181),
+            (225., 10.6236),
+            (315., 10.6237),
+        ] {
+            let a = azimuth.to_radians();
+            let l = check(120., 0.1 * a.cos(), 0.1 * a.sin());
+            assert!((l.limit - expected).abs() < 0.02, "{l:?}");
+        }
         let local = check(40., 0., 0.1);
         assert!(local.limit > 7. && local.limit < 8., "{local:?}");
     }

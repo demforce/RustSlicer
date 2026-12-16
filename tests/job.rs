@@ -533,7 +533,6 @@ fn a1_caps_flow_even_below_cooling_minimum_and_preserves_hole() {
     assert!((e * std::f64::consts::PI * 0.875_f64.powi(2) - 94.08).abs() < 1e-4);
 }
 
-#[cfg(local_a1)]
 #[test]
 fn cad_adapts_layers_preserving_surface_and_export_guard() {
     use orca_rust_core::{job::simulation::Simulation, machine::BAMBU, mesh::Mesh};
@@ -546,7 +545,7 @@ fn cad_adapts_layers_preserving_surface_and_export_guard() {
     assert!(sim.layer_count() < plan.nominal);
     assert!(sim.alerts().is_empty(), "{:?}", sim.alerts().first());
     let job = sim.exportable().unwrap();
-    assert!(job.simulation_gcode().contains("A1 LOCAL CAD"));
+    assert!(job.simulation_gcode().contains("A1 CAD"));
     assert!(job.correction().is_none());
     assert_eq!(job.layers()[0].max_slope_deg, 0.);
     for pair in job.layers().windows(2) {
@@ -568,7 +567,6 @@ fn cad_adapts_layers_preserving_surface_and_export_guard() {
     assert!(m.prepare(&mesh, SETTINGS).is_err());
 }
 
-#[cfg(local_a1)]
 #[test]
 fn cad_rechecks_bounded_correction_when_no_step_count_fits() {
     let mesh = shaped_stock(false, |x, _| 0.6 + x / 8.);

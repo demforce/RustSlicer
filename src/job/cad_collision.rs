@@ -2,7 +2,7 @@
 //! must stop below the lowest downward surface at its XY position.
 use super::clearance::{Plane, hit};
 use crate::{
-    cad::{FACES, Face},
+    cad::{Face, faces},
     mesh::{Point, Triangle},
 };
 use std::sync::LazyLock;
@@ -50,7 +50,7 @@ struct Node {
 }
 impl Node {
     fn build(ids: &mut [usize]) -> Self {
-        let bounds = Bounds::new(ids.iter().flat_map(|&i| FACES[i].vertices));
+        let bounds = Bounds::new(ids.iter().flat_map(|&i| faces()[i].vertices));
         if ids.len() <= 8 {
             return Self {
                 bounds,
@@ -60,7 +60,7 @@ impl Node {
         }
         let size = |j: usize| bounds.hi[j] - bounds.lo[j];
         let axis = (0..3).max_by(|&a, &b| size(a).total_cmp(&size(b))).unwrap();
-        let center = |i: usize| FACES[i].vertices.iter().map(|p| p[axis]).sum::<f64>();
+        let center = |i: usize| faces()[i].vertices.iter().map(|p| p[axis]).sum::<f64>();
         let mid = ids.len() / 2;
         ids.select_nth_unstable_by(mid, |&a, &b| center(a).total_cmp(&center(b)));
         let (a, b) = ids.split_at_mut(mid);
@@ -83,7 +83,7 @@ impl Node {
         if let Some(children) = &self.children {
             children.iter().any(|c| c.visit(state, accept, test))
         } else {
-            self.leaves.iter().any(|&i| test(state, &FACES[i]))
+            self.leaves.iter().any(|&i| test(state, &faces()[i]))
         }
     }
 }
@@ -96,7 +96,7 @@ fn normal([a, b, c]: Triangle) -> Point {
 }
 
 static ROOT: LazyLock<Node> = LazyLock::new(|| {
-    let mut ids = FACES
+    let mut ids = faces()
         .iter()
         .enumerate()
         .filter_map(|(i, f)| {
@@ -212,9 +212,22 @@ pub(super) fn restrict(slope: &mut super::LocalSlope, hull: &[[f64; 2]; 6], marg
     }
 }
 
-#[cfg(all(test, local_a1))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn opening_hotend_and_duct_have_distinct_local_clearances() {
+        let local = |x: f64, y: f64, z: f64| {
+            let obstacle = [[[x, y, z], [x + 0.02, y, z], [x, y + 0.02, z]]];
+            contact(&obstacle, [[0.; 3]; 2], 0.2)
+        };
+        assert_eq!(local(3., 0., 2.4), None);
+        assert_eq!(local(3., 0., 2.6), Some(name(22)));
+        assert_eq!(local(9., -11., 5.4), None);
+        assert_eq!(local(16., -11., 5.4), Some(name(23)));
+        assert_eq!(local(25., 69., 5.4), None);
+        assert_eq!(local(0., 69., 5.4), Some(name(23)));
+    }
     #[test]
     fn mid_move_and_clearance_under_rear_housing() {
         let path = [[-50., 0., 0.], [50., 0., 0.]];
@@ -225,6 +238,6 @@ mod tests {
             assert_eq!(contact(&obstacle(5.25), [p, p], 0.2), None);
         }
         assert_eq!(contact(&obstacle(5.25), [[0., 110., 0.]; 2], 0.2), None);
-        assert!((dimensions().0 - 2.0).abs() < 0.001, "{:?}", dimensions());
+        assert!((dimensions().0 - 2.7).abs() < 0.001, "{:?}", dimensions());
     }
 }

@@ -1,6 +1,7 @@
 @echo off
 setlocal
 set "ORCA_HOME=%~dp0"
+if exist "%~dp0local-a1\head.bin" set "ORCARUST_A1_HEAD=%~dp0local-a1\head.bin"
 powershell.exe -NoLogo -NoProfile -NonInteractive -Command ^
   "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';" ^
   "if (-not [Environment]::Is64BitOperatingSystem) {throw 'Serve Windows x64.'};" ^
@@ -19,7 +20,7 @@ powershell.exe -NoLogo -NoProfile -NonInteractive -Command ^
   "    if (Test-Path -LiteralPath $local) {Copy-Item -LiteralPath $local -Destination $zip} else {" ^
   "      Write-Host 'Scarico OrcaRust per Windows da GitHub...';" ^
   "      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12;" ^
-  "      Invoke-WebRequest -UseBasicParsing -Uri ('https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.2.0/' + $name) -OutFile $zip;" ^
+  "      Invoke-WebRequest -UseBasicParsing -Uri ('https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/' + $name) -OutFile $zip;" ^
   "    };" ^
   "    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) {throw 'Verifica SHA-256 fallita.'};" ^
   "    $temp = Join-Path $work 'app'; Expand-Archive -LiteralPath $zip -DestinationPath $temp;" ^

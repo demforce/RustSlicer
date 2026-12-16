@@ -5,6 +5,12 @@ Su Windows apri OrcaRust.exe. Su Linux apri OrcaRust oppure esegui
 ./OrcaRust nella cartella estratta. Se necessario usa chmod +x OrcaRust.
 Servono un desktop e driver grafici aggiornati. Non serve installare Cargo.
 
+TESTINA A1 INTEGRATA
+Scegli Prova demo CAD A1 nel pannello sinistro. La ricostruzione è inclusa.
+Con un tuo STL scegli Non planare, A1, CAD integrato, Simula e Testina.
+Se è presente il profilo originale head.bin accanto all'eseguibile, il pulsante
+si chiama CAD da STEP. Dettagli in source/docs/a1-locale.md.
+
 PRIMA PROVA
 1. Premi Demo A1. La simulazione si apre in pausa a stampa avanzata.
 2. Premi Inizio e poi Riproduci. La barra spaziatrice attiva la pausa.

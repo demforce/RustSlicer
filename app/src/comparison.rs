@@ -7,7 +7,7 @@ pub fn show(u: &mut ui::Ui, reports: &Reports) {
     u.heading("Confronto profili  ·  Bambu Lab A1");
     u.label("Stesso STL e stessi parametri di processo. Il profilo attivo resta invariato.");
     u.add_space(8.);
-    let headers = ["Parametrico", "CAD locale"];
+    let headers = ["Parametrico", orca_rust_core::cad::label()];
     ui::Grid::new("comparison")
         .min_col_width(165.)
         .striped(true)
@@ -59,5 +59,5 @@ pub fn show(u: &mut ui::Ui, reports: &Reports) {
         }
     }
     u.small("I due angoli possono riferirsi a zone diverse. La verifica considera anche i movimenti e il materiale già depositato.");
-    u.small("Il modello CAD è una ricostruzione di terzi. Solo simulazione.");
+    u.small("Geometria stimata, priva di validazione fisica. Solo simulazione.");
 }

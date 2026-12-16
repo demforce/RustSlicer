@@ -32,21 +32,37 @@ enum View {
 const ACCENT: ui::Color32 = ui::Color32::from_rgb(99, 178, 255);
 const INPUT_LIMIT: u64 = 64 * 1024 * 1024;
 
+fn load_registered_head() -> Result<(), String> {
+    let file = match std::env::var_os("ORCARUST_A1_HEAD") {
+        Some(path) => std::path::PathBuf::from(path),
+        None => std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .with_file_name("head.bin"),
+    };
+    let input = match File::open(file) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Impossibile leggere head.bin · {e}")),
+    };
+    let mut data = Vec::new();
+    input
+        .take(16 * 1024 * 1024 + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    orca_rust_core::cad::install_registered(&data).map_err(String::from)
+}
+
 fn main() -> eframe::Result {
+    let profile = load_registered_head();
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--self-test")
     {
-        if let Err(message) = Studio::demo().and_then(|studio| {
-            if orca_rust_core::cad::AVAILABLE {
-                Studio::cad_demo()
-            } else {
-                Ok(studio)
-            }
-        }) {
+        if let Err(message) = profile.and_then(|_| Studio::cad_demo()) {
             eprintln!("{message}");
             std::process::exit(1);
         }
+        println!("A1 · {}", orca_rust_core::cad::label());
         return Ok(());
     }
     let options = NativeOptions {
@@ -65,6 +81,9 @@ fn main() -> eframe::Result {
             if let Some(path) = std::env::args_os().nth(1) {
                 studio.input = path.to_string_lossy().into_owned();
                 studio.open_input();
+            }
+            if let Err(e) = profile {
+                studio.status = Some((format!("{e} Uso il CAD integrato."), true));
             }
             Ok(Box::new(studio))
         }),
@@ -153,7 +172,7 @@ impl Studio {
         let job = sim
             .exportable()
             .ok_or("La demo CAD ha segnalato una collisione.")?;
-        if !job.simulation_gcode().contains("A1 LOCAL CAD") {
+        if !job.simulation_gcode().contains("A1 CAD") {
             return Err("Esportazione CAD assente.".into());
         }
         studio.player.seek(sim.duration() * 0.84, sim);
@@ -216,11 +235,11 @@ fn machine_controls(u: &mut ui::Ui, machine: &mut Machine, component: &mut Compo
     if machine.dual {
         u.small("Solo primo estrusore. Seconda punta non modellata.");
     }
-    if machine.name == "A1" && orca_rust_core::cad::AVAILABLE {
+    if machine.name == "A1" {
         let mut cad = machine.head.cad;
         u.horizontal(|u| {
             u.selectable_value(&mut cad, false, "Parametrico");
-            u.selectable_value(&mut cad, true, "CAD locale");
+            u.selectable_value(&mut cad, true, orca_rust_core::cad::label());
         });
         if cad != machine.head.cad {
             *machine = machine.with_cad(cad).unwrap();
@@ -232,7 +251,11 @@ fn machine_controls(u: &mut ui::Ui, machine: &mut Machine, component: &mut Compo
         h.slope_limit()
     ));
     if h.cad {
-        u.small("STEP · 24 solidi · punta Ø 1 mm · cono 53,13°");
+        u.small(if orca_rust_core::cad::registered() {
+            "STEP · 24 solidi · punta Ø 1 mm · cono 53,13°"
+        } else {
+            "Ricostruzione · punta Ø 1 mm · cono 53,13°"
+        });
         u.collapsing("Limiti di processo", |u| {
             for (name, value, unit) in [
                 ("Incidenza massima", &mut h.incidence_deg, "°"),
@@ -423,7 +446,7 @@ impl Studio {
             if u.button("Prova demo A1").clicked() {
                 self.command("model");
             }
-            if orca_rust_core::cad::AVAILABLE && u.button("Prova demo CAD A1").clicked() {
+            if u.button("Prova demo CAD A1").clicked() {
                 self.command("cad_demo");
             }
         }
@@ -495,7 +518,6 @@ impl Studio {
         }
         if non_planar
             && self.session.machine().name == "A1"
-            && orca_rust_core::cad::AVAILABLE
             && u.add_enabled(
                 self.session.mesh().is_some(),
                 ui::Button::new("Confronta profili A1"),
@@ -620,9 +642,6 @@ mod tests {
 
     #[test]
     fn comparison_preserves_the_active_profile_and_handles_one_sided_failure() {
-        if !orca_rust_core::cad::AVAILABLE {
-            return;
-        }
         let mut demo = Studio::cad_demo().unwrap();
         let [old, cad] = demo.session.compare_a1();
         assert_eq!(old.unwrap().layers, 10);

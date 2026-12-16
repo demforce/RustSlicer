@@ -1,7 +1,7 @@
 //! Orthographic depth buffer. The rigid tool translates between frames, so only
-//! camera rotation requires rasterising the STEP triangles again.
+//! camera rotation requires rasterising the head triangles again.
 use eframe::egui::{self as ui, Color32, Pos2, Vec2, vec2};
-use orca_rust_core::cad::FACES;
+use orca_rust_core::cad::faces;
 use solidcraft_ui_kit::view_compass::ViewAxes;
 use std::cell::RefCell;
 
@@ -54,7 +54,7 @@ fn rasterize(axes: ViewAxes) -> (ui::ColorImage, Vec2, Vec2) {
     };
     let mut low = Vec2::INFINITY;
     let mut high = -low;
-    for face in FACES.iter() {
+    for face in faces() {
         for v in face.vertices {
             let (q, _) = project(v);
             low = low.min(q);
@@ -66,7 +66,7 @@ fn rasterize(axes: ViewAxes) -> (ui::ColorImage, Vec2, Vec2) {
     let (w, h) = (size.x as usize, size.y as usize);
     let mut image = ui::ColorImage::filled([w, h], Color32::TRANSPARENT);
     let mut depth = vec![f32::NEG_INFINITY; w * h];
-    for face in FACES.iter() {
+    for face in faces() {
         let [(a, za), (b, zb), (c, zc)] = face.vertices.map(project);
         let (u, v) = (b - a, c - a);
         let det = u.x * v.y - u.y * v.x;
