@@ -1,7 +1,7 @@
-name: Upload verified OrcaRust v0.2.0 packages
+name: Upload verified OrcaRust v0.3.0 packages
 on:
   push:
-    branches: [distribution/v0.2.0]
+    branches: [distribution/v0.3.0]
 permissions:
   contents: write
 jobs:
@@ -19,6 +19,6 @@ jobs:
         run: |
           set -eu
           sha256sum --check SHA256SUMS
-          test "$(gh release view v0.2.0 --json isDraft --jq .isDraft)" = true
-          test "$(gh release view v0.2.0 --json targetCommitish --jq .targetCommitish)" = 90730dc999b80a030c879817f6e79be928b2212a
-          gh release upload v0.2.0 OrcaRust-linux-x64.tar.gz OrcaRust-windows-x64.zip OrcaRust-completo.zip SHA256SUMS
+          test "$(gh release view v0.3.0 --json isDraft --jq .isDraft)" = true
+          test "$(gh release view v0.3.0 --json targetCommitish --jq .targetCommitish)" = 40895becf06f93574e952e6af4c6c59429dd8b91
+          gh release upload v0.3.0 OrcaRust-linux-x64.tar.gz OrcaRust-windows-x64.zip OrcaRust-completo.zip SHA256SUMS
