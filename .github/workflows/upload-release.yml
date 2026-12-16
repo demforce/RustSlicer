@@ -1,0 +1,24 @@
+name: Upload verified OrcaRust v0.1.0 packages
+on:
+  push:
+    branches: [distribution/v0.1.0]
+permissions:
+  contents: write
+jobs:
+  upload:
+    if: github.repository == 'demforce/OrcaSlicer-in-Rust'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check release target and upload the three portable archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          sha256sum --check SHA256SUMS
+          test "$(gh release view v0.1.0 --json isDraft --jq .isDraft)" = true
+          test "$(gh release view v0.1.0 --json targetCommitish --jq .targetCommitish)" = 8ba12719cc14655bde19946e27ad79d05352d6f4
+          gh release upload v0.1.0 OrcaRust-linux-x64.tar.gz OrcaRust-windows-x64.zip OrcaRust-completo.zip SHA256SUMS
