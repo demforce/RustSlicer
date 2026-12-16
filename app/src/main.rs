@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod art;
+mod cad_view;
+mod comparison;
 mod compass;
 mod fonts;
 mod glyphs;
@@ -35,7 +37,13 @@ fn main() -> eframe::Result {
         .nth(1)
         .is_some_and(|arg| arg == "--self-test")
     {
-        if let Err(message) = Studio::demo() {
+        if let Err(message) = Studio::demo().and_then(|studio| {
+            if orca_rust_core::cad::AVAILABLE {
+                Studio::cad_demo()
+            } else {
+                Ok(studio)
+            }
+        }) {
             eprintln!("{message}");
             std::process::exit(1);
         }
@@ -132,6 +140,28 @@ impl Studio {
         Ok(studio)
     }
 
+    fn cad_demo() -> Result<Self, String> {
+        let mut studio = Self::demo()?;
+        studio
+            .session
+            .set_machine(studio.session.machine().with_cad(true)?);
+        studio.session.prepare()?;
+        let sim = studio
+            .session
+            .simulation()
+            .ok_or("Simulazione CAD assente")?;
+        let job = sim
+            .exportable()
+            .ok_or("La demo CAD ha segnalato una collisione.")?;
+        if !job.simulation_gcode().contains("A1 LOCAL CAD") {
+            return Err("Esportazione CAD assente.".into());
+        }
+        studio.player.seek(sim.duration() * 0.84, sim);
+        studio.show_head = true;
+        studio.status = Some(("Demo CAD A1 pronta".into(), false));
+        Ok(studio)
+    }
+
     fn open_input(&mut self) {
         self.camera = viewport::Camera::default();
         self.zoom = 1.;
@@ -186,74 +216,103 @@ fn machine_controls(u: &mut ui::Ui, machine: &mut Machine, component: &mut Compo
     if machine.dual {
         u.small("Solo primo estrusore. Seconda punta non modellata.");
     }
+    if machine.name == "A1" && orca_rust_core::cad::AVAILABLE {
+        let mut cad = machine.head.cad;
+        u.horizontal(|u| {
+            u.selectable_value(&mut cad, false, "Parametrico");
+            u.selectable_value(&mut cad, true, "CAD locale");
+        });
+        if cad != machine.head.cad {
+            *machine = machine.with_cad(cad).unwrap();
+        }
+    }
     let h = &mut machine.head;
     u.label(format!(
         "Asse verticale · limite ugello {:.1}°",
         h.slope_limit()
     ));
-    u.small("Geometria stimata. Verifica cono e punta.");
-    u.collapsing("Ugello e ingombro testina", |u| {
-        let [dx, dy] = &mut h.offset;
-        for (label, value, unit) in [
-            ("Cono esterno totale", &mut h.cone_deg, "°"),
-            ("Incidenza massima", &mut h.incidence_deg, "°"),
-            ("Aumento per strato", &mut h.step_deg, "°"),
-            ("Ø esterno punta", &mut h.tip_diameter, " mm"),
-            ("Sporgenza", &mut h.nozzle_height, " mm"),
-            ("Raggio testina", &mut h.radius, " mm"),
-            ("Centro X da punta", dx, " mm"),
-            ("Centro Y da punta", dy, " mm"),
-            ("Altezza traversa", &mut h.rod_height, " mm"),
-            ("Margine e rialzo", &mut h.clearance, " mm"),
-        ] {
-            u.horizontal(|u| {
-                u.label(label);
-                u.add(ui::DragValue::new(value).speed(0.05).suffix(unit));
-            });
-        }
-    });
-    let mut import = None;
-    if let Some(parts) = &mut h.assembly {
-        u.collapsing("Componenti A1 · stime", |u| {
-            u.small("Limiti min e max in mm dal centro del supporto. Z zero alla base del blocco.");
-            u.small("STL del componente in mm, origine alla punta");
-            if u.text_edit_singleline(&mut component.path).changed() {
-                component.result = None;
-            }
-            if let Some(result) = &component.result {
-                match result {
-                    Ok(msg) => u.colored_label(ACCENT, msg),
-                    Err(msg) => u.colored_label(DANGER, msg),
-                };
-            }
-            for (index, part) in parts.iter_mut().enumerate() {
-                u.collapsing(part.name, |u| {
-                    if u.add_enabled(
-                        !component.path.trim().is_empty(),
-                        ui::Button::new("Misura ingombro da STL"),
-                    )
-                    .clicked()
-                    {
-                        import = Some((index, part.name));
-                    }
-                    for (i, label) in ["X", "Y", "Z"].iter().enumerate() {
-                        u.horizontal(|u| {
-                            u.label(*label);
-                            u.add(ui::DragValue::new(&mut part.min[i]).speed(0.05));
-                            u.add(ui::DragValue::new(&mut part.max[i]).speed(0.05));
-                        });
-                    }
+    if h.cad {
+        u.small("STEP · 24 solidi · punta Ø 1 mm · cono 53,13°");
+        u.collapsing("Limiti di processo", |u| {
+            for (name, value, unit) in [
+                ("Incidenza massima", &mut h.incidence_deg, "°"),
+                ("Aumento per strato", &mut h.step_deg, "°"),
+                ("Altezza traversa", &mut h.rod_height, " mm"),
+                ("Margine e rialzo", &mut h.clearance, " mm"),
+            ] {
+                u.horizontal(|u| {
+                    u.label(name);
+                    u.add(ui::DragValue::new(value).speed(0.05).suffix(unit));
                 });
             }
         });
-    }
-    if let Some((index, name)) = import {
-        component.result = Some(
-            read_model(Path::new(component.path.trim()))
-                .and_then(|data| orca_rust_core::mesh::Mesh::from_stl(&data))
-                .and_then(|mesh| h.fit_component(index, &mesh))
-                .map(|()| format!("Ingombro aggiornato · {name}")),
-        );
+    } else {
+        u.small("Geometria stimata. Verifica cono e punta.");
+        u.collapsing("Ugello e ingombro testina", |u| {
+            let [dx, dy] = &mut h.offset;
+            for (label, value, unit) in [
+                ("Cono esterno totale", &mut h.cone_deg, "°"),
+                ("Incidenza massima", &mut h.incidence_deg, "°"),
+                ("Aumento per strato", &mut h.step_deg, "°"),
+                ("Ø esterno punta", &mut h.tip_diameter, " mm"),
+                ("Sporgenza", &mut h.nozzle_height, " mm"),
+                ("Raggio testina", &mut h.radius, " mm"),
+                ("Centro X da punta", dx, " mm"),
+                ("Centro Y da punta", dy, " mm"),
+                ("Altezza traversa", &mut h.rod_height, " mm"),
+                ("Margine e rialzo", &mut h.clearance, " mm"),
+            ] {
+                u.horizontal(|u| {
+                    u.label(label);
+                    u.add(ui::DragValue::new(value).speed(0.05).suffix(unit));
+                });
+            }
+        });
+        let mut import = None;
+        if let Some(parts) = &mut h.assembly {
+            u.collapsing("Componenti A1 · stime", |u| {
+                u.small(
+                    "Limiti min e max in mm dal centro del supporto. Z zero alla base del blocco.",
+                );
+                u.small("STL del componente in mm, origine alla punta");
+                if u.text_edit_singleline(&mut component.path).changed() {
+                    component.result = None;
+                }
+                if let Some(result) = &component.result {
+                    match result {
+                        Ok(msg) => u.colored_label(ACCENT, msg),
+                        Err(msg) => u.colored_label(DANGER, msg),
+                    };
+                }
+                for (index, part) in parts.iter_mut().enumerate() {
+                    u.collapsing(part.name, |u| {
+                        if u.add_enabled(
+                            !component.path.trim().is_empty(),
+                            ui::Button::new("Misura ingombro da STL"),
+                        )
+                        .clicked()
+                        {
+                            import = Some((index, part.name));
+                        }
+                        for (i, label) in ["X", "Y", "Z"].iter().enumerate() {
+                            u.horizontal(|u| {
+                                u.label(*label);
+                                u.add(ui::DragValue::new(&mut part.min[i]).speed(0.05));
+                                u.add(ui::DragValue::new(&mut part.max[i]).speed(0.05));
+                            });
+                        }
+                    });
+                }
+            });
+        }
+        if let Some((index, name)) = import {
+            component.result = Some(
+                read_model(Path::new(component.path.trim()))
+                    .and_then(|data| orca_rust_core::mesh::Mesh::from_stl(&data))
+                    .and_then(|mesh| h.fit_component(index, &mesh))
+                    .map(|()| format!("Ingombro aggiornato · {name}")),
+            );
+        }
     }
     let mut automatic = machine.max_drop > 0.;
     if u.checkbox(&mut automatic, "Correzione locale automatica")
@@ -364,6 +423,9 @@ impl Studio {
             if u.button("Prova demo A1").clicked() {
                 self.command("model");
             }
+            if orca_rust_core::cad::AVAILABLE && u.button("Prova demo CAD A1").clicked() {
+                self.command("cad_demo");
+            }
         }
         shell::section(u, "fit", "Posizione sul piatto");
         let mut s = self.session.settings();
@@ -431,10 +493,47 @@ impl Studio {
             self.layer = 0;
             self.status = None;
         }
+        if non_planar
+            && self.session.machine().name == "A1"
+            && orca_rust_core::cad::AVAILABLE
+            && u.add_enabled(
+                self.session.mesh().is_some(),
+                ui::Button::new("Confronta profili A1"),
+            )
+            .clicked()
+        {
+            self.command("compare");
+        }
+        if non_planar
+            && self.session.machine().head.cad
+            && self.view == View::Simulation
+            && self.show_head
+        {
+            u.horizontal(|u| {
+                if u.button("Dettaglio punta").clicked() {
+                    self.sim_zoom = 6.;
+                    self.camera.pan = ui::Vec2::ZERO;
+                }
+                if u.button("Vista intera").clicked() {
+                    self.command("fit");
+                }
+            });
+        }
         u.separator();
         if let Some(sim) = self.session.simulation()
             && !sim.local_slopes().is_empty()
         {
+            if let Some(plan) = sim.cad_layers() {
+                u.label(format!(
+                    "Strati CAD · {} → {}",
+                    plan.nominal,
+                    sim.layer_count()
+                ));
+                u.small(format!(
+                    "Spessore locale {:.3} – {:.3} mm",
+                    plan.minimum, plan.maximum
+                ));
+            }
             if let Some(report) = self.session.job().and_then(|job| job.correction()) {
                 u.colored_label(
                     ui::Color32::GOLD,
@@ -517,6 +616,29 @@ mod tests {
     use super::*;
     pub(super) mod support {
         include!("../../tests/support/mod.rs");
+    }
+
+    #[test]
+    fn comparison_preserves_the_active_profile_and_handles_one_sided_failure() {
+        if !orca_rust_core::cad::AVAILABLE {
+            return;
+        }
+        let mut demo = Studio::cad_demo().unwrap();
+        let [old, cad] = demo.session.compare_a1();
+        assert_eq!(old.unwrap().layers, 10);
+        assert_eq!(cad.unwrap().layers, 8);
+        assert_eq!(demo.session.job().unwrap().layers().len(), 8);
+        let mut m = demo.session.machine().with_cad(false).unwrap();
+        m.head.tip_diameter = 0.77;
+        m.head.cone_deg = 170.;
+        let cad = m.with_cad(true).unwrap();
+        assert_eq!(cad.with_cad(false).unwrap().head, m.head);
+        demo.session.set_machine(cad);
+        demo.session.prepare().unwrap();
+        let [old, cad] = demo.session.compare_a1();
+        assert!(old.is_err());
+        assert!(cad.unwrap().exportable);
+        assert!(demo.session.job().is_some());
     }
 
     #[test]

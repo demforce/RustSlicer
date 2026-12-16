@@ -75,6 +75,9 @@ impl Toolhead {
 
     /// Physical bounds in mm relative to the active nozzle tip.
     pub fn parts(&self) -> Vec<Part> {
+        if self.cad {
+            return Vec::new();
+        }
         let [x, y] = self.offset;
         let z = self.nozzle_height;
         if let Some(parts) = &self.assembly {

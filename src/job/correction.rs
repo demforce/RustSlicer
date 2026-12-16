@@ -165,6 +165,31 @@ pub(super) fn prepare(mesh: &Mesh, s: Settings, m: &Machine) -> Result<Simulatio
                 if iteration == 0 {
                     reason = error;
                 }
+                // Cap only high vertices that exceed the thickness budget
+                // of the thinnest region. The per-vertex user budget is
+                // applied below and the full plan is rechecked.
+                if m.head.cad && caps.is_empty() {
+                    let low = roof.iter().map(lowest).fold(f64::INFINITY, f64::min);
+                    let n = ((low - s.height + 1e-8) / 0.08).floor().max(0.);
+                    let ceiling = s.height + n * s.width.min(0.28);
+                    for &p in roof.iter().flatten().filter(|p| p[2] > ceiling) {
+                        caps.insert(key(p), ceiling);
+                    }
+                    if n >= 2. {
+                        let grad = n * m.head.step_deg.to_radians().tan();
+                        for face in &roof {
+                            let l = slope::analyze(*face, &m.head, &parts)?;
+                            if l.angle.to_radians().tan() > grad {
+                                lower(
+                                    face,
+                                    0.999 * grad / l.angle.to_radians().tan(),
+                                    lowest(face),
+                                    &mut caps,
+                                );
+                            }
+                        }
+                    }
+                }
                 // A very thin ramp may fit only two layers. Try a planar cap
                 // only on that patch, still subject to the same error budget.
                 if caps.is_empty() {

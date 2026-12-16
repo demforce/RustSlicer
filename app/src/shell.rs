@@ -26,6 +26,7 @@ pub fn install(ctx: &ui::Context) {
 pub struct LayoutState {
     hidden: bool,
     dialog: Option<Dialog>,
+    reports: Option<crate::comparison::Reports>,
     query: String,
     path: String,
 }
@@ -35,6 +36,7 @@ enum Dialog {
     Save,
     Commands(Option<usize>),
     Help,
+    Compare,
 }
 
 const VIEWS: [(View, &str); 3] = [
@@ -201,6 +203,15 @@ impl Studio {
                 self.layout.path = self.output.clone();
                 self.layout.dialog = Some(Dialog::Save);
             }
+            "compare" => {
+                self.player.pause();
+                self.layout.reports = Some(self.session.compare_a1());
+                self.layout.dialog = Some(Dialog::Compare);
+            }
+            "cad_demo" => match Self::cad_demo() {
+                Ok(demo) => *self = demo,
+                Err(e) => self.status = Some((e, true)),
+            },
             "model" => match Self::demo() {
                 Ok(demo) => *self = demo,
                 Err(e) => self.status = Some((e, true)),
@@ -286,7 +297,11 @@ impl Studio {
                     );
                 });
             u.with_layout(ui::Layout::right_to_left(ui::Align::Center), |u| {
-                u.small(concat!("v", env!("CARGO_PKG_VERSION")));
+                if orca_rust_core::cad::AVAILABLE {
+                    u.small("A1 · CAD locale");
+                } else {
+                    u.small(concat!("v", env!("CARGO_PKG_VERSION")));
+                }
                 if u.button("Guida").clicked() {
                     self.command("help");
                 }
@@ -579,12 +594,17 @@ impl Studio {
         let mut action = None;
         let mut close = false;
         let response=ui::Modal::new(ui::Id::unique("tools")).show(ctx,|u|{
-            u.set_width(410.);
+            u.set_width(if dialog==Dialog::Compare {590.} else {410.});
             match dialog {
                 Dialog::Open|Dialog::Save=>close=self.file_dialog(u,dialog==Dialog::Save),
                 Dialog::Commands(group)=>{
                     action=self.command_dialog(u,group);
                     close=action.is_some();
+                }
+                Dialog::Compare=>{
+                    if let Some(reports)=&self.layout.reports {
+                        ui::ScrollArea::vertical().max_height((ctx.content_rect().height()-110.).max(150.)).show(u,|u|crate::comparison::show(u,reports));
+                    }
                 }
                 Dialog::Help=>{
                     u.heading("Orca Rust");
@@ -603,6 +623,7 @@ impl Studio {
         });
         if close || response.should_close() {
             self.layout.dialog = None;
+            self.layout.reports = None;
         }
         if let Some(id) = action {
             self.command(id);
@@ -614,8 +635,11 @@ impl Studio {
         let ctx = u.ctx().clone();
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().map(|d| d.path().to_owned()))
         {
+            self.layout.dialog = None;
+            self.layout.reports = None;
             self.input = path.to_string_lossy().into_owned();
             self.layout.dialog = None;
+            self.layout.reports = None;
             self.open_input();
         }
         let t = Tokens::get();

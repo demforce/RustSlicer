@@ -18,7 +18,7 @@ impl Job {
     }
 
     pub fn prepare_with_head(mesh: &Mesh, s: Settings, head: Toolhead) -> Result<Self, String> {
-        Self::plan(mesh, s, head, 0.02).and_then(Self::checked)
+        Self::plan(mesh, s, head, if head.cad { 0.08 } else { 0.02 }).and_then(Self::checked)
     }
 
     pub(crate) fn checked(
@@ -73,7 +73,39 @@ impl Job {
         // changes the normal the most, so bounding it bounds every step.
         let gradient = angle.to_radians().tan();
         let steps = (gradient / head.step_deg.to_radians().tan() - 1e-10).ceil() as usize;
-        let count = if angle > 0. {
+        let nominal = count;
+        let low = roof.iter().flatten().map(|p| p[2]).fold(extent, f64::min);
+        let count = if head.cad && (angle > 0. || count > 1) {
+            // Keep the first layer planar and the final surface unchanged.
+            // Every intermediate height is affine on each triangle, so the
+            // minimum and maximum step occur at roof vertices.
+            let min_steps = (((extent - first - EPS) / s.width.min(0.28)).ceil() as usize)
+                .max(steps)
+                .max(if angle > 0. { 2 } else { 1 });
+            let max_steps = ((low - first + EPS) / minimum).floor() as usize;
+            if min_steps > max_steps || first > 0.28 + EPS {
+                return Err("Progressione CAD impossibile con lo spessore locale e il passo angolare richiesti.".into());
+            }
+            // Estimate how far the uphill edge of a previous ribbon can
+            // rise under the flat tip. At step n its gradient is scaled by
+            // (n-1)/n. Exact swept checks still decide exportability.
+            let reach = (head.tip_diameter + s.width) / 2.;
+            let preferred = roof
+                .iter()
+                .zip(&limits)
+                .filter(|(_, l)| l.angle > 0.)
+                .map(|(face, l)| {
+                    let rise = l.angle.to_radians().tan() * reach;
+                    let gap = face
+                        .iter()
+                        .map(|v| v[2] - first)
+                        .fold(f64::INFINITY, f64::min);
+                    ((gap / rise).floor() as usize).saturating_add(1)
+                })
+                .min()
+                .unwrap_or(max_steps);
+            1 + (nominal - 1).min(preferred).clamp(min_steps, max_steps)
+        } else if angle > 0. {
             count.max(steps.saturating_add(1)).max(3)
         } else {
             count
@@ -171,6 +203,18 @@ impl Job {
                 layers,
                 width: s.width,
                 non_planar: true,
+                cad_layers: head.cad.then(|| {
+                    let n = (count - 1).max(1) as f64;
+                    super::CadLayers {
+                        nominal,
+                        minimum: if count == 1 {
+                            first
+                        } else {
+                            first.min((low - first) / n)
+                        },
+                        maximum: first.max((extent - first) / n),
+                    }
+                }),
                 limits,
                 correction: None,
             },

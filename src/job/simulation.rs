@@ -75,6 +75,10 @@ impl Simulation {
         Ok(self.job)
     }
 
+    pub fn cad_layers(&self) -> Option<super::CadLayers> {
+        self.job.cad_layers()
+    }
+
     pub fn local_slopes(&self) -> &[super::LocalSlope] {
         self.job.local_slopes()
     }
@@ -386,4 +390,17 @@ impl Bead {
         }
         Some((hi, part))
     }
+}
+
+#[cfg(all(test, local_a1))]
+#[test]
+fn cad_previous_ribbon_catches_the_housing_during_travel() {
+    let head = crate::machine::BAMBU[0].with_cad(true).unwrap().head;
+    let envelope = Envelope::new(head);
+    let path = [[-50., 0., 1.], [50., 0., 1.]];
+    let ribbon = |z| Bead::new(0, [[0., 54., z], [0., 56., z]]);
+    let (t, part) = ribbon(6.3).contact(path, &envelope, 0.4, 0.).unwrap();
+    assert!(t > 0.1 && t < 0.5);
+    assert!(part.contains("23"));
+    assert!(ribbon(6.).contact(path, &envelope, 0.4, 0.).is_none());
 }

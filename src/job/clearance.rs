@@ -81,6 +81,7 @@ struct Body {
 
 pub(super) struct Envelope {
     bodies: Vec<Body>,
+    cad_margin: Option<f64>,
     pub cone: Vec<Plane>,
     pub tip: f64,
     pub gap: f64,
@@ -110,6 +111,9 @@ impl Envelope {
     ) -> Option<&'static str> {
         if rise < self.gap {
             return None;
+        }
+        if let Some(margin) = self.cad_margin {
+            return super::cad_collision::contact(faces, path, margin);
         }
         self.bodies
             .iter()
@@ -144,17 +148,30 @@ impl Envelope {
                 }
             })
             .collect();
-        // Circumscribed octagon around the truncated cone.
+        if head.cad {
+            let (z, extent) = super::cad_collision::dimensions();
+            gap = z - head.clearance;
+            body_extent = extent;
+        }
+        // Circumscribed cone, capped at the CAD shaft radius.
         let tip = head.tip_diameter / 2.;
         let flare = (head.cone_deg / 2.).to_radians().tan();
         let mut cone = vec![([0., 0., -1.], 0.)];
-        for i in 0..8 {
-            let theta = i as f64 * std::f64::consts::FRAC_PI_4;
+        let sides = if head.cad { 32 } else { 8 };
+        for i in 0..sides {
+            let theta = i as f64 * std::f64::consts::TAU / sides as f64;
+            if head.cad {
+                cone.push((
+                    [theta.cos(), theta.sin(), 0.],
+                    tip + head.nozzle_height * flare,
+                ));
+            }
             cone.push(([theta.cos(), theta.sin(), -flare], tip));
         }
 
         Self {
             bodies,
+            cad_margin: head.cad.then_some(head.clearance),
             cone,
             tip,
             gap,

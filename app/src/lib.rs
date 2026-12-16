@@ -72,3 +72,67 @@ impl Session {
         self.simulation.as_ref()
     }
 }
+
+pub struct ProfileReport {
+    pub layers: usize,
+    pub alerts: usize,
+    pub warning: Option<String>,
+    pub max_slope: f64,
+    pub limiting: Option<(f64, &'static str)>,
+    pub drop_mm: f64,
+    pub duration: f64,
+    pub exportable: bool,
+    pub thickness: [f64; 2],
+}
+
+impl ProfileReport {
+    fn from_simulation(sim: &Simulation) -> Self {
+        let slopes = sim.local_slopes();
+        let limiting = slopes
+            .iter()
+            .filter(|l| l.angle > 0.)
+            .min_by(|a, b| a.limit.total_cmp(&b.limit))
+            .map(|l| (l.limit, l.component));
+        let thickness = sim
+            .steps()
+            .iter()
+            .map(|s| s.thickness)
+            .filter(|&t| t > 0.)
+            .fold([f64::INFINITY, 0.], |[min, max], v| {
+                [min.min(v), max.max(v)]
+            });
+        Self {
+            layers: sim.layer_count(),
+            alerts: sim.alerts().len(),
+            warning: sim.alerts().first().map(|a| a.message.clone()),
+            max_slope: slopes.iter().map(|l| l.angle).fold(0., f64::max),
+            limiting,
+            drop_mm: sim
+                .exportable()
+                .and_then(Job::correction)
+                .map_or(0., |c| c.max_drop),
+            duration: sim.duration(),
+            exportable: sim.exportable().is_some(),
+            thickness,
+        }
+    }
+}
+
+impl Session {
+    /// Compare the two A1 geometries at identical process settings. Keep the
+    /// active simulation and its export decision intact even if one fails.
+    pub fn compare_a1(&self) -> [Result<ProfileReport, String>; 2] {
+        [false, true].map(|cad| {
+            let mesh = self.mesh().ok_or("Apri prima un modello STL.")?;
+            let machine = self.machine.with_cad(cad)?;
+            if self.non_planar
+                && cad == self.machine.head.cad
+                && let Some(sim) = self.simulation()
+            {
+                return Ok(ProfileReport::from_simulation(sim));
+            }
+            Simulation::prepare(mesh, self.settings, Some(machine))
+                .map(|sim| ProfileReport::from_simulation(&sim))
+        })
+    }
+}

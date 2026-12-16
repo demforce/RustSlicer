@@ -7,3 +7,6 @@ __pycache__/
 /.portable/
 /OrcaRust-*.zip
 /OrcaRust-*.tar.gz
+
+# Private A1 geometry, derived from the supplied STEP
+/local-a1/

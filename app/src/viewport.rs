@@ -21,6 +21,7 @@ pub struct Camera {
     pub pan: ui::Vec2,
     pub grid: bool,
     drag: view_compass::Drag,
+    head: crate::cad_view::HeadView,
 }
 impl Default for Camera {
     fn default() -> Self {
@@ -30,6 +31,7 @@ impl Default for Camera {
             pan: ui::Vec2::ZERO,
             grid: true,
             drag: Default::default(),
+            head: Default::default(),
         }
     }
 }
@@ -164,6 +166,11 @@ impl Studio {
         } else {
             self.zoom
         };
+        let cad = self.session.non_planar()
+            && self.session.machine().head.cad
+            && self.show_head
+            && self.view != View::Prepare;
+        let span = if cad { span.max(157.) } else { span };
         let scale = (rect.width().min(rect.height() - 35.) * 0.73 * zoom / span.max(0.01) as f32)
             .max(0.001);
         if self.view == View::Simulation
@@ -173,6 +180,25 @@ impl Studio {
             let limit = f64::from(rect.width().min(rect.height() - 35.) / scale) * 0.35;
             for j in 0..3 {
                 focus[j] = focus[j].clamp(point[j] - limit, point[j] + limit);
+            }
+        }
+        if cad {
+            // Centre the whole head at fit zoom. Zooming in follows the tip.
+            let point = if self.view == View::Simulation {
+                self.session
+                    .simulation()
+                    .unwrap()
+                    .frame(self.player.time)
+                    .position
+            } else {
+                let m = &self.session.job().unwrap().layers()[self.layer].moves[self.movement];
+                [m.to[0], m.to[1], m.to_z]
+            };
+            let factor = f64::from((2. - zoom).clamp(0., 1.));
+            if span <= 157. || zoom > 1. {
+                for j in 0..3 {
+                    focus[j] = point[j] + factor * (focus[j] - point[j] + [0., 20., 76.][j]);
+                }
             }
         }
         let project = |x: f64, y: f64, z: f64| {
@@ -321,15 +347,21 @@ impl Studio {
                     ui::Stroke::new(2., DANGER),
                 );
             }
-            draw_head(
-                &p,
-                project,
-                axes,
-                frame.position,
-                self.session.machine().head,
-                self.show_head,
-                active.is_some(),
-            );
+            if cad {
+                self.camera
+                    .head
+                    .draw(&p, axes, screen(frame.position), scale, active.is_some());
+            } else {
+                draw_head(
+                    &p,
+                    project,
+                    axes,
+                    frame.position,
+                    self.session.machine().head,
+                    self.show_head,
+                    active.is_some(),
+                );
+            }
         } else if self.view == View::Layers
             && let Some(job) = self.session.job()
         {
@@ -351,15 +383,25 @@ impl Studio {
             }
             if job.is_non_planar() && self.show_head {
                 let m = &job.layers()[self.layer].moves[self.movement];
-                draw_head(
-                    &p,
-                    project,
-                    axes,
-                    [m.to[0], m.to[1], m.to_z],
-                    self.session.machine().head,
-                    true,
-                    false,
-                );
+                if cad {
+                    self.camera.head.draw(
+                        &p,
+                        axes,
+                        project(m.to[0], m.to[1], m.to_z),
+                        scale,
+                        false,
+                    );
+                } else {
+                    draw_head(
+                        &p,
+                        project,
+                        axes,
+                        [m.to[0], m.to[1], m.to_z],
+                        self.session.machine().head,
+                        true,
+                        false,
+                    );
+                }
             }
         } else if let Some(m) = self.session.mesh() {
             // Signed volume also handles STL files with globally reversed normals.

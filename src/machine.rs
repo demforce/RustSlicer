@@ -9,6 +9,8 @@ pub use assembly::{A1_PARTS, Part};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Toolhead {
+    /// Registered local A1 assembly. Geometry is fixed in the active tip frame.
+    pub cad: bool,
     /// Included angle of the *outer* cone, in degrees. The axis stays vertical.
     pub cone_deg: f64,
     pub tip_diameter: f64,
@@ -56,6 +58,18 @@ impl Toolhead {
         {
             return Err("Angoli, ingombri o margine della testina non validi.".into());
         }
+        if self.cad {
+            if !crate::cad::AVAILABLE
+                || self.assembly.is_some()
+                || self.offset != [0., 0.]
+                || self.tip_diameter != 1.
+                || self.cone_deg != crate::cad::CONE_DEG
+                || self.nozzle_height != 2.
+            {
+                return Err("Geometria CAD A1 assente o parametri CAD incoerenti.".into());
+            }
+            return Ok(());
+        }
         self.validate_assembly()
     }
 }
@@ -69,9 +83,39 @@ pub struct Machine {
     /// Maximum allowed change to the original surface in mm. Zero keeps strict mode.
     pub max_drop: f64,
     excluded_corner: bool,
+    saved_parametric: Option<Toolhead>,
 }
 
 impl Machine {
+    /// Exchange only the geometry, retaining the user's process limits.
+    pub fn with_cad(mut self, enabled: bool) -> Result<Self, String> {
+        if self.name != "A1" || (enabled && !crate::cad::AVAILABLE) {
+            return Err("Il modello CAD locale richiede il profilo A1 e i dati STEP.".into());
+        }
+        if self.head.cad == enabled {
+            return Ok(self);
+        }
+        let mut h = if enabled {
+            self.saved_parametric = Some(self.head);
+            BAMBU[0].head
+        } else {
+            self.saved_parametric.take().unwrap_or(BAMBU[0].head)
+        };
+        h.incidence_deg = self.head.incidence_deg;
+        h.step_deg = self.head.step_deg;
+        h.clearance = self.head.clearance;
+        h.rod_height = self.head.rod_height;
+        if enabled {
+            h.cad = true;
+            h.assembly = None;
+            h.tip_diameter = 1.;
+            h.cone_deg = crate::cad::CONE_DEG;
+            h.nozzle_height = 2.;
+        }
+        self.head = h;
+        Ok(self)
+    }
+
     pub fn prepare(self, mesh: &Mesh, s: Settings) -> Result<Job, String> {
         crate::job::simulation::Simulation::prepare(mesh, s, Some(self))?.into_job()
     }
@@ -113,7 +157,9 @@ const fn machine(
         dual,
         max_drop: 0.,
         excluded_corner,
+        saved_parametric: None,
         head: Toolhead {
+            cad: false,
             nozzle_height,
             radius,
             rod_height,

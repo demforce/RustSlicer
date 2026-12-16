@@ -532,3 +532,60 @@ fn a1_caps_flow_even_below_cooling_minimum_and_preserves_hole() {
     }
     assert!((e * std::f64::consts::PI * 0.875_f64.powi(2) - 94.08).abs() < 1e-4);
 }
+
+#[cfg(local_a1)]
+#[test]
+fn cad_adapts_layers_preserving_surface_and_export_guard() {
+    use orca_rust_core::{job::simulation::Simulation, machine::BAMBU, mesh::Mesh};
+    let mut m = BAMBU[0].with_cad(true).unwrap();
+    let mesh = Mesh::from_stl(include_bytes!("../samples/ridge.stl")).unwrap();
+    let sim = Simulation::prepare(&mesh, SETTINGS, Some(m)).unwrap();
+    let plan = sim.cad_layers().unwrap();
+    assert_eq!(plan.nominal, 10);
+    assert!(plan.minimum >= 0.08 && plan.maximum <= 0.28);
+    assert!(sim.layer_count() < plan.nominal);
+    assert!(sim.alerts().is_empty(), "{:?}", sim.alerts().first());
+    let job = sim.exportable().unwrap();
+    assert!(job.simulation_gcode().contains("A1 LOCAL CAD"));
+    assert!(job.correction().is_none());
+    assert_eq!(job.layers()[0].max_slope_deg, 0.);
+    for pair in job.layers().windows(2) {
+        assert!(pair[1].max_slope_deg - pair[0].max_slope_deg <= m.head.step_deg);
+    }
+    for line in job
+        .layers()
+        .last()
+        .unwrap()
+        .moves
+        .iter()
+        .filter(|l| l.extrude)
+    {
+        assert!((line.to_z - (2. - (line.to[0] - line.to[1]).abs() / 8.)).abs() < 1e-7);
+    }
+    m.head.step_deg = 0.1;
+    assert!(m.prepare(&mesh, SETTINGS).is_err());
+    m.max_drop = 0.001;
+    assert!(m.prepare(&mesh, SETTINGS).is_err());
+}
+
+#[cfg(local_a1)]
+#[test]
+fn cad_rechecks_bounded_correction_when_no_step_count_fits() {
+    let mesh = shaped_stock(false, |x, _| 0.6 + x / 8.);
+    let mut m = orca_rust_core::machine::BAMBU[0].with_cad(true).unwrap();
+    let mut settings = SETTINGS;
+    settings.height = 0.24;
+    assert!(m.prepare(&mesh, settings).is_err());
+    m.max_drop = 0.05;
+    assert!(m.prepare(&mesh, settings).is_err());
+    m.max_drop = 0.3;
+    let job = m.prepare(&mesh, settings).unwrap();
+    assert!(
+        job.correction()
+            .is_some_and(|c| c.max_drop > 0.2 && c.max_drop <= 0.3)
+    );
+    assert!(
+        job.cad_layers()
+            .is_some_and(|p| p.minimum >= 0.08 && p.maximum <= 0.28000001)
+    );
+}

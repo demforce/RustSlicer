@@ -100,6 +100,9 @@ pub(super) fn analyze(
     for part in parts {
         restrict(part.min[2], run(&d, part, result.uphill), part.name);
     }
+    if head.cad {
+        super::cad_collision::restrict(&mut result, &d, head.clearance);
+    }
     Ok(result)
 }
 
@@ -129,5 +132,38 @@ mod tests {
         assert!(front.limit < back.limit);
         assert_eq!(limit(4., 0., -0.1).limit, h.slope_limit());
         assert!(limit(50., 0.1, 0.).limit < front.limit);
+    }
+
+    #[cfg(local_a1)]
+    #[test]
+    fn cad_reference_ramps_match_step_and_respect_finite_span() {
+        let mut h = BAMBU[0].with_cad(true).unwrap().head;
+        h.clearance = 0.2;
+        h.rod_height = 100.; // isolate the STEP from the separate gantry estimate
+        let check = |span: f64, x: f64, y: f64| {
+            analyze(
+                [
+                    [0., 0., 20.],
+                    [span, 0., 20. + span * x],
+                    [0., span, 20. + span * y],
+                ],
+                &h,
+                &[],
+            )
+            .unwrap()
+        };
+        for (x, y, expected) in [
+            (0., 0.1, 4.244),
+            (0., -0.1, 17.9707),
+            (0.1, 0., 11.0236),
+            (-0.1, 0., 11.0236),
+        ] {
+            let l = check(120., x, y);
+            assert!((l.limit - expected).abs() < 0.02, "{l:?}");
+            assert!(l.component.contains("23"));
+        }
+        assert_eq!(check(4., 0., 0.1).limit, h.slope_limit());
+        let local = check(40., 0., 0.1);
+        assert!(local.limit > 7. && local.limit < 8., "{local:?}");
     }
 }

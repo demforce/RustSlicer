@@ -5,6 +5,7 @@ use crate::{
 use std::{f64::consts::PI, fmt::Write};
 
 mod a1;
+mod cad_collision;
 mod clearance;
 mod correction;
 pub use correction::Correction;
@@ -58,8 +59,17 @@ pub struct PrintLayer {
     pub max_slope_deg: f64,
     pub moves: Vec<Move>,
 }
+/// Actual vertical thickness bounds over all roof vertices, including layer one.
+#[derive(Clone, Copy, Debug)]
+pub struct CadLayers {
+    pub nominal: usize,
+    pub minimum: f64,
+    pub maximum: f64,
+}
+
 #[derive(Debug)]
 pub struct Job {
+    cad_layers: Option<CadLayers>,
     layers: Vec<PrintLayer>,
     width: f64,
     non_planar: bool,
@@ -181,10 +191,15 @@ impl Job {
             layers,
             width: s.width,
             non_planar: false,
+            cad_layers: None,
             limits: Vec::new(),
             correction: None,
         })
     }
+    pub fn cad_layers(&self) -> Option<CadLayers> {
+        self.cad_layers
+    }
+
     pub fn correction(&self) -> Option<Correction> {
         self.correction
     }
@@ -202,6 +217,17 @@ impl Job {
         let mut code = String::from(
             "; SIMULATION ONLY - NOT FOR PRINTERS\n; No hardware profile, startup or homing sequence\nG21\nG90\nM83\n",
         );
+        if let Some(plan) = self.cad_layers {
+            writeln!(
+                code,
+                "; A1 LOCAL CAD | layers {} -> {} | thickness {:.6}..{:.6} mm",
+                plan.nominal,
+                self.layers.len(),
+                plan.minimum,
+                plan.maximum
+            )
+            .unwrap();
+        }
         if let Some(c) = self.correction {
             writeln!(
                 code,
