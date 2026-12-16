@@ -1,0 +1,68 @@
+name: Regressioni slicer
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      reference:
+        description: Confronta anche con OrcaSlicer 2.5.4 per Linux
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  geometry:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.91.1 --profile minimal --component rustfmt,clippy
+      - run: rustup override set 1.91.1
+      - name: Core e desktop
+        run: |
+          for manifest in Cargo.toml app/Cargo.toml; do
+            cargo fmt --manifest-path "$manifest" --check
+            cargo clippy --manifest-path "$manifest" --locked --all-targets -- -D warnings
+            cargo test --manifest-path "$manifest" --locked
+          done
+      - name: Verifica del provino A1 e dei lettori di G-code
+        run: python3 -m unittest discover -s scripts
+      - name: Regressioni geometriche e tempi CLI
+        run: python3 scripts/benchmark.py --repeat 1
+      - name: Riferimento ufficiale Linux x86_64
+        if: inputs.reference
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-0 libopengl0
+          curl -fL --retry 3 -o Orca.AppImage https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v2.5.4/OrcaSlicer_Linux_AppImage_Ubuntu2404_V2.5.4.AppImage
+          echo "aea86c5739040cec064a9e39b60ed3ac2eaa9e8955d2f5a72a2dc021cb91f594  Orca.AppImage" | sha256sum -c
+          chmod +x Orca.AppImage
+          ./Orca.AppImage --appimage-extract >/dev/null
+          python3 scripts/benchmark.py --orca squashfs-root/AppRun
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: rustup toolchain install 1.91.1 --profile minimal --component rustfmt,clippy
+      - run: rustup override set 1.91.1
+      - run: cargo test --release --locked
+      - run: cargo test --locked --manifest-path app/Cargo.toml
+      - run: python -m unittest discover -s scripts
+      - run: cargo build --release --locked --manifest-path app/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Pacchetti offline
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          $env:Path += ";C:\Program Files (x86)\NSIS"
+          python packaging/build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OrcaRust-beta-windows
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/SHA256SUMS.txt

@@ -1,0 +1,9 @@
+Estimate { seconds: 8275.078811336343, filament_mm: 4214.724348095629, grams: 12.570624104533541, bridges: 0, overhangs: 0, omitted: 0 }
+import=728.459µs plan=84.125126ms estimate=911.745µs export=18.751027ms
+Estimate { seconds: 8275.078811336343, filament_mm: 4214.724348095629, grams: 12.570624104533541, bridges: 0, overhangs: 0, omitted: 0 }
+import=833.947µs plan=79.882965ms estimate=403.909µs export=13.598506ms
+Estimate { seconds: 8275.078811336343, filament_mm: 4214.724348095629, grams: 12.570624104533541, bridges: 0, overhangs: 0, omitted: 0 }
+import=606.515µs plan=88.052444ms estimate=400.434µs export=13.843726ms
+many.stl 0.1070365819999779 1795893 10348
+many.stl 0.09646515999997973 1795893 10348
+many.stl 0.10490654000000177 1795893 10416

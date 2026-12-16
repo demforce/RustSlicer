@@ -1,4 +1,12 @@
-pub mod mesh;
-
+mod adaptive;
+pub mod calibration;
+pub mod gcode;
+pub mod geometry;
+pub mod infill;
 pub mod job;
+pub mod mesh;
+mod planner;
+pub mod profile;
+pub mod scene;
 pub mod slice;
+pub mod supports;

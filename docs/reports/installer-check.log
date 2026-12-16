@@ -1,0 +1,23 @@
+
+7-Zip (z) 25.01 (x64) : Copyright (c) 1999-2025 Igor Pavlov : 2025-08-03
+ 64-bit locale=C.UTF-8 Threads:5 OPEN_MAX:16384, ASM
+
+Scanning the drive for archives:
+1 file, 6824789 bytes (6665 KiB)
+
+Testing archive: dist/OrcaRust-0.2.0-beta.1-setup.exe
+--
+Path = dist/OrcaRust-0.2.0-beta.1-setup.exe
+Type = Nsis
+Physical Size = 6824789
+Method = LZMA:23
+Solid = +
+Headers Size = 5456
+Embedded Stub Size = 100864
+SubType = NSIS-3 Unicode
+
+Everything is Ok
+
+Files: 11
+Size:       26841573
+Compressed: 6824789

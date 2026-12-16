@@ -1,0 +1,5 @@
+fine troncata respinto 1424: unsupported M
+temperatura incoerente respinto Invalid setpoint
+fine senza spegnimento respinto Unexpected startup or shutdown
+comando ignoto respinto 9: unsupported G80
+estrusione incompleta respinto Incomplete or inconsistent preview

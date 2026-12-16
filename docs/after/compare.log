@@ -1,0 +1,4 @@
+Rust 240 layers (38.59, 15.797), Orca 240 layers (38.567, 15.794)
+Max XY extent error 0.1050 mm, median 0.0100 mm. 124/240 layers within 0.01 mm.
+Sampled contour distances in mm (median, p95, max) [0.0027305  0.02436443 0.90565347]
+XY envelope outside 0.01 mm tolerance

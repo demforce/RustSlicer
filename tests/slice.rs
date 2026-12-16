@@ -44,3 +44,10 @@ fn rejects_moves_off_the_plate_and_bad_layer_heights() {
     assert!(contours(&mesh, VOL, [0., 0.], f64::NAN).is_err());
     assert!(contours(&mesh, VOL, [0., 0.], 1e-9).is_err());
 }
+
+#[test]
+fn float32_height_does_not_add_a_microscopic_extra_layer() {
+    let layers = contours(&stock(1.2, false), VOL, [0., 0.], 0.2).unwrap();
+    assert_eq!(layers.len(), 6);
+    assert!((layers[5].thickness - 0.2).abs() < 1e-6);
+}

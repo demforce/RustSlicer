@@ -1,0 +1,3 @@
+Estimate { seconds: 1111.8855678384932, filament_mm: 819.9207057123012, grams: 2.445454111771333, bridges: 0, overhangs: 0, omitted: 0 }
+import=1.413048ms plan=26.674818ms estimate=113.831µs export=3.490808ms
+{'layers': 20, 'moves': 5892, 'filament_mm': 819.9207064000047, 'peak_mm3_s': 3.7044356495366393, 'end': [146.951739, 116.84, 4.0]}

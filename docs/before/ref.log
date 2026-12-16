@@ -1,0 +1,38 @@
+    Finished `release` profile [optimized] target(s) in 0.03s
+Estimate { seconds: 64.92030252777866, filament_mm: 42.14724315981282, grams: 0.12570624008750914, bridges: 0, overhangs: 0, omitted: 0 }
+Estimate { seconds: 64.92030252777866, filament_mm: 42.14724315981282, grams: 0.12570624008750914, bridges: 0, overhangs: 0, omitted: 0 }
+Estimate { seconds: 64.92030252777866, filament_mm: 42.14724315981282, grams: 0.12570624008750914, bridges: 0, overhangs: 0, omitted: 0 }
+model Rust_ms layers xy_mm [Orca_ms layers xy_mm]
+Rust 10 layers (7.6, 7.6), Orca 10 layers (7.6, 7.6)
+Max XY extent error 0.0000 mm, median 0.0000 mm. 10/10 layers within 0.01 mm.
+cube 3.0 10 (7.6, 7.6) 220.9 10 (7.6, 7.6)
+Estimate { seconds: 522.2395981798282, filament_mm: 274.09193648454385, grams: 0.8174927751058484, bridges: 0, overhangs: 0, omitted: 0 }
+Estimate { seconds: 522.2395981798282, filament_mm: 274.09193648454385, grams: 0.8174927751058484, bridges: 0, overhangs: 0, omitted: 0 }
+Estimate { seconds: 522.2395981798282, filament_mm: 274.09193648454385, grams: 0.8174927751058484, bridges: 0, overhangs: 0, omitted: 0 }
+Rust 20 layers (19.579, 19.579), Orca 20 layers (19.578, 19.578)
+Max XY extent error 0.0010 mm, median 0.0010 mm. 20/20 layers within 0.01 mm.
+cylinder 20.1 20 (19.579, 19.579) 341.1 20 (19.578, 19.578)
+Estimate { seconds: 672.6347624873199, filament_mm: 255.3196147334915, grams: 0.7615033957746801, bridges: 0, overhangs: 0, omitted: 0 }
+Estimate { seconds: 672.6347624873199, filament_mm: 255.3196147334915, grams: 0.7615033957746801, bridges: 0, overhangs: 0, omitted: 0 }
+Estimate { seconds: 672.6347624873199, filament_mm: 255.3196147334915, grams: 0.7615033957746801, bridges: 0, overhangs: 0, omitted: 0 }
+Rust 20 layers (19.466, 19.466), Orca 20 layers (19.466, 19.466)
+Max XY extent error 0.0000 mm, median 0.0000 mm. 20/20 layers within 0.01 mm.
+gear 47.0 20 (19.466, 19.466) 492.1 20 (19.466, 19.466)
+Estimate { seconds: 98.33368136964566, filament_mm: 37.03848642782711, grams: 0.11046912012062099, bridges: 0, overhangs: 0, omitted: 0 }
+Estimate { seconds: 98.33368136964566, filament_mm: 37.03848642782711, grams: 0.11046912012062099, bridges: 0, overhangs: 0, omitted: 0 }
+Estimate { seconds: 98.33368136964566, filament_mm: 37.03848642782711, grams: 0.11046912012062099, bridges: 0, overhangs: 0, omitted: 0 }
+Rust 10 layers (7.6, 7.6), Orca 10 layers (7.6, 7.6)
+Max XY extent error 0.0000 mm, median 0.0000 mm. 10/10 layers within 0.01 mm.
+hole 6.7 10 (7.6, 7.6) 266.2 10 (7.6, 7.6)
+Estimate { seconds: 1542.4118140318924, filament_mm: 529.1134230865742, grams: 1.5781069889635002, bridges: 0, overhangs: 0, omitted: 0 }
+Estimate { seconds: 1542.4118140318924, filament_mm: 529.1134230865742, grams: 1.5781069889635002, bridges: 0, overhangs: 0, omitted: 0 }
+Estimate { seconds: 1542.4118140318924, filament_mm: 529.1134230865742, grams: 1.5781069889635002, bridges: 0, overhangs: 0, omitted: 0 }
+Rust 20 layers (44.6, 19.6), Orca 20 layers (44.597, 19.597)
+Max XY extent error 0.0030 mm, median 0.0030 mm. 20/20 layers within 0.01 mm.
+islands 88.7 20 (44.6, 19.6) 612.3 20 (44.597, 19.597)
+Estimate { seconds: 14.760490190101292, filament_mm: 7.683078843453579, grams: 0.022915163158935464, bridges: 0, overhangs: 0, omitted: 0 }
+Estimate { seconds: 14.760490190101292, filament_mm: 7.683078843453579, grams: 0.022915163158935464, bridges: 0, overhangs: 0, omitted: 0 }
+Estimate { seconds: 14.760490190101292, filament_mm: 7.683078843453579, grams: 0.022915163158935464, bridges: 0, overhangs: 0, omitted: 0 }
+Rust 10 layers (7.7, 7.7), Orca 10 layers (7.7, 7.7)
+Max XY extent error 0.0000 mm, median 0.0000 mm. 10/10 layers within 0.01 mm.
+thin-wall 4.5 10 (7.7, 7.7) 290.1 10 (7.7, 7.7)

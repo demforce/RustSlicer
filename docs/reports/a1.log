@@ -1,0 +1,6 @@
+    Finished `release` profile [optimized] target(s) in 0.04s
+Estimate { seconds: 1111.8855678384932, filament_mm: 819.9207057123012, grams: 2.445454111771333, bridges: 0, overhangs: 0, omitted: 0 }
+import=1.138866ms plan=13.434755ms estimate=169.164µs export=3.189404ms
+Rust 20 layers (39.35, 23.35), Orca 20 layers (39.35, 23.35)
+Max XY extent error 0.0000 mm, median 0.0000 mm. 20/20 layers within 0.01 mm.
+Sampled contour distances in mm (median, p95, max) [0.         0.00467229 0.01403011]

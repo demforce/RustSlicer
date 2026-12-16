@@ -1,0 +1,266 @@
++ for manifest in Cargo.toml app/Cargo.toml
++ cargo fmt --manifest-path Cargo.toml --check
++ cargo clippy --manifest-path Cargo.toml --locked --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.08s
++ cargo test --manifest-path Cargo.toml --locked
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (target/debug/deps/orca_rust_core-8d3b249ae1ff1c68)
+
+running 14 tests
+test adaptive::tests::diagonal_offset_residue_has_no_printable_medial_disk ... ok
+test adaptive::no_fattening_of_offset_residues ... ok
+test adaptive::tests::cyclic_tracks_are_closed_exactly_once ... ok
+test adaptive::tests::tiny_sliver_is_not_a_supported_wall ... ok
+test geometry::tests::curved_end_is_smoothed_locally_without_cutting_square_corners ... ok
+test adaptive::tests::taper_transitions_from_one_to_three_beads ... ok
+test supports::tests::anchored_bridge_is_clear ... ok
+test adaptive::tests::medial_axis_reaches_all_arms_of_a_fork ... ok
+test supports::tests::model_foundation_retains_gap ... ok
+test supports::tests::off_is_empty ... ok
+test supports::tests::shelf_gap_and_interface ... ok
+test adaptive::tests::curved_track_does_not_cross_the_bore ... ok
+test supports::tests::branches_clear_model ... ok
+test supports::shelf_contacts_shift_clear_of_sidewall ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/advanced.rs (target/debug/deps/advanced-f2487bd14199905c)
+
+running 8 tests
+test horizontal_step_at_midplane_keeps_both_closed_sides ... ok
+test clipping_preserves_concavity_multiple_holes_and_islands ... ok
+test incomplete_regions_are_reported_and_simulation_only ... ok
+test bridge_is_anchored_and_overhangs_use_bridge_speed ... ok
+test reduced_width_one_bead_and_tapered_widths ... ok
+test marlin_lifecycle_limits_retraction_estimates_and_preview ... ok
+test deterministic_parallelism_and_stage_invalidation ... ok
+test rotated_hole_is_empty_for_all_patterns_even_between_vertices ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
+     Running tests/job.rs (target/debug/deps/job-2331c6a1507abf23)
+
+running 3 tests
+test invalid_extrusion_width_and_volume_are_errors ... ok
+test thin_wall_is_diagnosed_instead_of_generating_bad_toolpaths ... ok
+test export_uses_exactly_the_preview_destinations_and_is_simulation_only ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/mesh.rs (target/debug/deps/mesh-0d6361bcfbe1bedd)
+
+running 3 tests
+test supports_ascii_stl ... ok
+test supports_binary_stl_even_with_solid_header ... ok
+test rejects_truncated_open_non_finite_repeated_and_degenerate ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/precision.rs (target/debug/deps/precision-2bef2379aab11e0d)
+
+running 14 tests
+test a1_rejects_marlin_even_with_changed_dimensions ... ok
+test a1_first_layer_and_subsequent_dimensions ... ok
+test binary_stl_invalid_position_writes_nothing ... ok
+test a1_has_explicit_simulation_target ... ok
+test changing_gap_tolerance_invalidates_sections ... ok
+test binary_stl_round_trip_preserves_orientation_and_placement ... ok
+test closing_heals_sub_resolution_slots ... ok
+test intentional_clearance_is_preserved ... ok
+test invalid_first_layer_and_gap_settings_fail ... ok
+test cancellation_does_not_replace_cache ... ok
+test zero_closing_keeps_exact_vertices ... ok
+test multi_lane_bands_preserve_cross_section ... ok
+test coupon_bore_remains_empty_over_all_layers ... ok
+test adaptive_rotation_matrix_keeps_extrusions_on_material ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s
+
+     Running tests/scene.rs (target/debug/deps/scene-71b5a889c9910b7e)
+
+running 9 tests
+test arrangement_respects_reserved_strip ... ok
+test arrangement_is_atomic ... ok
+test calibration_sheet_round_trip ... ok
+test convex_annulus_preserves_outer_diameter ... ok
+test overlapping_objects_block_planning ... ok
+test profile_version_and_round_trip ... ok
+test thread_count_invariant ... ok
+test core_round_trip_and_slice ... ok
+test documented_combinations_are_simulations ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/slice.rs (target/debug/deps/slice-f6dc491292aa5664)
+
+running 4 tests
+test rejects_moves_off_the_plate_and_bad_layer_heights ... ok
+test float32_height_does_not_add_a_microscopic_extra_layer ... ok
+test cube_at_offset_has_10_closed_square_layers ... ok
+test preserves_the_inner_contour_and_opposite_winding ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests orca_rust_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
++ for manifest in Cargo.toml app/Cargo.toml
++ cargo fmt --manifest-path app/Cargo.toml --check
++ cargo clippy --manifest-path app/Cargo.toml --locked --all-targets -- -D warnings
+    Checking orca-rust-desktop v0.2.0-beta.1 (/workspace/OrcaSlicer-in-Rust/app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.84s
++ cargo test --manifest-path app/Cargo.toml --locked
+   Compiling orca-rust-desktop v0.2.0-beta.1 (/workspace/OrcaSlicer-in-Rust/app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.42s
+     Running unittests src/lib.rs (app/target/debug/deps/orca_rust_desktop-e94711b3512a263d)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (app/target/debug/deps/orca_rust_desktop-387b57e2f96bc7e2)
+
+running 3 tests
+test tests::egui_builds_prepare_and_each_preview_layer_without_a_display ... ok
+test beta_tests::scaled_small_windows_both_themes ... ok
+test beta_tests::duplicate_undo_redo_and_invalidation ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/session.rs (app/target/debug/deps/session-75bfcd19701b4c70)
+
+running 4 tests
+test explicit_cancellation_allows_a_clean_restart ... ok
+test replacing_or_moving_a_model_invalidates_the_prepared_export ... ok
+test stale_background_result_is_discarded_after_transform ... ok
+test switching_from_marlin_to_a1_clears_the_machine_export ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+   Doc-tests orca_rust_desktop
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
++ cargo test --release --locked
+    Finished `release` profile [optimized] target(s) in 0.07s
+     Running unittests src/lib.rs (target/release/deps/orca_rust_core-7d7c10b3540cb021)
+
+running 14 tests
+test adaptive::no_fattening_of_offset_residues ... ok
+test adaptive::tests::diagonal_offset_residue_has_no_printable_medial_disk ... ok
+test adaptive::tests::cyclic_tracks_are_closed_exactly_once ... ok
+test adaptive::tests::tiny_sliver_is_not_a_supported_wall ... ok
+test geometry::tests::curved_end_is_smoothed_locally_without_cutting_square_corners ... ok
+test adaptive::tests::taper_transitions_from_one_to_three_beads ... ok
+test supports::tests::anchored_bridge_is_clear ... ok
+test adaptive::tests::medial_axis_reaches_all_arms_of_a_fork ... ok
+test supports::tests::model_foundation_retains_gap ... ok
+test supports::tests::off_is_empty ... ok
+test supports::tests::shelf_gap_and_interface ... ok
+test adaptive::tests::curved_track_does_not_cross_the_bore ... ok
+test supports::tests::branches_clear_model ... ok
+test supports::shelf_contacts_shift_clear_of_sidewall ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/advanced.rs (target/release/deps/advanced-983c29a20c325895)
+
+running 8 tests
+test horizontal_step_at_midplane_keeps_both_closed_sides ... ok
+test clipping_preserves_concavity_multiple_holes_and_islands ... ok
+test deterministic_parallelism_and_stage_invalidation ... ok
+test bridge_is_anchored_and_overhangs_use_bridge_speed ... ok
+test incomplete_regions_are_reported_and_simulation_only ... ok
+test marlin_lifecycle_limits_retraction_estimates_and_preview ... ok
+test reduced_width_one_bead_and_tapered_widths ... ok
+test rotated_hole_is_empty_for_all_patterns_even_between_vertices ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/job.rs (target/release/deps/job-7e99b70931017d92)
+
+running 3 tests
+test thin_wall_is_diagnosed_instead_of_generating_bad_toolpaths ... ok
+test invalid_extrusion_width_and_volume_are_errors ... ok
+test export_uses_exactly_the_preview_destinations_and_is_simulation_only ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/mesh.rs (target/release/deps/mesh-be4838b6b8be692f)
+
+running 3 tests
+test rejects_truncated_open_non_finite_repeated_and_degenerate ... ok
+test supports_binary_stl_even_with_solid_header ... ok
+test supports_ascii_stl ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/precision.rs (target/release/deps/precision-62913b4e49beff79)
+
+running 14 tests
+test a1_rejects_marlin_even_with_changed_dimensions ... ok
+test binary_stl_invalid_position_writes_nothing ... ok
+test binary_stl_round_trip_preserves_orientation_and_placement ... ok
+test a1_first_layer_and_subsequent_dimensions ... ok
+test a1_has_explicit_simulation_target ... ok
+test closing_heals_sub_resolution_slots ... ok
+test changing_gap_tolerance_invalidates_sections ... ok
+test intentional_clearance_is_preserved ... ok
+test invalid_first_layer_and_gap_settings_fail ... ok
+test cancellation_does_not_replace_cache ... ok
+test zero_closing_keeps_exact_vertices ... ok
+test coupon_bore_remains_empty_over_all_layers ... ok
+test multi_lane_bands_preserve_cross_section ... ok
+test adaptive_rotation_matrix_keeps_extrusions_on_material ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/scene.rs (target/release/deps/scene-31bc97400dbd4553)
+
+running 9 tests
+test arrangement_is_atomic ... ok
+test arrangement_respects_reserved_strip ... ok
+test calibration_sheet_round_trip ... ok
+test overlapping_objects_block_planning ... ok
+test convex_annulus_preserves_outer_diameter ... ok
+test profile_version_and_round_trip ... ok
+test thread_count_invariant ... ok
+test core_round_trip_and_slice ... ok
+test documented_combinations_are_simulations ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/slice.rs (target/release/deps/slice-dc129ebe93f31d02)
+
+running 4 tests
+test rejects_moves_off_the_plate_and_bad_layer_heights ... ok
+test preserves_the_inner_contour_and_opposite_winding ... ok
+test float32_height_does_not_add_a_microscopic_extra_layer ... ok
+test cube_at_offset_has_10_closed_square_layers ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests orca_rust_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
++ cargo build --release --locked --manifest-path app/Cargo.toml
+   Compiling orca-rust-desktop v0.2.0-beta.1 (/workspace/OrcaSlicer-in-Rust/app)
+    Finished `release` profile [optimized] target(s) in 2.82s
++ python3 -m unittest discover -s scripts
+    Finished `release` profile [optimized] target(s) in 0.03s
+.......................................................................................................................................................................
+----------------------------------------------------------------------
+Ran 167 tests in 0.598s
+
+OK
+Rust 1 layers (2.0, 2.0), Orca 1 layers (2.0, 2.0)
+Rust 2 layers (2.0, 2.0), Orca 2 layers (2.0, 2.0)
+Max XY extent error 1.0000 mm, median 0.5000 mm. 1/2 layers within 0.01 mm.

@@ -1,0 +1,18 @@
+Processing script file: "windows.nsi" (UTF8)
+
+Processed 1 file, writing output (x86-unicode):
+
+Output: "OrcaRust-0.2.0-beta.1-setup.exe"
+Install: 1 page (64 bytes), 1 section (1 required) (4120 bytes), 21 instructions (588 bytes), 62 strings (2170 bytes), 1 language table (198 bytes).
+Uninstall: 2 pages (192 bytes), 1 section (4120 bytes), 17 instructions (476 bytes), 59 strings (2162 bytes), 1 language table (218 bytes).
+
+Using lzma (compress whole) compression.
+
+EXE header size:              100864 / 102400 bytes
+Install code:                          (5484 bytes)
+Install data:                          (26841613 bytes)
+Uninstall code+data:                   (6240 bytes)
+Compressed data:             6723921 / 26853337 bytes
+CRC (0x9C7E97E7):                  4 / 4 bytes
+
+Total size:                  6824789 / 26955741 bytes (25.3%)
