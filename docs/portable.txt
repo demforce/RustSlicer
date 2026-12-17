@@ -33,7 +33,7 @@ PRIMA PROVA
 3. Trascina un modello dalla cartella samples sul piatto per cambiare pezzo.
    Per hole.stl disattiva Slicing non planare e premi Affetta.
 
-ESPORTAZIONE A1 SPERIMENTALE · 0.4.1
+ESPORTAZIONE A1 SPERIMENTALE
 1. Nel pannello Progetto scegli Libreria non planare · A1, poi Onda.
 2. Premi Genera e simula e poi Esporta A1 · G-code / 3MF.
 3. Seleziona il formato e indica un nuovo file in una cartella scrivibile.

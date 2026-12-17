@@ -4,28 +4,28 @@
 
 # RustSlicer
 
-RustSlicer è un laboratorio di slicing FDM scritto in Rust. Apri uno STL nell’app **Orca / Rust** e segui la deposizione strato per strato. Puoi controllare i percorsi planari, simulare la testina della Bambu Lab A1 su superfici non planari o stimare tempo e costo del materiale.
+<p align="center">
+  <a href="https://github.com/demforce/RustSlicer/releases/download/v0.6.0/OrcaRust-windows-x64.zip"><img alt="Scarica per Windows x64 · ZIP" src="docs/assets/windows.svg"></a>
+  <a href="https://github.com/demforce/RustSlicer/releases/download/v0.6.0/OrcaRust-linux-x64.tar.gz"><img alt="Scarica per Linux x64 · tar.gz" src="docs/assets/linux.svg"></a>
+  <a href="LICENSE"><img alt="Licenza AGPL 3.0" src="docs/assets/license.svg"></a>
+</p>
+
+**Orca / Rust 0.6.0** porta il processo avanzato nei pacchetti per Windows e Linux. Apri uno STL, regola pareti e riempimento, poi segui la testina della Bambu Lab A1 lungo i percorsi non planari. Puoi riaprire i file A1 esportati dall’app e verificare la traiettoria nella simulazione.
 
 > [!WARNING]
 > **Simulazione e ricerca.** I percorsi e gli ingombri della testina non sono stati convalidati su una stampante reale. Non inviare direttamente i file generati alla macchina.
 
 | Obiettivo | Da dove partire |
 | --- | --- |
-| Provare la demo A1 senza compilare | [Scarica la v0.3.0](#installazione) per Windows o Linux. I launcher usano questa versione. |
-| Simulare il processo avanzato, controllare le collisioni e rileggere un 3MF A1 | [Compila l’app principale 0.6.0](#processo-avanzato) dalla radice del repository. |
-| Scegliere pareti e riempimento, ispezionare i percorsi in 3D e stimare il costo | [Avvia lo slicer planare offline](#slicer-planare-offline) dalla cartella `offline/`. |
+| Provare la demo A1 senza compilare | [Scarica la v0.6.0](#installazione) per Windows o Linux. I launcher usano questa versione. |
+| Simulare il processo avanzato, controllare le collisioni e rileggere un 3MF A1 | Apri il [campione inclinato](#processo-avanzato) nell’app 0.6.0. |
+| Scegliere pareti e riempimento, ispezionare i percorsi in 3D e stimare il costo | [Compila lo slicer planare separato](#slicer-planare-offline) dalla cartella `offline/` dei sorgenti. |
 
 ![Simulazione CAD della testina A1 e cronologia del percorso](docs/assets/a1-process.png)
 
 ## Processo avanzato
 
-Il codice su `main` include il processo avanzato 0.6.0. Per avviare il campione inclinato installa [Rustup](https://rustup.rs/) e apri un terminale. La prima compilazione scarica Rust 1.99.1 e le [dipendenze desktop](docs/development.md#compilazione-locale), incluso SolidCraft.
-
-```sh
-git clone https://github.com/demforce/RustSlicer.git
-cd RustSlicer
-cargo run --locked --manifest-path app/Cargo.toml -- samples/ridge.stl
-```
+Estrai il [pacchetto per il tuo sistema](#installazione), avvia l’app e apri il file `samples/ridge.stl` nella cartella estratta.
 
 1. Seleziona **Processo avanzato · Rete** → **+ A1 non planare · CAD**.
 2. Regola pareti, giunzione e riempimento. Premi **Simula A1 · CAD**.
@@ -37,9 +37,19 @@ Per provare i fori circolari apri `samples/polyhole.stl`, attiva **Polyholes** i
 - [Profili, supporti, calibrazioni e limiti del processo](docs/process.md)
 - [Connessioni a Moonraker, OctoPrint e PrusaLink](docs/process.md#rete), provate su server simulati
 
+### Compilazione dai sorgenti
+
+Per ricompilare la versione pubblicata installa [Rustup](https://rustup.rs/). La prima compilazione scarica Rust 1.99.1 e le [dipendenze desktop](docs/development.md#compilazione-locale), incluso SolidCraft.
+
+```sh
+git clone --branch v0.6.0 https://github.com/demforce/RustSlicer.git
+cd RustSlicer
+cargo run --locked --manifest-path app/Cargo.toml -- samples/ridge.stl
+```
+
 ## Slicer planare offline
 
-Il workspace `offline/` comprende una CLI e un desktop dedicati alla sola simulazione planare. I profili locali per A1 e Generic FDM conservano le impostazioni di slicing, la densità del materiale e le accelerazioni. Il prezzo in €/kg vale solo per la sessione corrente.
+Nel progetto completo, il workspace `offline/` comprende una CLI e un desktop dedicati alla sola simulazione planare. I profili locali per A1 e Generic FDM conservano le impostazioni di slicing, la densità del materiale e le accelerazioni. Il prezzo in €/kg vale solo per la sessione corrente.
 
 Dalla radice del repository esegui questi comandi. Rustup seleziona Rust 1.91.1 nella cartella `offline/`.
 
@@ -59,32 +69,26 @@ cargo run --locked --quiet --example inspect -- --center --stats-json --price-pe
 
 ## Installazione
 
-La [release portatile v0.3.0](https://github.com/demforce/RustSlicer/releases/tag/v0.3.0) include la demo CAD A1. Il processo avanzato 0.6.0 e lo slicer planare in `offline/` richiedono la compilazione dai sorgenti.
-
-<p align="center">
-  <a href="https://github.com/demforce/RustSlicer/releases/download/v0.3.0/OrcaRust-windows-x64.zip"><img alt="Scarica per Windows x64 · ZIP" src="docs/assets/windows.svg"></a>
-  <a href="https://github.com/demforce/RustSlicer/releases/download/v0.3.0/OrcaRust-linux-x64.tar.gz"><img alt="Scarica per Linux x64 · tar.gz" src="docs/assets/linux.svg"></a>
-  <a href="LICENSE"><img alt="Licenza AGPL 3.0" src="docs/assets/license.svg"></a>
-</p>
+La [release portatile v0.6.0](https://github.com/demforce/RustSlicer/releases/tag/v0.6.0) include il processo avanzato, la testina CAD A1 e sette STL di esempio. Puoi avviarla senza Rust o programmi CAD. Lo slicer planare in `offline/` è disponibile separatamente nei sorgenti.
 
 Scegli un solo download. Verifica il file con le [impronte SHA-256](SHA256SUMS) e poi estrai l’intero archivio in una cartella scrivibile.
 
-| Download della v0.3.0 | Avvio |
+| Download della v0.6.0 | Avvio |
 |---|---|
-| [Windows 10 e 11 x64 · ZIP](https://github.com/demforce/RustSlicer/releases/download/v0.3.0/OrcaRust-windows-x64.zip) | Apri la cartella `OrcaRust` e fai doppio clic su **OrcaRust.exe**. |
-| [Linux x86-64 · TAR.GZ](https://github.com/demforce/RustSlicer/releases/download/v0.3.0/OrcaRust-linux-x64.tar.gz) | Dalla cartella estratta esegui **`./OrcaRust`**. Servono un desktop e glibc 2.35 o successiva. |
-| [Progetto completo · ZIP](https://github.com/demforce/RustSlicer/releases/download/v0.3.0/OrcaRust-completo.zip) | Include sorgenti, entrambi i pacchetti e la guida offline **INIZIA-QUI.html**. Usa i [launcher](#avvio-dal-repository). |
+| [Windows 10 e 11 x64 · ZIP](https://github.com/demforce/RustSlicer/releases/download/v0.6.0/OrcaRust-windows-x64.zip) | Apri la cartella `OrcaRust` e fai doppio clic su **OrcaRust.exe**. |
+| [Linux x86-64 · TAR.GZ](https://github.com/demforce/RustSlicer/releases/download/v0.6.0/OrcaRust-linux-x64.tar.gz) | Dalla cartella estratta esegui **`./OrcaRust`**. Servono un desktop e glibc 2.35 o successiva. |
+| [Progetto completo · ZIP](https://github.com/demforce/RustSlicer/releases/download/v0.6.0/OrcaRust-completo.zip) | Include sorgenti, entrambi i pacchetti e la guida offline **INIZIA-QUI.html**. Usa i [launcher](#avvio-dal-repository). |
 
 <details>
 <summary>Verifica dei download e comandi di estrazione</summary>
 
 ### Windows
 
-L'eseguibile è privo di firma digitale. Confronta il risultato di `Get-FileHash .\OrcaRust-windows-x64.zip` in PowerShell con [SHA256SUMS](https://github.com/demforce/RustSlicer/releases/download/v0.3.0/SHA256SUMS). Fai clic destro sullo ZIP e scegli **Estrai tutto**.
+L'eseguibile è privo di firma digitale. Confronta il risultato di `Get-FileHash .\OrcaRust-windows-x64.zip` in PowerShell con [SHA256SUMS](https://github.com/demforce/RustSlicer/releases/download/v0.6.0/SHA256SUMS). Fai clic destro sullo ZIP e scegli **Estrai tutto**.
 
 ### Linux
 
-Confronta il risultato di `sha256sum OrcaRust-linux-x64.tar.gz` con [SHA256SUMS](https://github.com/demforce/RustSlicer/releases/download/v0.3.0/SHA256SUMS). Nella cartella del download esegui
+Confronta il risultato di `sha256sum OrcaRust-linux-x64.tar.gz` con [SHA256SUMS](https://github.com/demforce/RustSlicer/releases/download/v0.6.0/SHA256SUMS). Nella cartella del download esegui
 
 ```sh
 tar -xzf OrcaRust-linux-x64.tar.gz
@@ -104,7 +108,7 @@ Se hai scelto **Code → Download ZIP**, estrai prima tutto il progetto. Anche c
 | Windows x64 | Doppio clic su **Avvia-Windows.cmd** |
 | Linux x86-64 | **`sh Avvia-Linux.sh`** |
 
-Gli script cercano il pacchetto accanto al launcher. Gli archivi automatici dei sorgenti di GitHub non contengono i binari, quindi al primo avvio il launcher scarica il pacchetto della piattaforma dalla release `v0.3.0`. Verifica il codice SHA-256 prima di estrarlo in `.portable/`. Le aperture successive funzionano offline. Windows usa PowerShell, Linux usa `curl` o `wget`, `tar` e `sha256sum`.
+Gli script cercano il pacchetto accanto al launcher. Gli archivi automatici dei sorgenti di GitHub non contengono i binari, quindi al primo avvio il launcher scarica il pacchetto della piattaforma dalla release `v0.6.0`. Verifica il codice SHA-256 prima di estrarlo in `.portable/`. Le aperture successive funzionano offline. Windows usa PowerShell, Linux usa `curl` o `wget`, `tar` e `sha256sum`.
 
 ## Prima prova
 

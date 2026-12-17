@@ -4,6 +4,8 @@
 
 ## [A1 non planare e processo avanzato · 0.6.0](a1-process.md)
 
+- Pacchetti portatili x64 compilati con Rust 1.99.1. Il comando `--self-test` ha completato la simulazione CAD e il controllo del processo avanzato su Linux e con l’eseguibile Windows sotto Wine 10. Rimane da provare l’interfaccia su Windows nativo.
+- Linux richiede al massimo simboli glibc 2.35. Verificato `--self-test` anche con il loader e le librerie glibc di Ubuntu 22.04. Aperto `samples/ridge.stl` dal pacchetto estratto su Linux con Xvfb e rendering software.
 - Superati 70 test del core, 13 del desktop e 13 Python. Formattazione e Clippy verificati in entrambi i progetti Rust. Compilazione Linux e Windows x64 con MinGW.
 - 72 slicing Studio, 48 G-code Rust con i corrispondenti 3MF. Rilettura con CAD integrato e STEP locale. La configurazione Sandwich con griglia al 30% mostra differenze di volume e retrazioni ancora aperte.
 - La prova separata dei vecchi percorsi planari su cubo e foro ha dato +1,32% e +2,48%. Verificati anche 970 movimenti della cresta, di cui 360 con XY e Z simultanei.
