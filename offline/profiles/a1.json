@@ -1,0 +1,29 @@
+{
+  "version": 3,
+  "estimation": {
+    "density_g_cm3": 1.24,
+    "extrusion_accel_mm_s2": 1000,
+    "travel_accel_mm_s2": 2000,
+    "z_accel_mm_s2": 100,
+    "junction_deviation_mm": 0.02
+  },
+  "printer": {
+    "model": "a1",
+    "name": "Bambu Lab A1",
+    "volume_mm": { "x": 256, "y": 256, "z": 256 },
+    "nozzle_mm": 0.4,
+    "filament_mm": 1.75
+  },
+  "process": {
+    "layer_height_mm": 0.2,
+    "line_width_mm": 0.4,
+    "wall_mode": "fixed",
+    "wall_count": 2,
+    "infill_density_percent": 15,
+    "top_solid_layers": 3,
+    "bottom_solid_layers": 3,
+    "extrusion_mm_s": 20,
+    "travel_mm_s": 60,
+    "z_mm_s": 10
+  }
+}

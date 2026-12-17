@@ -1,8 +1,20 @@
-/target/
-/app/target/
-/fixtures/
-*.simulation.gcode
+# Rust and Python build outputs
+target/
 __pycache__/
+*.py[cod]
+
+# Generated test data and default desktop exports
+/fixtures/
+/offline/fixtures/
+*.simulation.gcode
+*.experimental.gcode
+*.experimental.gcode.3mf
+/percorso.gcode.txt
+/piatto.json
+/profilo.json
+/offline/profilo.json
+
+# Portable releases and launcher caches
 /dist/
 /.portable/
 /OrcaRust-*.zip
