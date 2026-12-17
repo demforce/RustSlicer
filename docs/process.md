@@ -31,7 +31,7 @@ Il programma genera i provini e le variazioni. La scelta del parametro migliore 
 
 ## Contorni e riempimenti
 
-Il motore elabora poligoni, isole e fori ottenuti dalle sezioni dello STL. Il centro della parete esterna dista mezza larghezza dal bordo. **Parete precisa** mantiene una larghezza intera fra i primi due centri, evitando la sovrapposizione prevista dalla sezione arrotondata. Il sandwich con almeno tre pareti deposita la seconda, l'esterna e poi le restanti dal secondo strato. Sul primo procede dall'interno.
+Il motore elabora poligoni, isole e fori ottenuti dalle sezioni dello STL. Il centro della parete esterna dista mezza larghezza dal bordo. Nel percorso planare, **Parete precisa** mantiene una larghezza intera fra i primi due centri solo con l’ordine interna → esterna, come in OrcaSlicer Classic. Il percorso A1 CAD sperimentale conserva il proprio comportamento. Il sandwich con almeno tre pareti deposita la seconda, l'esterna e poi le restanti dal secondo strato. Sul primo procede dall'interno.
 
 Le giunzioni possono essere anteriori, posteriori, vicine al punto precedente o sfalsate. Lo scarf interessa le pareti esterne dal secondo strato. Due rampe complementari condividono il materiale del tratto iniziale. La lunghezza è limitata al 45% del contorno. I polyholes convertono i fori riconosciuti come circolari in poligoni circoscritti con rotazione opzionale su cinque fasi. Verifica le pareti sottili intorno ai fori e i dettagli inferiori alla larghezza di linea.
 

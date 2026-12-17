@@ -23,7 +23,7 @@ fn walls_and_scars() {
     let original = section(&p);
     assert_eq!(p.wall_order(0), [2, 1, 0]);
     assert_eq!(p.wall_order(1), [1, 0, 2]);
-    assert!((p.inset(1, 0.2) - 1.5 * p.width).abs() < 1e-8);
+    assert!(p.inset(1, 0.2) < 1.5 * p.width);
     assert!(original.layers[1].lines[0].role == Role::Wall(1));
     p.scarf = 3.;
     p.seam = Seam::Front;
@@ -298,4 +298,69 @@ fn probe_limits_are_independent_of_printer_bounds() {
             .unwrap()
             .contains("G29 L138.000 F140.000 R165.000 B170.000")
     );
+}
+
+#[test]
+fn classic_precise_wall_spacing_matches_stable_orca() {
+    // Measured on layer five of this square, with Classic, 0.20 mm
+    // initial/nominal height and 0.40 mm outer/inner width in Orca 2.5.4.
+    for (order, expected_order) in [
+        (Order::Inside, [2, 1, 0]),
+        (Order::Outside, [0, 1, 2]),
+        (Order::Sandwich, [1, 0, 2]),
+    ] {
+        for precise in [false, true] {
+            let p = Plate {
+                order,
+                precise,
+                width: 0.4,
+                height: 0.2,
+                walls: 3,
+                ..part()
+            };
+            let plan = section(&p);
+            let layer = &plan.layers[4];
+            assert!((layer.z - 1.0).abs() < 1e-6);
+            let mut left = [f64::INFINITY; 3];
+            let mut order_seen = Vec::new();
+            for line in &layer.lines {
+                if let Role::Wall(i) = line.role {
+                    if !order_seen.contains(&i) {
+                        order_seen.push(i);
+                    }
+                    if (line.a[0] - line.b[0]).abs() < 1e-6
+                        && (line.a[1] - line.b[1]).abs() > 1.0
+                        && line.filament > 0.0
+                    {
+                        left[i] = left[i].min(line.a[0]);
+                    }
+                }
+            }
+            assert_eq!(order_seen, expected_order);
+            let first_gap = if precise && order == Order::Inside {
+                0.400
+            } else {
+                0.357
+            };
+            for (i, expected) in [first_gap, 0.357].into_iter().enumerate() {
+                let actual = left[i + 1] - left[i];
+                assert!(
+                    (actual - expected).abs() < 0.001,
+                    "{order:?}, precise={precise}, gap {i}: expected {expected}, got {actual}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a1_cad_preserves_experimental_precise_wall_spacing() {
+    let p = Plate {
+        non_planar_a1: true,
+        order: Order::Sandwich,
+        precise: true,
+        width: 0.4,
+        ..part()
+    };
+    assert!((p.inset(1, 0.2) - p.inset(0, 0.2) - 0.4).abs() < 1e-8);
 }

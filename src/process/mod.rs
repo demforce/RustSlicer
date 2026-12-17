@@ -318,9 +318,12 @@ impl Plate {
     }
     pub fn inset(&self, i: usize, h: f64) -> f64 {
         let overlap = h * (1. - PI / 4.);
+        // Orca Classic applies Precise Wall only to Inner/Outer.
+        // Keep the experimental A1 CAD profile's existing spacing policy.
+        let precise = self.precise && (self.order == Order::Inside || self.non_planar_a1);
         self.width / 2.
             + i as f64 * (self.width - overlap)
-            + if self.precise && i > 0 { overlap } else { 0. }
+            + if precise && i > 0 { overlap } else { 0. }
     }
     pub fn tune(&self, band: usize) -> Result<Tune, String> {
         let mut t = Tune {

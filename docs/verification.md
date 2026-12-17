@@ -73,3 +73,33 @@ python scripts/compare_reference.py cube.simulation.gcode ref/plate_1.gcode
 
 ### Baseline effettiva e controllo pareti
 Il blocco di configurazione nei G-code di riferimento riporta: ugello 0,40 mm, Arachne, rilevamento pareti sottili disattivato, feature minima 25%, larghezza minima del cordone 85% anche al primo strato; larghezza della linea del primo strato automatica. Con `--wall-generator=arachne --detect-thin-wall=0` il caso da 0,30 mm genera 10 layer; con `--wall-generator=classic --detect-thin-wall=0` è rifiutato per primo strato vuoto. Il pezzo di controllo con foro genera 10 layer con entrambi i generatori. Nel G-code Rust del foro, un controllo indipendente delle 700 traiettorie non trova incroci tra le 380 estrusioni e l'interno del foro; 219 traiettorie di solo spostamento lo attraversano, come consentito.
+
+### Pareti Classic nel Workshop
+
+Con l'AppImage ufficiale OrcaSlicer v2.5.4 verificata tramite SHA-256, il file
+`samples/cube.stl` ha prodotto 10 strati in tutte e sei le configurazioni.
+Misura sul quinto strato: distanza tra i centri dei segmenti verticali
+estrusi sul lato sinistro (dall'esterno verso l'interno, distinta dall'ordine
+di deposizione). Larghezza esterna e interna 0,40 mm, strati a 0,20 mm.
+
+| Ordine | Precise Wall off | Precise Wall on |
+| --- | --- | --- |
+| Interna → esterna | 0,357 / 0,357 mm | 0,400 / 0,357 mm |
+| Esterna → interna | 0,357 / 0,357 mm | 0,357 / 0,357 mm |
+| Sandwich | 0,357 / 0,357 mm | 0,357 / 0,357 mm |
+
+```sh
+AppRun --slice 0 --export-statistics --outputdir ref --wall-generator=classic \
+  --detect-thin-wall=0 --layer-height=0.2 --initial-layer-print-height=0.2 \
+  --outer-wall-line-width=0.4 --inner-wall-line-width=0.4 --wall-loops=3 \
+  --only-one-wall-top=0 --only-one-wall-first-layer=0 --precise-outer-wall=1 \
+  --wall-sequence='inner-outer-inner wall' --use-relative-e-distances=0 samples/cube.stl
+cargo test --locked --test process classic_precise_wall_spacing_matches_stable_orca
+```
+
+Per gli altri ordini usare `inner wall/outer wall` e `outer wall/inner wall`.
+La regressione Rust controlla l'uscita strutturata di `Plate::slice`, lo
+stesso motore del Workshop; non usa il CLI legacy. Non è una verifica di
+parità completa né un collaudo di stampa.
+Un controllo separato delle sei esportazioni `Plan::gcode` ha confermato
+le stesse distanze entro 0,001 mm, contando solo movimenti con deposizione.
