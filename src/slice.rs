@@ -15,12 +15,7 @@ pub struct Layer {
     pub thickness: f64,
     pub contours: Vec<Vec<Point2>>,
 }
-#[derive(Clone, Copy, Debug)]
-pub struct Volume {
-    pub x: f64,
-    pub y: f64,
-    pub z: f64,
-}
+pub use planar::slice::Volume;
 
 pub fn contours(
     mesh: &Mesh,

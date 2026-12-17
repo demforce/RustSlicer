@@ -7,7 +7,14 @@ mod comparison;
 mod compass;
 mod fonts;
 mod glyphs;
+mod gpu;
+mod planar_ui;
 mod player;
+mod printer;
+mod projection;
+mod statistics;
+use orca_rust_core::planar::job::MoveRole;
+
 mod shell;
 mod viewport;
 mod workshop;
@@ -16,7 +23,7 @@ use shell::LayoutState;
 
 use eframe::{App, NativeOptions, egui as ui};
 use orca_rust_core::machine::{BAMBU, Machine, Toolhead};
-use orca_rust_core::{job::Settings, slice::Volume};
+
 use orca_rust_desktop::Session;
 use std::{
     fs::{File, OpenOptions},
@@ -32,6 +39,22 @@ enum View {
 }
 
 const ACCENT: ui::Color32 = ui::Color32::from_rgb(99, 178, 255);
+const LEGEND: [(MoveRole, &str); 4] = [
+    (MoveRole::OuterWall, "Parete esterna"),
+    (MoveRole::InnerWall, "Parete interna"),
+    (MoveRole::SolidInfill, "Pieno"),
+    (MoveRole::SparseInfill, "Rado"),
+];
+
+fn role_color(role: MoveRole) -> ui::Color32 {
+    match role {
+        MoveRole::OuterWall => ui::Color32::from_rgb(89, 224, 190),
+        MoveRole::InnerWall => ui::Color32::from_rgb(112, 170, 255),
+        MoveRole::SolidInfill => ui::Color32::from_rgb(255, 190, 101),
+        MoveRole::SparseInfill => ui::Color32::from_rgb(208, 154, 255),
+        MoveRole::Travel => ui::Color32::from_rgb(128, 141, 160),
+    }
+}
 const INPUT_LIMIT: u64 = 64 * 1024 * 1024;
 
 fn load_registered_head() -> Result<(), String> {
@@ -54,6 +77,33 @@ fn load_registered_head() -> Result<(), String> {
     orca_rust_core::cad::install_registered(&data).map_err(String::from)
 }
 
+fn test_planar() -> Result<(), String> {
+    use orca_rust_core::scene::Scene;
+    let mut session = Session::desktop();
+    let cube = include_bytes!("../../samples/cube.stl");
+    session.open_geometry(cube, "Cubo")?;
+    session.add_objects(Scene::read(cube, "Copia")?, 2.)?;
+    let data = session.scene().export(session.settings().position)?;
+    session.open_geometry(&data, "Scena")?;
+    session.prepare()?;
+    let job = session
+        .job()
+        .and_then(|job| job.planar())
+        .ok_or("Anteprima planare assente")?;
+    if session.scene().items.len() != 2
+        || job.estimate().total.weight_g <= 0.
+        || (session
+            .simulation()
+            .ok_or("Simulazione assente")?
+            .duration()
+            - job.estimate().total.motion_seconds)
+            .abs()
+            > 1e-6
+    {
+        return Err("Verifica della scena planare fallita".into());
+    }
+    Ok(())
+}
 fn main() -> eframe::Result {
     let profile = load_registered_head();
     if std::env::args_os()
@@ -61,6 +111,7 @@ fn main() -> eframe::Result {
         .is_some_and(|arg| arg == "--self-test")
     {
         if let Err(message) = profile
+            .and_then(|_| test_planar())
             .and_then(|_| Studio::test_a1())
             .and_then(|_| workshop::self_test())
         {
@@ -72,6 +123,7 @@ fn main() -> eframe::Result {
     }
     let options = NativeOptions {
         renderer: eframe::Renderer::Wgpu,
+        depth_buffer: 24,
         viewport: ui::ViewportBuilder::default()
             .with_inner_size([1360., 840.])
             .with_min_inner_size([800., 540.]),
@@ -96,6 +148,15 @@ fn main() -> eframe::Result {
 }
 
 struct Studio {
+    profile_path: String,
+    profile_status: Option<(String, bool)>,
+    price: String,
+    isolate: bool,
+    objects: planar_ui::Editor,
+    graphics: Option<std::sync::Arc<gpu::Graphics>>,
+    paths: Option<gpu::Geometry>,
+    model: Option<gpu::Geometry>,
+
     workshop: workshop::Workshop,
     layout: LayoutState,
     camera: viewport::Camera,
@@ -119,16 +180,15 @@ impl Studio {
             workshop: Default::default(),
             layout: LayoutState::default(),
             camera: viewport::Camera::default(),
-            session: Session::new(Settings {
-                volume: Volume {
-                    x: 220.,
-                    y: 220.,
-                    z: 250.,
-                },
-                position: [95., 95.],
-                height: 0.2,
-                width: 0.4,
-            }),
+            profile_path: "profilo.json".into(),
+            profile_status: None,
+            price: String::new(),
+            isolate: false,
+            objects: Default::default(),
+            graphics: None,
+            paths: None,
+            model: None,
+            session: Session::desktop(),
             input: String::new(),
             component: ComponentInput::default(),
             output: "modello.simulation.gcode".into(),
@@ -142,6 +202,16 @@ impl Studio {
             movement: 0,
             show_head: false,
         }
+    }
+    fn open_sample(&mut self, mut sample: Self) {
+        // Only the model and its simulation belong to the demo.
+        sample.session.inherit_profile(&self.session);
+        sample.profile_path = std::mem::take(&mut self.profile_path);
+        sample.price = std::mem::take(&mut self.price);
+        sample.graphics = self.graphics.take();
+        self.workshop.invalidate();
+        sample.workshop = std::mem::take(&mut self.workshop);
+        *self = sample;
     }
     // Keep the first run independent of the working directory and network.
     fn demo() -> Result<Self, String> {
@@ -192,22 +262,33 @@ impl Studio {
         self.workshop.invalidate();
         self.camera = viewport::Camera::default();
         self.zoom = 1.;
+        let was_replay = self.session.is_replay();
         self.session.clear();
+        if was_replay {
+            self.session.set_non_planar(false);
+        }
+        self.paths = None;
+        self.model = None;
+        self.objects = Default::default();
         self.layer = 0;
         self.view = View::Prepare;
         self.player.pause();
         let path = Path::new(self.input.trim());
-        let replay = path.extension().is_some_and(|ext| {
-            ext.eq_ignore_ascii_case("gcode") || ext.eq_ignore_ascii_case("3mf")
-        });
-        let result = read_model(path, replay).and_then(|b| {
-            if replay {
-                self.session.import_a1(&b)
+        let extension = path
+            .extension()
+            .and_then(|v| v.to_str())
+            .unwrap_or_default();
+        let package = extension.eq_ignore_ascii_case("3mf");
+        let gcode = extension.eq_ignore_ascii_case("gcode");
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let result = read_model(path, package || gcode).and_then(|bytes| {
+            if gcode || (package && orca_rust_core::scene::has_gcode(&bytes)?) {
+                self.session.import_a1(&bytes)
             } else {
-                self.session.import(&b)
+                self.session.open_geometry(&bytes, &name)
             }
         });
-        if result.is_ok() && replay {
+        if result.is_ok() && self.session.is_replay() {
             self.show_replay();
             return;
         }
@@ -386,7 +467,10 @@ fn machine_controls(u: &mut ui::Ui, machine: &mut Machine, component: &mut Compo
 }
 
 impl App for Studio {
-    fn ui(&mut self, u: &mut ui::Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, u: &mut ui::Ui, frame: &mut eframe::Frame) {
+        if self.graphics.is_none() {
+            self.graphics = frame.wgpu_render_state().map(gpu::Graphics::new);
+        }
         self.render(u);
     }
 }
@@ -396,10 +480,12 @@ impl Studio {
             if self.view == View::Layers
                 && let Some(job) = self.session.job()
             {
-                u.add(
-                    ui::Slider::new(&mut self.layer, 0..=job.layers().len() - 1)
-                        .text("Strato (indice)"),
-                );
+                let mut selected = self.layer + 1;
+                u.add(ui::Slider::new(&mut selected, 1..=job.layers().len()).text("Strato"));
+                self.layer = selected - 1;
+                if job.planar().is_some() {
+                    u.checkbox(&mut self.isolate, "Isola strato");
+                }
                 let layer = &job.layers()[self.layer];
                 let range = if job.is_non_planar() {
                     let (lo, hi) = layer
@@ -503,12 +589,52 @@ impl Studio {
                     .color(t.text_dim),
             );
         } else {
-            u.label("Trascina un file STL sul piatto");
+            u.label("Trascina uno STL o un 3MF sul piatto");
             if u.button("Prova demo A1").clicked() {
                 self.command("model");
             }
             if u.button("Prova demo CAD A1").clicked() {
                 self.command("cad_demo");
+            }
+        }
+        if self.session.job().and_then(|j| j.planar()).is_some() && self.view != View::Prepare {
+            self.statistics(u);
+            u.separator();
+            u.horizontal_wrapped(|u| {
+                for (role, label) in LEGEND {
+                    u.colored_label(role_color(role), label);
+                }
+            });
+            if let Some(plan) = self.session.job().and_then(|j| j.planar()) {
+                for warning in plan.warnings() {
+                    u.colored_label(ui::Color32::GOLD, warning);
+                }
+            }
+            if u.button("Salva G-code di simulazione").clicked() {
+                self.command("save");
+            }
+            u.small("Solo simulazione. Non inviare alla stampante.");
+            if u.button("Modifica modello e profilo").clicked() {
+                self.view = View::Prepare;
+                self.player.pause();
+            }
+            return;
+        }
+        if self.session.process().is_none() {
+            if self.session.mesh().is_some() {
+                self.object_controls(u);
+                if self.session.mesh().is_some() {
+                    self.placement_controls(u);
+                }
+                if let Some(msg) = self.session.placement_error() {
+                    u.colored_label(DANGER, msg);
+                }
+            }
+            if !self.session.non_planar() {
+                shell::section(u, "layers", "Processo planare");
+                self.process_controls(u);
+                self.printer_controls(u);
+                return;
             }
         }
         if let Some(p) = self.session.process() {
@@ -531,18 +657,8 @@ impl Studio {
                 self.status = None;
             }
         } else {
-            shell::section(u, "fit", "Posizione sul piatto");
             let mut s = self.session.settings();
             let mut changed = false;
-            for (name, value) in ["X", "Y"].into_iter().zip(&mut s.position) {
-                changed |= u
-                    .horizontal(|u| {
-                        u.add_sized([115., 20.], ui::Label::new(format!("Posizione {name}")));
-                        u.add(ui::DragValue::new(value).speed(0.5).suffix(" mm"))
-                            .changed()
-                    })
-                    .inner;
-            }
             shell::section(u, "layers", "Parametri di stampa");
             changed |= u
                 .horizontal(|u| {
@@ -568,21 +684,12 @@ impl Studio {
                     .changed()
                 })
                 .inner;
-            let mut non_planar = self.session.non_planar();
-            if u.checkbox(&mut non_planar, "Slicing non planare")
-            .on_hover_text(
-                "Primo strato piano, poi segue la superficie superiore. Richiede pareti verticali.",
-            )
-            .changed()
-        {
-            self.session.set_non_planar(non_planar);
-            changed = true;
-        }
-            shell::section(u, "head", "Stampante");
-            if !non_planar {
-                u.label("FDM · un estrusore · 220 × 220 mm");
+            if u.button("Torna al profilo planare").clicked() {
+                self.command("flat");
+                return;
             }
-            if non_planar {
+            shell::section(u, "head", "Stampante");
+            {
                 let mut machine = self.session.machine();
                 if machine_controls(u, &mut machine, &mut self.component) {
                     self.session.set_machine(machine);
@@ -597,8 +704,7 @@ impl Studio {
                 self.layer = 0;
                 self.status = None;
             }
-            if non_planar
-                && self.session.machine().name == "A1"
+            if self.session.machine().name == "A1"
                 && u.add_enabled(
                     self.session.mesh().is_some(),
                     ui::Button::new("Confronta profili A1"),
@@ -675,6 +781,8 @@ impl Studio {
         self.finish_slice(result);
     }
     fn finish_slice(&mut self, result: Result<(), String>) {
+        self.paths = None;
+        self.isolate = false;
         self.layer = 0;
         self.movement = self
             .session
@@ -695,6 +803,9 @@ impl Studio {
                     ("Possibile collisione. Esportazione bloccata. Controlla gli avvisi nella simulazione.".into(), true)
                 } else {
                     self.view = View::Layers;
+                    if let Some(plan) = self.session.job().and_then(|j| j.planar()) {
+                        self.layer = plan.layers().len() - 1;
+                    }
                     ("Anteprima pronta".into(), false)
                 }
             }

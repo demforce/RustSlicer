@@ -440,6 +440,7 @@ pub(super) fn decode(code: &str) -> Result<(Simulation, usize, f64)> {
         }
     }
     let job = Job {
+        planar: None,
         process,
         layers: r.layers,
         width: 0.4,

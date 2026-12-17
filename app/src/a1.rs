@@ -182,7 +182,7 @@ impl Studio {
             next.view = View::Simulation;
             next.player.seek(sim.duration() * 0.8, sim);
         }
-        *self = next;
+        self.open_sample(next);
         Ok(())
     }
 }

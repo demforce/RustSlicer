@@ -1,16 +1,24 @@
 use orca_rust_core::{
     job::{Job, Settings},
     machine::BAMBU,
-    mesh::Mesh,
+    scene::Scene,
     slice::Volume,
 };
 use std::io::Read;
 fn inspect() -> Result<(), String> {
-    const USAGE: &str =
-        "Uso: cargo run --example inspect -- <file.stl> [--non-planar [modello] [--max-drop mm]]";
+    if !std::env::args_os()
+        .skip(1)
+        .any(|s| s == "--non-planar" || s == "--classic")
+    {
+        return orca_rust_core::planar::cli::inspect_with(|bytes| {
+            Scene::read(bytes, "Modello")?.merged()
+        });
+    }
+    const USAGE: &str = "Uso: cargo run --example inspect -- <file.stl|file.3mf> [--classic | --non-planar [modello] [--max-drop mm]]";
     let mut args = std::env::args_os().skip(1).peekable();
     let input = args.next().ok_or(USAGE)?;
     let machine = match args.next() {
+        Some(arg) if arg == "--classic" && args.next().is_none() => None,
         None => None,
         Some(arg) if arg == "--non-planar" => {
             let mut selected = BAMBU[0];
@@ -42,13 +50,13 @@ fn inspect() -> Result<(), String> {
     };
     let file = std::fs::File::open(input).map_err(|e| e.to_string())?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("Serve un file STL regolare.".into());
+        return Err("Serve un file regolare.".into());
     }
     let mut buffer = Vec::new();
     file.take(64 * 1024 * 1024 + 1)
         .read_to_end(&mut buffer)
         .map_err(|e| e.to_string())?;
-    let mesh = Mesh::from_stl(&buffer)?;
+    let mesh = Scene::read(&buffer, "Modello")?.merged()?;
     let settings = Settings {
         volume: Volume {
             x: 220.,

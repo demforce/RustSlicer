@@ -1,4 +1,4 @@
-use super::{ACCENT, DANGER, Studio, Toolhead, View, shell, ui};
+use super::{ACCENT, DANGER, Studio, Toolhead, View, gpu, projection::Frame, shell, ui};
 use solidcraft_theme::Tokens;
 use solidcraft_ui_kit::view_compass::{self, Compass, ViewAction, ViewAxes};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -16,6 +16,7 @@ fn facet(mesh: &mut ui::Mesh, vertices: &[ui::Pos2], color: Color32) {
 }
 
 pub struct Camera {
+    moving: Option<ui::Pos2>,
     yaw: f64,
     pitch: f64,
     pub pan: ui::Vec2,
@@ -26,6 +27,7 @@ pub struct Camera {
 impl Default for Camera {
     fn default() -> Self {
         Self {
+            moving: None,
             yaw: 0.72,
             pitch: 0.53,
             pan: ui::Vec2::ZERO,
@@ -64,9 +66,72 @@ impl Studio {
         let hover = u
             .input(|i| i.pointer.hover_pos())
             .filter(|p| u.rect_contains_pointer(rect) && !nav.contains(*p));
-        let orbit = view_compass::orbit(u, &mut self.camera.drag, hover.is_some(), |p| {
-            rect.contains(p) && !nav.contains(p)
+        let (pressed, down, cursor, dragging, ctrl) = u.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.interact_pos(),
+                i.pointer.is_decidedly_dragging(),
+                i.modifiers.ctrl,
+            )
         });
+        if !down {
+            self.camera.moving = None;
+        }
+        if self.view == View::Prepare
+            && !self.session.non_planar()
+            && let Some(mesh) = self.session.mesh()
+        {
+            let axes = self.camera.axes();
+            let span = mesh
+                .bounds()
+                .size()
+                .into_iter()
+                .fold(0., f64::max)
+                .max(0.01);
+            let scale = f64::from(
+                (rect.width().min(rect.height() - 35.) * 0.73 * self.zoom / span as f32).max(0.001),
+            );
+            let mut s = self.session.settings();
+            let [x, y, _] = mesh.bounds().center();
+            let frame = Frame {
+                rect: rect.translate(self.camera.pan - vec2(0., 12.)),
+                axes: [axes.right, axes.up, axes.back],
+                scale,
+                target: [
+                    x + s.position[0],
+                    y + s.position[1],
+                    mesh.bounds().size()[2] / 2.,
+                ],
+            };
+            if pressed
+                && !ctrl
+                && let Some(at) = hover
+                && at.distance(centre) > 60.
+                && frame.hit(mesh, s.position, at)
+            {
+                self.camera.moving = Some(at);
+            }
+            if dragging && let (Some(last), Some(pos)) = (self.camera.moving, cursor) {
+                let shift = frame.plate_delta(pos - last);
+                self.camera.moving = Some(pos);
+                if shift != [0.; 2] {
+                    let [dx, dy] = shift;
+                    let delta = frame.project([dx, dy, 0.]) - frame.project([0.; 3]);
+                    self.camera.pan += delta;
+                    s.position[0] += dx;
+                    s.position[1] += dy;
+                    self.session.set_settings(s);
+                    self.clear_preview();
+                }
+            }
+        }
+        let orbit = view_compass::orbit(
+            u,
+            &mut self.camera.drag,
+            hover.is_some() && self.camera.moving.is_none(),
+            |p| rect.contains(p) && !nav.contains(p),
+        );
         if let Some(step) = orbit.step {
             self.camera.yaw -= step.dx * 0.008;
             self.camera.pitch = (self.camera.pitch + step.dy * 0.008).clamp(-FRAC_PI_2, FRAC_PI_2);
@@ -78,7 +143,7 @@ impl Studio {
         };
         if hover.is_some() {
             u.input(|i| {
-                if i.pointer.secondary_down() {
+                if i.pointer.secondary_down() || i.pointer.middle_down() {
                     self.camera.pan += i.pointer.delta();
                 }
                 *zoom = (*zoom * (i.smooth_scroll_delta.y * 0.003).exp() * i.zoom_delta())
@@ -126,7 +191,7 @@ impl Studio {
         });
     }
 
-    fn scene(&self, u: &ui::Ui) {
+    fn scene(&mut self, u: &ui::Ui) {
         let rect = u.available_rect_before_wrap();
         let p = u.painter_at(rect);
         let mut s = self.session.settings();
@@ -141,14 +206,8 @@ impl Studio {
         {
             sim.bounds()
         } else if let Some(mesh) = self.session.mesh() {
-            let mut min = [f64::INFINITY; 3];
-            let mut max = [f64::NEG_INFINITY; 3];
-            for v in mesh.triangles().iter().flatten() {
-                for i in 0..3 {
-                    min[i] = min[i].min(v[i]);
-                    max[i] = max[i].max(v[i]);
-                }
-            }
+            let min = mesh.bounds().min;
+            let max = mesh.bounds().max;
             zmin = min[2];
             let offset = [s.position[0], s.position[1], -zmin];
             (
@@ -244,6 +303,49 @@ impl Studio {
                 grid,
             ));
         }
+        if self.view != View::Simulation
+            && !self.session.non_planar()
+            && let Some(g) = &self.graphics
+            && let Some(mesh) = self.session.mesh()
+        {
+            let plan = self
+                .session
+                .job()
+                .and_then(|j| j.planar())
+                .filter(|_| self.view == View::Layers);
+            let pan = center - rect.center();
+            let target = std::array::from_fn(|i| {
+                focus[i]
+                    + (axes.up[i] * f64::from(pan.y) - axes.right[i] * f64::from(pan.x))
+                        / f64::from(scale)
+            });
+            let frame = Frame {
+                rect,
+                axes: [axes.right, axes.up, axes.back],
+                target,
+                scale: f64::from(scale),
+            };
+            let style = gpu::Style {
+                origin: if plan.is_some() { [0.; 3] } else { focus },
+                depth_span: 8. * span.max(1000.),
+                layer: self.layer,
+                isolate: self.isolate,
+                travel: self.show_travel,
+                color: if self.session.placement_error().is_some() {
+                    DANGER
+                } else {
+                    Color32::from_rgb(89, 210, 187)
+                },
+            };
+            let slot = if plan.is_some() {
+                &mut self.paths
+            } else {
+                &mut self.model
+            };
+            slot.get_or_insert_with(|| gpu::Geometry::upload(g, mesh, plan))
+                .paint(g, &p, &frame, style);
+            return;
+        }
         if self.view == View::Simulation
             && let Some(sim) = self.session.simulation()
         {
@@ -271,7 +373,9 @@ impl Studio {
             for (i, from, to) in sim.visible(frame) {
                 let step = &sim.steps()[i];
                 if let Some([top, bottom]) = sim.ribbon(i, from, to) {
-                    let color = if step.layer == layer {
+                    let color = if let Some(m) = sim.planar_move(i) {
+                        super::role_color(m.role)
+                    } else if step.layer == layer {
                         Color32::from_rgb(109, 189, 255)
                     } else {
                         Color32::from_rgb(150, 176, 207)

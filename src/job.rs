@@ -1,6 +1,6 @@
 use crate::{
     mesh::Mesh,
-    slice::{Point2, Volume, contours},
+    slice::{Point2, contours},
 };
 use std::{f64::consts::PI, fmt::Write};
 
@@ -16,13 +16,7 @@ pub mod machine_a1;
 pub mod simulation;
 pub mod toolpath;
 
-#[derive(Clone, Copy, Debug)]
-pub struct Settings {
-    pub volume: Volume,
-    pub position: Point2,
-    pub height: f64,
-    pub width: f64,
-}
+pub use planar::job::Settings;
 #[derive(Debug)]
 pub struct Move {
     /// Advanced planner role and maximum feed in mm/s, before machine limits.
@@ -75,6 +69,7 @@ pub struct CadLayers {
 
 #[derive(Debug)]
 pub struct Job {
+    planar: Option<Box<planar::job::Job>>,
     process: Option<Box<crate::process::Plate>>,
     head: Option<crate::machine::Toolhead>,
     roof: Vec<crate::mesh::Triangle>,
@@ -169,6 +164,50 @@ impl Rect {
     }
 }
 impl Job {
+    pub fn planar(&self) -> Option<&planar::job::Job> {
+        self.planar.as_deref()
+    }
+
+    /// Keep the validated source job for precise widths, statistics and export.
+    /// The common XYZ representation drives playback in both slicing modes.
+    fn from_planar(job: planar::job::Job) -> Self {
+        let p = job.profile().process;
+        let layers = job
+            .layers()
+            .iter()
+            .map(|l| PrintLayer {
+                z: l.z,
+                thickness: l.thickness,
+                max_slope_deg: 0.,
+                moves: l
+                    .moves
+                    .iter()
+                    .map(|m| Move {
+                        process: None,
+                        from: m.from,
+                        to: m.to,
+                        from_z: l.z,
+                        to_z: l.z,
+                        extrude: m.extrude,
+                        thickness: if m.extrude { l.thickness } else { 0. },
+                    })
+                    .collect(),
+            })
+            .collect();
+        Self {
+            layers,
+            width: p.line_width_mm,
+            planar: Some(Box::new(job)),
+            non_planar: false,
+            head: None,
+            roof: vec![],
+            cad_layers: None,
+            limits: vec![],
+            correction: None,
+            process: None,
+        }
+    }
+
     pub fn prepare(mesh: &Mesh, s: Settings) -> Result<Self, String> {
         validate_width(s)?;
         let geometry = contours(mesh, s.volume, s.position, s.height)?;
@@ -198,6 +237,7 @@ impl Job {
             });
         }
         Ok(Self {
+            planar: None,
             layers,
             width: s.width,
             non_planar: false,
@@ -227,6 +267,9 @@ impl Job {
     }
 
     pub fn simulation_gcode(&self) -> String {
+        if let Some(job) = self.planar() {
+            return job.simulation_gcode();
+        }
         let mut code = String::from(
             "; SIMULATION ONLY - NOT FOR PRINTERS\n; No hardware profile, startup or homing sequence\nG21\nG90\nM83\n",
         );

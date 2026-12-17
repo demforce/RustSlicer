@@ -2,6 +2,13 @@
 
 [Confronto del G-code finale](a1-confronto.md) · [Protocollo di collaudo progressivo](a1-collaudo.md)
 
+## Desktop integrato · 0.7.0
+
+- 73 test del core, 17 del desktop, 58 del workspace di riferimento e 13 test Python. Controlli di formattazione e Clippy con avvisi trattati come errori.
+- Con `samples/cube.stl` centrato e profilo A1 predefinito, il desktop Linux e la CLI mostrano 10 strati, 84,2 s di movimento, 41,30 mm di filamento e 0,123 g. La [schermata](assets/planar.png) mostra lo strato 5 con prezzo di 25 €/kg. Il test di integrazione confronta il G-code e i tempi con quelli del motore condiviso.
+- Provati il salvataggio e la riapertura di una scena 3MF con due oggetti, il rifiuto di sovrapposizioni, la cronologia e il passaggio dal profilo planare al piatto A1 e ritorno. I 3MF con G-code non entrano nell’importatore geometrico.
+- `--self-test` include una scena planare con due cubi oltre alle prove CAD e processo avanzato. Verificati Linux x64 anche con glibc 2.35 e l’eseguibile Windows x64 con Wine 10. Restano da verificare Windows nativo e qualsiasi uso su stampante fisica.
+
 ## [A1 non planare e processo avanzato · 0.6.0](a1-process.md)
 
 - Pacchetti portatili x64 compilati con Rust 1.99.1. Il comando `--self-test` ha completato la simulazione CAD e il controllo del processo avanzato su Linux e con l’eseguibile Windows sotto Wine 10. Rimane da provare l’interfaccia su Windows nativo.

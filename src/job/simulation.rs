@@ -47,6 +47,17 @@ fn lerp(a: Point, b: Point, t: f64) -> Point {
 }
 
 impl Simulation {
+    pub fn from_planar(job: planar::job::Job) -> Self {
+        Self::index(Job::from_planar(job))
+    }
+
+    pub fn planar_move(&self, step: usize) -> Option<&planar::job::Move> {
+        let job = self.job.planar()?;
+        let layer = self.steps.get(step)?.layer;
+        let index = step.checked_sub(self.starts[layer] + 1)?;
+        job.layers()[layer].moves.get(index)
+    }
+
     pub fn prepare(
         mesh: &Mesh,
         settings: Settings,
@@ -116,7 +127,10 @@ impl Simulation {
                 let length = (to[0] - cursor[0])
                     .hypot(to[1] - cursor[1])
                     .hypot(to[2] - cursor[2]);
-                time += length * 60. / f64::from(feed);
+                time += match job.planar() {
+                    Some(plan) => plan.estimate().step_seconds[steps.len()],
+                    None => length * 60. / f64::from(feed),
+                };
                 steps.push(Step {
                     end: time,
                     layer,
@@ -238,7 +252,8 @@ impl Simulation {
         if s.thickness == 0. || from[..2] == to[..2] {
             return None;
         }
-        let top = Bead::new(step, [from, to]).corners(self.job.width);
+        let width = self.planar_move(step).map_or(self.job.width, |m| m.width);
+        let top = Bead::new(step, [from, to]).corners(width);
         let bottom = top.map(|[x, y, z]| {
             let height = if self.job.non_planar && s.layer > 0 {
                 (z - self.job.layers[0].thickness) / s.layer as f64

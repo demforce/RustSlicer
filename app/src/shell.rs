@@ -173,7 +173,9 @@ impl Studio {
         match id {
             "a1" => self.session.job().is_some_and(|j| j.cad_layers().is_some()),
             "save" => self.session.job().is_some(),
-            "layers" | "simulate" | "head" | "travel" => self.session.mesh().is_some(),
+            "layers" | "simulate" | "head" | "travel" => {
+                self.session.mesh().is_some() && self.session.placement_error().is_none()
+            }
             _ => true,
         }
     }
@@ -234,20 +236,16 @@ impl Studio {
                 self.layout.dialog = Some(Dialog::Compare);
             }
             "cad_demo" => match Self::cad_demo() {
-                Ok(demo) => *self = demo,
+                Ok(demo) => self.open_sample(demo),
                 Err(e) => self.status = Some((e, true)),
             },
             "model" => match Self::demo() {
-                Ok(demo) => *self = demo,
+                Ok(demo) => self.open_sample(demo),
                 Err(e) => self.status = Some((e, true)),
             },
             "flat" | "curve" if !self.selected(id) => {
                 self.session.set_non_planar(id == "curve");
-                self.view = View::Prepare;
-                self.player.pause();
-                self.layer = 0;
-                self.movement = 0;
-                self.status = None;
+                self.clear_preview();
             }
             "layers" => self.slice(),
             "simulate" => self.select_view(View::Simulation),
@@ -541,7 +539,7 @@ impl Studio {
         } else {
             (
                 "Apri file",
-                "STL oppure .gcode e .gcode.3mf A1 creati da Orca Rust.",
+                "STL, 3MF geometrico o G-code e 3MF A1 di Orca Rust.",
                 "Apri file",
             )
         };
@@ -618,7 +616,7 @@ impl Studio {
             u.set_width(if dialog==Dialog::Process {(ctx.content_rect().width()-60.).min(1090.)}else if dialog==Dialog::Compare {590.} else {410.});
             match dialog {
                 Dialog::Process=>{let name=self.filename().to_owned();if let Some(session)=self.workshop.show(u,&self.session,&name){
-                    self.session = *session;
+                    self.session.apply_workshop(*session);
                     self.finish_slice(Ok(()));
                     self.view=View::Simulation;
                     self.show_head=true;

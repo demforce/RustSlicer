@@ -157,7 +157,10 @@ impl Mesh {
         &self.faces
     }
 
-    fn validate(faces: Vec<Triangle>) -> Result<Self, String> {
+    pub fn validate(faces: Vec<Triangle>) -> Result<Self, String> {
+        if faces.len() > MAX_FACES {
+            return Err("Troppe facce nello STL.".into());
+        }
         if faces.is_empty() {
             return Err("Lo STL non contiene facce.".into());
         }

@@ -96,3 +96,76 @@ fn reslicing_keeps_the_advanced_plate_and_export() {
     session.prepare().unwrap();
     assert!(!code(&session).contains("; ORCA_VARIABLE_PATHS "));
 }
+
+#[test]
+fn planar_playback_and_export_follow_the_same_profile() {
+    use orca_rust_core::planar::job::Job;
+    let mut s = Session::desktop();
+    s.open_geometry(&stl(), "Test").unwrap();
+    let mut p = s.profile().clone();
+    p.process.extrusion_mm_s = 33.;
+    p.process.wall_count = 1;
+    p.estimation.junction_deviation_mm = 0.04;
+    s.apply_profile(p.clone()).unwrap();
+    s.prepare().unwrap();
+    let direct = Job::prepare_with_profile(s.mesh().unwrap(), &p, s.settings().position).unwrap();
+    let sim = s.simulation().unwrap();
+    assert_eq!(
+        s.job().unwrap().simulation_gcode(),
+        direct.simulation_gcode()
+    );
+    assert!((sim.duration() - direct.estimate().total.motion_seconds).abs() < 1e-7);
+    assert_eq!(sim.steps().len(), direct.estimate().step_seconds.len());
+    let mut k = 0;
+    for layer in direct.layers() {
+        assert!(sim.planar_move(k).is_none());
+        k += 1;
+        for m in &layer.moves {
+            let item = sim.planar_move(k).unwrap();
+            assert_eq!(item.to, m.to);
+            assert_eq!(item.role, m.role);
+            k += 1;
+        }
+    }
+    let mut invalid = p.clone();
+    invalid.process.layer_height_mm = 0.;
+    assert!(s.apply_profile(invalid).is_err());
+    assert!(s.job().is_some());
+    s.set_non_planar(true);
+    assert!(s.job().is_none());
+    s.set_non_planar(false);
+    assert_eq!(s.profile(), &p);
+}
+
+#[test]
+fn scene_history_invalidates_paths_and_rejects_bad_edits() {
+    use orca_rust_core::{mesh::Transform, scene::Scene};
+    let mut s = Session::desktop();
+    let cube = include_bytes!("../../samples/cube.stl");
+    s.open_geometry(cube, "Primo").unwrap();
+    s.add_objects(Scene::read(cube, "Secondo").unwrap(), 3.)
+        .unwrap();
+    s.prepare().unwrap();
+    let mut bad = s.scene().clone();
+    bad.items[1].shift = bad.items[0].shift;
+    assert!(s.replace_scene(bad, false).is_err());
+    assert!(s.job().is_some());
+    s.transform_item(
+        1,
+        Transform {
+            scale_percent: 80.,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(s.job().is_none());
+    s.restore(false).unwrap();
+    assert_eq!(s.scene().items[1].transform.scale_percent, 100.);
+    s.restore(true).unwrap();
+    assert_eq!(s.scene().items[1].transform.scale_percent, 80.);
+    let bytes = s.scene().export(s.settings().position).unwrap();
+    s.open_geometry(&bytes, "Round trip").unwrap();
+    assert_eq!(s.scene().items.len(), 2);
+    assert!(!s.can_restore(false));
+    s.prepare().unwrap();
+}

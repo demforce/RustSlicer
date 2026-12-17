@@ -12,7 +12,7 @@ cargo run --locked --quiet --example inspect -- samples/ridge.stl --non-planar A
 cargo run --locked --quiet --example inspect -- samples/corner.stl --non-planar A1 --max-drop 0.1
 ```
 
-Per rigenerare gli STL in una cartella temporanea usa `python3 scripts/fixtures.py fixtures`. Su Windows puoi sostituire `python3` con `py -3`. I sette modelli in `samples/` sono già pronti. Il desktop incorpora `samples/ridge.stl` durante la compilazione.
+Per rigenerare gli STL in una cartella temporanea usa `python3 scripts/fixtures.py fixtures`. Su Windows puoi sostituire `python3` con `py -3`. I sette modelli in `samples/` sono già pronti. Il desktop incorpora `samples/ridge.stl` e `samples/cube.stl` durante la compilazione. Mantieni la cartella `offline/` accanto a `app/`. La libreria planare è una dipendenza locale del core e incorpora i profili JSON. Il desktop di riferimento usa il proprio workspace e Rust 1.91.1.
 
 ## Regressione
 
@@ -49,7 +49,7 @@ if ($p.ExitCode -ne 0) { throw "Demo A1 non riuscita" }
 py -3 scripts/package.py x86_64-pc-windows-msvc app/target/release/orca-rust-desktop.exe
 ```
 
-Per una compilazione incrociata con MinGW usa il target `x86_64-pc-windows-gnu` in Cargo e in `package.py`, indicando il percorso dell'eseguibile sotto la directory di quel target. Il pacchetto contiene i sorgenti corrispondenti, gli esempi, la licenza e le note sulle dipendenze. Lo script usa la cache locale di Cargo e scrive l'archivio e il relativo file `.sha256` in `dist/v0.6.0/`. Con `--local-a1` crea una copia privata nella sottocartella `local-a1` con head.bin accanto al programma. Per riprodurre l'asset originale si usa scripts/prepare_head.py solo sullo STEP allineato indicato nello script. Le build standard generano il CAD direttamente in Rust.
+Per una compilazione incrociata con MinGW usa il target `x86_64-pc-windows-gnu` in Cargo e in `package.py`, indicando il percorso dell'eseguibile sotto la directory di quel target. Il pacchetto contiene i sorgenti corrispondenti, gli esempi, la licenza e le note sulle dipendenze. Lo script usa la cache locale di Cargo e scrive l'archivio e il relativo file `.sha256` in `dist/v0.7.0/`. Con `--local-a1` crea una copia privata nella sottocartella `local-a1` con head.bin accanto al programma. Per riprodurre l'asset originale si usa scripts/prepare_head.py solo sullo STEP allineato indicato nello script. Le build standard generano il CAD direttamente in Rust.
 
 Il comando `--self-test` verifica anche la demo CAD, segnala il profilo caricato e fallisce se il file opzionale è corrotto.
 

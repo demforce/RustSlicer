@@ -1,9 +1,18 @@
-ORCA / RUST    |    Processo avanzato 0.6.0
+ORCA / RUST    |    Slicing planare e simulazione A1 0.7.0
 
 Estrai tutta la cartella in una posizione in cui puoi scrivere.
 Su Windows apri OrcaRust.exe. Su Linux apri OrcaRust oppure esegui
 ./OrcaRust nella cartella estratta. Se necessario usa chmod +x OrcaRust.
 Servono un desktop e driver grafici aggiornati. Non serve installare Cargo.
+
+PLANARE
+Apri samples/cube.stl e premi Affetta. Porta il cursore allo strato 5
+per vedere il riempimento. Inserisci un prezzo in euro/kg per il costo.
+In Prepara usa Oggetti per aggiungere modelli e salvare la scena in 3MF.
+Il G-code planare è solo per simulazione. Per copiare i parametri comuni
+scegli Processo avanzato · Rete e poi + Dal profilo planare.
+Il nuovo piatto usa larghezza fissa e il massimo tra strati pieni
+superiori e inferiori. Verifica i parametri del materiale e della macchina.
 
 A1 NON PLANARE
 Apri samples/ridge.stl. Scegli Processo avanzato · Rete, poi

@@ -20,7 +20,7 @@ Per le dipendenze desktop, i pacchetti e le prove manuali consulta [Sviluppo](do
 
 ## Slicer planare offline
 
-Nel repository, il codice in `offline/` usa un workspace e una versione di Rust indipendenti dall’app principale. Per segnalare un problema indica quale app hai avviato. Conserva gli STL generati e i profili di prova in `offline/fixtures/`. I due profili di esempio in `offline/profiles/` fanno parte della build.
+La libreria in `offline/src/` alimenta il desktop principale, la CLI e il desktop di riferimento. Esegui i test sia dalla radice sia dal workspace `offline/`, che usa una versione di Rust distinta. Per segnalare un problema indica quale app hai avviato. Conserva gli STL generati e i profili di prova in `offline/fixtures/`. I due profili di esempio in `offline/profiles/` fanno parte della build.
 
 Per le modifiche a questo workspace esegui le verifiche dalla sua cartella.
 

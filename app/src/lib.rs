@@ -1,10 +1,17 @@
+mod objects;
 use orca_rust_core::{
     job::{Job, Settings, simulation::Simulation},
     machine::{BAMBU, Machine},
     mesh::Mesh,
+    planar::job::{Job as PlanarJob, WallMode},
     process::Plate,
+    profile::Profile,
+    scene::Scene,
 };
 pub struct Session {
+    scene: Scene,
+    history: objects::History,
+    profile: Profile,
     process: Option<Plate>,
     settings: Settings,
     mesh: Option<Mesh>,
@@ -15,6 +22,9 @@ pub struct Session {
 impl Session {
     pub fn new(settings: Settings) -> Self {
         Self {
+            profile: Profile::from_settings(settings, WallMode::Fixed),
+            scene: Scene::default(),
+            history: objects::History::default(),
             settings,
             process: None,
             mesh: None,
@@ -24,13 +34,16 @@ impl Session {
         }
     }
     pub fn clear(&mut self) {
+        self.history = objects::History::default();
+        self.scene = Scene::default();
         self.process = None;
         self.mesh = None;
         self.simulation = None;
     }
     pub fn import(&mut self, data: &[u8]) -> Result<(), String> {
         self.clear();
-        self.mesh = Some(Mesh::from_stl(data)?);
+        self.scene = Scene::read(data, "Modello")?;
+        self.mesh = Some(self.scene.merged()?);
         Ok(())
     }
     pub fn import_a1(&mut self, data: &[u8]) -> Result<(), String> {
@@ -49,6 +62,11 @@ impl Session {
         self.settings
     }
     pub fn set_settings(&mut self, settings: Settings) {
+        if !self.non_planar {
+            self.profile.process.layer_height_mm = settings.height;
+            self.profile.process.line_width_mm = settings.width;
+            self.profile.printer.volume_mm = settings.volume;
+        }
         self.settings = settings;
         self.simulation = None;
     }
@@ -59,6 +77,9 @@ impl Session {
         if enabled != self.non_planar {
             self.process = None;
             self.non_planar = enabled;
+            if !enabled {
+                self.settings = self.profile.settings(self.settings.position);
+            }
             self.simulation = None;
         }
     }
@@ -75,6 +96,8 @@ impl Session {
     pub fn from_process(mesh: Mesh, plate: Plate, machine: Machine) -> Result<Self, String> {
         let mut s = Self::new(plate.a1_settings(&mesh));
         s.machine = machine.with_cad(true)?;
+        s.scene
+            .push("Modello".into(), std::sync::Arc::new(mesh.clone()), [0.; 3])?;
         s.mesh = Some(mesh);
         s.non_planar = true;
         s.process = Some(plate);
@@ -92,11 +115,15 @@ impl Session {
             self.simulation = Some(Simulation::prepare_a1_process(mesh, p, self.machine)?);
             return Ok(());
         }
-        self.simulation = Some(Simulation::prepare(
-            mesh,
-            self.settings,
-            self.non_planar.then_some(self.machine),
-        )?);
+        self.simulation = Some(if self.non_planar {
+            Simulation::prepare(mesh, self.settings, Some(self.machine))?
+        } else {
+            Simulation::from_planar(PlanarJob::prepare_with_profile(
+                mesh,
+                &self.profile,
+                self.settings.position,
+            )?)
+        });
         Ok(())
     }
     pub fn mesh(&self) -> Option<&Mesh> {

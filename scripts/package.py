@@ -58,7 +58,7 @@ def package(binary, target, local_a1=False):
         "31cb9591c456cc838f07835aa29d471cf55bf937d08df34b111181b15eb02582"
     ):
         raise ValueError("Il profilo STEP non corrisponde alla testina verificata")
-    folder = DIST / "v0.6.0"
+    folder = DIST / "v0.7.0"
     if local_a1:
         folder = folder / "local-a1"
     folder.mkdir(parents=True, exist_ok=True)
@@ -76,7 +76,13 @@ def package(binary, target, local_a1=False):
         # Keep corresponding source alongside the binaries, even for offline copies.
         source = app / "source"
         for pattern in ("Cargo.*", ".gitignore", "src/**/*.rs", "tests/**/*.rs", "tests/support/*.txt",
-                        "examples/*.rs", "app/Cargo.*", "app/src/**/*.rs", "app/tests/*.rs",
+                        "examples/*.rs", "app/Cargo.*", "app/src/**/*.rs", "app/src/*.wgsl", "app/tests/*.rs",
+                        "offline/Cargo.toml", "offline/Cargo.lock", "offline/rust-toolchain.toml",
+                        "offline/src/**/*.rs", "offline/examples/*.rs", "offline/tests/**/*.rs",
+                        "offline/app/Cargo.toml", "offline/app/src/**/*.rs", "offline/app/src/*.wgsl",
+                        "offline/app/tests/*.rs", "offline/profiles/a1.json", "offline/profiles/generic.json",
+                        "offline/README.md", "offline/docs/*.md", "offline/docs/assets/*.png",
+                        "docs/assets/planar.png",
                         "rust-toolchain.toml", "app/assets/**/*.txt", "app/assets/**/*.ttf",
                         "app/assets/README.md",
                         "scripts/*.py", "samples/*.stl", "LICENSE", "docs/portable.txt",

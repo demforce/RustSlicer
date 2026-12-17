@@ -21,6 +21,9 @@ impl Statistics {
 pub struct JobEstimate {
     pub total: Statistics,
     pub layers: Vec<Statistics>,
+    /// Per move duration in export order, including a Z lift per layer.
+    #[serde(skip)]
+    pub step_seconds: Vec<f64>,
 }
 
 impl Move {
@@ -77,7 +80,12 @@ fn seconds(length: f64, speed: f64, accel: f64, entry: f64, exit: f64) -> f64 {
     (2. * peak - entry.sqrt() - exit.sqrt()) / accel + cruise / peak
 }
 
-fn estimate_layer(layer: &PrintLayer, p: &Profile, speeds: &mut Vec<f64>) -> Statistics {
+fn estimate_layer(
+    layer: &PrintLayer,
+    p: &Profile,
+    speeds: &mut Vec<f64>,
+    times: &mut Vec<f64>,
+) -> Statistics {
     // Each separate Z lift starts and ends at rest, including the first lift.
     let mut result = Statistics {
         motion_seconds: seconds(
@@ -89,6 +97,9 @@ fn estimate_layer(layer: &PrintLayer, p: &Profile, speeds: &mut Vec<f64>) -> Sta
         ),
         ..Statistics::default()
     };
+    times.push(result.motion_seconds);
+    let first = times.len();
+    times.resize(first + layer.moves.len(), 0.);
     speeds.clear();
     speeds.push(0.);
     for (i, m) in layer.moves.iter().enumerate() {
@@ -107,7 +118,8 @@ fn estimate_layer(layer: &PrintLayer, p: &Profile, speeds: &mut Vec<f64>) -> Sta
     for (i, m) in layer.moves.iter().enumerate().rev() {
         let s = Segment::new(m, p);
         speeds[i] = speeds[i].min(speeds[i + 1] + 2. * s.accel * s.length);
-        result.motion_seconds += seconds(s.length, s.speed, s.accel, speeds[i], speeds[i + 1]);
+        times[first + i] = seconds(s.length, s.speed, s.accel, speeds[i], speeds[i + 1]);
+        result.motion_seconds += times[first + i];
     }
     result.filament_mm = result.volume_mm3 / (PI * (p.printer.filament_mm / 2.).powi(2));
     result.weight_g = result.volume_mm3 * p.estimation.density_g_cm3 / 1000.;
@@ -118,10 +130,11 @@ impl JobEstimate {
     pub(super) fn calculate(layers: &[PrintLayer], profile: &Profile) -> Self {
         let mut speeds = Vec::new();
         let mut total = Statistics::default();
+        let mut step_seconds = Vec::new();
         let layers = layers
             .iter()
             .map(|layer| {
-                let stats = estimate_layer(layer, profile, &mut speeds);
+                let stats = estimate_layer(layer, profile, &mut speeds, &mut step_seconds);
                 total.travel_mm += stats.travel_mm;
                 total.motion_seconds += stats.motion_seconds;
                 total.volume_mm3 += stats.volume_mm3;
@@ -130,7 +143,11 @@ impl JobEstimate {
                 stats
             })
             .collect();
-        Self { total, layers }
+        Self {
+            total,
+            layers,
+            step_seconds,
+        }
     }
 }
 
@@ -183,7 +200,7 @@ mod tests {
                 .collect(),
         };
         let mut speeds = Vec::new();
-        let stats = estimate_layer(&layer, &p, &mut speeds);
+        let stats = estimate_layer(&layer, &p, &mut speeds, &mut vec![]);
         assert_eq!(speeds, [0., 8., 16., 8., 0.]);
         assert!((stats.motion_seconds - 3.).abs() < 1e-10);
         assert_eq!(stats.travel_mm, 4.);

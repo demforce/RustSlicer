@@ -362,6 +362,7 @@ impl Job {
         }
         Ok((
             Self {
+                planar: None,
                 layers,
                 width: s.width,
                 non_planar: true,

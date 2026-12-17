@@ -5,6 +5,42 @@ use orca_rust_core::{
 };
 use std::{io::Write, thread::JoinHandle};
 use ui::{Color32, Rect, Ui, vec2};
+/// Copy only settings shared by the two planners. Advanced plates have a
+/// single skin count and use XY offsets relative to the centre of the bed.
+fn planar_plate(s: &Session) -> Result<Plate, String> {
+    use orca_rust_core::profile::Preset;
+    let profile = s.profile();
+    let p = profile.process;
+    let printer = &profile.printer;
+    let v = printer.volume_mm;
+    let dialect = match printer.model {
+        Preset::A1 => Dialect::Bambu,
+        Preset::Generic => Dialect::Marlin,
+    };
+    let mut device = Printer::new(&printer.name, [v.x, v.y, v.z], dialect);
+    device.nozzle = printer.nozzle_mm;
+    let offset = s.mesh().map_or([0.; 2], |mesh| {
+        let center = s.volume().center_offset(mesh);
+        std::array::from_fn(|i| s.settings().position[i] - center[i])
+    });
+    let plate = Plate {
+        printer: device,
+        offset,
+        height: p.layer_height_mm,
+        width: p.line_width_mm,
+        walls: p.wall_count.into(),
+        density: p.infill_density_percent.into(),
+        skins: p.top_solid_layers.max(p.bottom_solid_layers).into(),
+        speed: p.extrusion_mm_s,
+        outer_speed: p.extrusion_mm_s,
+        first_speed: p.extrusion_mm_s,
+        travel: p.travel_mm_s,
+        fill: Fill::Lines,
+        ..Plate::default()
+    };
+    plate.json()?;
+    Ok(plate)
+}
 enum Outcome {
     Plan(Box<Plan>),
     Cad(Box<Session>),
@@ -320,7 +356,7 @@ impl Workshop {
         }
         let before = self.plates[self.idx].clone();
         let old = self.idx;
-        u.horizontal(|u| {
+        u.horizontal_wrapped(|u| {
             ui::ComboBox::from_id_salt("plate")
                 .selected_text(format!("Piatto {}", self.idx + 1))
                 .show_ui(u, |u| {
@@ -337,9 +373,18 @@ impl Workshop {
                 self.idx = 0;
                 self.plan = None;
             }
+            if self.plates.len()<16 && u.button("+ Dal profilo planare")
+                .on_hover_text("Copia stampante, posizione, altezza, larghezza, velocità XY, pareti e densità. Strati pieni = massimo fra sopra e sotto. Larghezza fissa.")
+                .clicked(){
+                match planar_plate(s) {
+                    Ok(p) => { self.plates.push(p); self.idx=self.plates.len()-1; self.tab=1;
+                        self.message="Profilo copiato · verifica materiale e parametri macchina prima dell’esportazione.".into(); },
+                    Err(e) => self.message=e,
+                }
+            }
             if self.plates.len()<16 && u.button("+ A1 non planare · CAD").on_hover_text("Nuovo piatto A1 · mantiene pareti, giunzione, fori, riempimento e strati pieni").clicked(){
                 let p=&self.plates[self.idx];
-                self.plates.push(Plate{walls:p.walls,precise:p.precise,order:p.order,seam:p.seam,polyholes:p.polyholes,twist:p.twist,fill:p.fill,density:p.density,skins:p.skins,..Plate::a1_cad()});
+                self.plates.push(Plate{offset:p.offset,walls:p.walls,precise:p.precise,order:p.order,seam:p.seam,polyholes:p.polyholes,twist:p.twist,fill:p.fill,density:p.density,skins:p.skins,..Plate::a1_cad()});
                 self.idx=self.plates.len()-1;
                 self.tab=1;
             }
@@ -782,4 +827,41 @@ pub(super) fn self_test() -> Result<(), String> {
         return Err("Verifica processo avanzato fallita".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod bridge_tests {
+    use super::*;
+    #[test]
+    fn advanced_plate_keeps_model_offset_and_planar_profile() {
+        let mut s = Session::desktop();
+        s.open_geometry(include_bytes!("../../samples/ridge.stl"), "Rampa")
+            .unwrap();
+        let mut profile = s.profile().clone();
+        profile.process.top_solid_layers = 4;
+        s.apply_profile(profile.clone()).unwrap();
+        let mut settings = s.settings();
+        settings.position[0] += 2.;
+        s.set_settings(settings);
+        let plate = planar_plate(&s).unwrap();
+        assert_eq!(plate.printer.dialect, Dialect::Bambu);
+        assert_eq!(plate.skins, 4);
+        assert_eq!(plate.density, 15.);
+        assert_eq!(plate.offset, [2., 0.]);
+        let cad = Plate {
+            offset: plate.offset,
+            skins: plate.skins,
+            walls: plate.walls,
+            density: plate.density,
+            ..Plate::a1_cad()
+        };
+        let result = Session::from_process(s.mesh().unwrap().clone(), cad, s.machine()).unwrap();
+        s.apply_workshop(result);
+        assert!(s.process().is_some());
+        s.set_non_planar(false);
+        assert_eq!(s.scene().items[0].name, "Rampa");
+        assert_eq!(s.settings().position, settings.position);
+        assert_eq!(s.profile(), &profile);
+        assert!(s.job().is_none());
+    }
 }

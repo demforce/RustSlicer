@@ -1,5 +1,7 @@
 # Slicer planare offline
 
+Dalla versione 0.7.0, l’[app principale](../README.md#slicer-planare-offline) e la sua CLI usano direttamente questa libreria. Le istruzioni qui sotto sono per il desktop di riferimento e la CLI STL di questo workspace.
+
 Apri uno STL, posizionalo sul piatto e controlla i percorsi in 3D. Il desktop e la CLI usano lo stesso motore Rust e gli stessi profili locali per Bambu Lab A1 e Generic FDM.
 
 > [!WARNING]
