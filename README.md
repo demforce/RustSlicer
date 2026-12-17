@@ -2,9 +2,9 @@
   <img src="docs/assets/orca-rust.svg" width="100%" alt="Orca / Rust · Laboratorio di slicing FDM">
 </p>
 
-# OrcaSlicer in Rust
+# RustSlicer
 
-Apri uno STL e segui la deposizione strato per strato. Puoi controllare i percorsi planari, simulare la testina della Bambu Lab A1 su superfici non planari o stimare tempo e costo del materiale.
+RustSlicer è un laboratorio di slicing FDM scritto in Rust. Apri uno STL nell’app **Orca / Rust** e segui la deposizione strato per strato. Puoi controllare i percorsi planari, simulare la testina della Bambu Lab A1 su superfici non planari o stimare tempo e costo del materiale.
 
 > [!WARNING]
 > **Simulazione e ricerca.** I percorsi e gli ingombri della testina non sono stati convalidati su una stampante reale. Non inviare direttamente i file generati alla macchina.
@@ -19,9 +19,11 @@ Apri uno STL e segui la deposizione strato per strato. Puoi controllare i percor
 
 ## Processo avanzato
 
-Il codice su `main` include il processo avanzato 0.6.0. Dalla radice del repository, con Rustup installato, avvia il campione inclinato. La prima compilazione scarica Rust 1.99.1 e le [dipendenze desktop](docs/development.md#compilazione-locale), incluso SolidCraft.
+Il codice su `main` include il processo avanzato 0.6.0. Per avviare il campione inclinato installa [Rustup](https://rustup.rs/) e apri un terminale. La prima compilazione scarica Rust 1.99.1 e le [dipendenze desktop](docs/development.md#compilazione-locale), incluso SolidCraft.
 
 ```sh
+git clone https://github.com/demforce/RustSlicer.git
+cd RustSlicer
 cargo run --locked --manifest-path app/Cargo.toml -- samples/ridge.stl
 ```
 
@@ -57,32 +59,32 @@ cargo run --locked --quiet --example inspect -- --center --stats-json --price-pe
 
 ## Installazione
 
-La [release portatile v0.3.0](https://github.com/demforce/OrcaSlicer-in-Rust/releases/tag/v0.3.0) include la demo CAD A1. Il processo avanzato 0.6.0 e lo slicer planare in `offline/` richiedono la compilazione dai sorgenti.
+La [release portatile v0.3.0](https://github.com/demforce/RustSlicer/releases/tag/v0.3.0) include la demo CAD A1. Il processo avanzato 0.6.0 e lo slicer planare in `offline/` richiedono la compilazione dai sorgenti.
 
 <p align="center">
-  <a href="https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/OrcaRust-windows-x64.zip"><img alt="Scarica per Windows x64 · ZIP" src="docs/assets/windows.svg"></a>
-  <a href="https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/OrcaRust-linux-x64.tar.gz"><img alt="Scarica per Linux x64 · tar.gz" src="docs/assets/linux.svg"></a>
+  <a href="https://github.com/demforce/RustSlicer/releases/download/v0.3.0/OrcaRust-windows-x64.zip"><img alt="Scarica per Windows x64 · ZIP" src="docs/assets/windows.svg"></a>
+  <a href="https://github.com/demforce/RustSlicer/releases/download/v0.3.0/OrcaRust-linux-x64.tar.gz"><img alt="Scarica per Linux x64 · tar.gz" src="docs/assets/linux.svg"></a>
   <a href="LICENSE"><img alt="Licenza AGPL 3.0" src="docs/assets/license.svg"></a>
 </p>
 
-Scegli un solo download. Estrai l'intero archivio in una cartella scrivibile.
+Scegli un solo download. Verifica il file con le [impronte SHA-256](SHA256SUMS) e poi estrai l’intero archivio in una cartella scrivibile.
 
 | Download della v0.3.0 | Avvio |
 |---|---|
-| [Windows 10 e 11 x64 · ZIP](https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/OrcaRust-windows-x64.zip) | Apri la cartella `OrcaRust` e fai doppio clic su **OrcaRust.exe**. |
-| [Linux x86-64 · TAR.GZ](https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/OrcaRust-linux-x64.tar.gz) | Dalla cartella estratta esegui **`./OrcaRust`**. Servono un desktop e glibc 2.35 o successiva. |
-| [Progetto completo · ZIP](https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/OrcaRust-completo.zip) | Include sorgenti, entrambi i pacchetti e la guida offline **INIZIA-QUI.html**. Usa i [launcher](#avvio-dal-repository). |
+| [Windows 10 e 11 x64 · ZIP](https://github.com/demforce/RustSlicer/releases/download/v0.3.0/OrcaRust-windows-x64.zip) | Apri la cartella `OrcaRust` e fai doppio clic su **OrcaRust.exe**. |
+| [Linux x86-64 · TAR.GZ](https://github.com/demforce/RustSlicer/releases/download/v0.3.0/OrcaRust-linux-x64.tar.gz) | Dalla cartella estratta esegui **`./OrcaRust`**. Servono un desktop e glibc 2.35 o successiva. |
+| [Progetto completo · ZIP](https://github.com/demforce/RustSlicer/releases/download/v0.3.0/OrcaRust-completo.zip) | Include sorgenti, entrambi i pacchetti e la guida offline **INIZIA-QUI.html**. Usa i [launcher](#avvio-dal-repository). |
 
 <details>
 <summary>Verifica dei download e comandi di estrazione</summary>
 
 ### Windows
 
-L'eseguibile è privo di firma digitale. Confronta il risultato di `Get-FileHash .\OrcaRust-windows-x64.zip` in PowerShell con [SHA256SUMS](https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/SHA256SUMS). Fai clic destro sullo ZIP e scegli **Estrai tutto**.
+L'eseguibile è privo di firma digitale. Confronta il risultato di `Get-FileHash .\OrcaRust-windows-x64.zip` in PowerShell con [SHA256SUMS](https://github.com/demforce/RustSlicer/releases/download/v0.3.0/SHA256SUMS). Fai clic destro sullo ZIP e scegli **Estrai tutto**.
 
 ### Linux
 
-Confronta il risultato di `sha256sum OrcaRust-linux-x64.tar.gz` con [SHA256SUMS](https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/SHA256SUMS). Nella cartella del download esegui
+Confronta il risultato di `sha256sum OrcaRust-linux-x64.tar.gz` con [SHA256SUMS](https://github.com/demforce/RustSlicer/releases/download/v0.3.0/SHA256SUMS). Nella cartella del download esegui
 
 ```sh
 tar -xzf OrcaRust-linux-x64.tar.gz
@@ -154,6 +156,6 @@ Dopo una modifica premi di nuovo **Affetta**. Controlla gli avvisi nella scheda 
 | [Slicer planare offline](offline/README.md) | Navigazione 3D, profili JSON, stime e CLI |
 | [Sviluppo e pacchetti](docs/development.md) | Compilazione, test e preparazione delle release |
 
-[Come contribuire](CONTRIBUTING.md) · [Segnala un problema](https://github.com/demforce/OrcaSlicer-in-Rust/issues)
+[Come contribuire](CONTRIBUTING.md) · [Segnala un problema](https://github.com/demforce/RustSlicer/issues)
 
 Progetto indipendente, senza affiliazione con OrcaSlicer, SolidCraft o Bambu Lab. Interfaccia basata su SolidCraft UI Kit, egui e wgpu. [Componenti e licenze](app/assets/README.md). Codice distribuito con [GNU AGPL-3.0-only](LICENSE). Le dipendenze conservano le proprie licenze.

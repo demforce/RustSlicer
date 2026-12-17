@@ -56,7 +56,7 @@ Il comando `--self-test` verifica anche la demo CAD, segnala il profilo caricato
 ## Preparare una nuova versione
 
 1. Scegli un tag nuovo e aggiorna la versione dell'app, il README e i riferimenti al tag in entrambi gli script di avvio.
-2. Crea i pacchetti finali e riunisci le due righe dei file `.sha256` in `SHA256SUMS` nella radice del repository. Non riutilizzare i valori di un'altra compilazione.
+2. Crea i pacchetti finali e riunisci le impronte di tutti gli archivi pubblicati in `SHA256SUMS` nella radice del repository. Includi anche lo ZIP completo se presente. Non riutilizzare i valori di un'altra compilazione.
 3. Prova l'estrazione in una cartella con spazi. Copia gli archivi accanto agli script e verifica i due avvii. Controlla che un archivio alterato venga rifiutato a cache vuota.
 4. Per distribuire su GitHub, associa al tag del codice verificato i due archivi originali e `SHA256SUMS`. I nomi attesi sono `OrcaRust-windows-x64.zip` e `OrcaRust-linux-x64.tar.gz`. Evita di ricomprimere gli archivi dopo la verifica.
 5. Prova un clone pulito e verifica anche la seconda apertura senza rete. I launcher usano prima un archivio locale e poi la release del tag indicato. Non scaricano aggiornamenti automatici.

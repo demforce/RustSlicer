@@ -49,4 +49,4 @@ Gli ingombri della testina sono stime. Nessuna connessione alla stampante.
 
 Interfaccia basata su SolidCraft UI Kit e IBM Plex. Vedi THIRD_PARTY.txt.
 Progetto indipendente. Licenza AGPL-3.0-only. Codice in source.
-https://github.com/demforce/OrcaSlicer-in-Rust
+https://github.com/demforce/RustSlicer
