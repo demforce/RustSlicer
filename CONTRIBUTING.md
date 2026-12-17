@@ -10,9 +10,23 @@ Per una modifica includi una prova che fallisca prima della correzione. Aggiungi
 cargo fmt --check
 cargo fmt --manifest-path app/Cargo.toml --check
 cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --manifest-path app/Cargo.toml --locked --all-targets -- -D warnings
 cargo test --locked
 cargo test --locked --manifest-path app/Cargo.toml
 python3 -m unittest discover -s scripts
 ```
 
 Per le dipendenze desktop, i pacchetti e le prove manuali consulta [Sviluppo](docs/development.md). Nella pull request descrivi le modifiche, le prove eseguite e i limiti rimasti. Per l'interfaccia includi una schermata. Le modifiche che interagiscono con stampanti devono distinguere simulazione, caricamento e avvio.
+
+## Slicer planare offline
+
+Nel repository, il codice in `offline/` usa un workspace e una versione di Rust indipendenti dall’app principale. Per segnalare un problema indica quale app hai avviato. Conserva gli STL generati e i profili di prova in `offline/fixtures/`. I due profili di esempio in `offline/profiles/` fanno parte della build.
+
+Per le modifiche a questo workspace esegui le verifiche dalla sua cartella.
+
+```sh
+cd offline
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace --all-targets
+```

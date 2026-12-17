@@ -12,7 +12,7 @@ cargo run --locked --quiet --example inspect -- samples/ridge.stl --non-planar A
 cargo run --locked --quiet --example inspect -- samples/corner.stl --non-planar A1 --max-drop 0.1
 ```
 
-Per rigenerare gli STL in una cartella temporanea usa `python3 scripts/fixtures.py fixtures`. Su Windows puoi sostituire `python3` con `py -3`. I cinque modelli in `samples/` sono già pronti. Il desktop incorpora `samples/ridge.stl` durante la compilazione.
+Per rigenerare gli STL in una cartella temporanea usa `python3 scripts/fixtures.py fixtures`. Su Windows puoi sostituire `python3` con `py -3`. I sette modelli in `samples/` sono già pronti. Il desktop incorpora `samples/ridge.stl` durante la compilazione.
 
 ## Regressione
 

@@ -2,64 +2,68 @@
   <img src="docs/assets/orca-rust.svg" width="100%" alt="Orca / Rust · Laboratorio di slicing FDM">
 </p>
 
+# OrcaSlicer in Rust
+
+Apri uno STL e segui la deposizione strato per strato. Puoi controllare i percorsi planari, simulare la testina della Bambu Lab A1 su superfici non planari o stimare tempo e costo del materiale.
+
+> [!WARNING]
+> **Simulazione e ricerca.** I percorsi e gli ingombri della testina non sono stati convalidati su una stampante reale. Non inviare direttamente i file generati alla macchina.
+
+| Obiettivo | Da dove partire |
+| --- | --- |
+| Provare la demo A1 senza compilare | [Scarica la v0.3.0](#installazione) per Windows o Linux. I launcher usano questa versione. |
+| Simulare il processo avanzato, controllare le collisioni e rileggere un 3MF A1 | [Compila l’app principale 0.6.0](#processo-avanzato) dalla radice del repository. |
+| Scegliere pareti e riempimento, ispezionare i percorsi in 3D e stimare il costo | [Avvia lo slicer planare offline](#slicer-planare-offline) dalla cartella `offline/`. |
+
+![Simulazione CAD della testina A1 e cronologia del percorso](docs/assets/a1-process.png)
+
+## Processo avanzato
+
+Il codice su `main` include il processo avanzato 0.6.0. Dalla radice del repository, con Rustup installato, avvia il campione inclinato. La prima compilazione scarica Rust 1.99.1 e le [dipendenze desktop](docs/development.md#compilazione-locale), incluso SolidCraft.
+
+```sh
+cargo run --locked --manifest-path app/Cargo.toml -- samples/ridge.stl
+```
+
+1. Seleziona **Processo avanzato · Rete** → **+ A1 non planare · CAD**.
+2. Regola pareti, giunzione e riempimento. Premi **Simula A1 · CAD**.
+3. Controlla la cronologia in **Simulazione**. Gli avvisi di collisione bloccano l’esportazione sperimentale A1 in G-code e 3MF.
+
+Per provare i fori circolari apri `samples/polyhole.stl`, attiva **Polyholes** in **Qualità** e premi **Genera percorsi**. In **Calibrazione** puoi generare una torre anche senza STL. I piatti planari e a nastro esportano percorsi di analisi in `.gcode.txt`, senza sequenze di avvio e arresto.
+
+- [Guida desktop](app/README.md) e [prova A1 con confronto Bambu Studio](docs/a1-process.md)
+- [Profili, supporti, calibrazioni e limiti del processo](docs/process.md)
+- [Connessioni a Moonraker, OctoPrint e PrusaLink](docs/process.md#rete), provate su server simulati
+
+## Slicer planare offline
+
+Il workspace `offline/` comprende una CLI e un desktop dedicati alla sola simulazione planare. I profili locali per A1 e Generic FDM conservano le impostazioni di slicing, la densità del materiale e le accelerazioni. Il prezzo in €/kg vale solo per la sessione corrente.
+
+Dalla radice del repository esegui questi comandi. Rustup seleziona Rust 1.91.1 nella cartella `offline/`.
+
+```sh
+cd offline
+cargo run --locked --example polygon_fixtures -- fixtures
+cargo run --locked -p orca-rust-desktop -- fixtures/step.stl
+```
+
+Premi **Affetta modello** e abbassa il cursore allo strato 18. Puoi ruotare la vista, isolare lo strato e confrontare le sue stime con il totale. Per ottenere lo stesso calcolo dalla CLI, esegui da `offline/` il comando seguente.
+
+```sh
+cargo run --locked --quiet --example inspect -- --center --stats-json --price-per-kg 24.90 fixtures/step.stl
+```
+
+[Guida e profili](offline/README.md) · [Anteprima 3D](offline/docs/assets/preview.png) · [Verifiche e limiti delle stime](offline/docs/verification.md#navigazione-3d-e-stime-di-stampa)
+
+## Installazione
+
+La [release portatile v0.3.0](https://github.com/demforce/OrcaSlicer-in-Rust/releases/tag/v0.3.0) include la demo CAD A1. Il processo avanzato 0.6.0 e lo slicer planare in `offline/` richiedono la compilazione dai sorgenti.
+
 <p align="center">
   <a href="https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/OrcaRust-windows-x64.zip"><img alt="Scarica per Windows x64 · ZIP" src="docs/assets/windows.svg"></a>
   <a href="https://github.com/demforce/OrcaSlicer-in-Rust/releases/download/v0.3.0/OrcaRust-linux-x64.tar.gz"><img alt="Scarica per Linux x64 · tar.gz" src="docs/assets/linux.svg"></a>
   <a href="LICENSE"><img alt="Licenza AGPL 3.0" src="docs/assets/license.svg"></a>
 </p>
-
-<p align="center">
-  <a href="https://github.com/demforce/OrcaSlicer-in-Rust/releases/tag/v0.3.0"><strong>Novità della v0.3.0</strong></a> ·
-  <a href="#prima-prova">Demo CAD A1</a> ·
-  <a href="#avvio-dal-repository">Avvio dal repository</a> ·
-  <a href="app/README.md">Guida desktop</a> ·
-  <a href="docs/development.md">Sviluppo</a>
-</p>
-
-# OrcaSlicer in Rust
-
-Simula una stampa FDM strato per strato. Apri uno STL, scegli lo slicing planare o non planare e segui la testina mentre il materiale si deposita. Se un movimento rischia di urtare il pezzo, la simulazione si ferma sul tratto interessato.
-
-**La v0.3.0 include la testina 3D della Bambu Lab A1 ricostruita in Rust.** I pacchetti portatili funzionano offline, senza compilazione, programmi CAD o file STEP esterni.
-
-> [!WARNING]
-> **Nessun collaudo sulla macchina reale.** La geometria è una stima. Non inviare direttamente i file alla stampante.
-
-## Processo avanzato e A1 non planare · 0.6.0
-
-**I pulsanti di download e i launcher puntano ancora alla release 0.3.0.** Per provare le nuove funzioni usa il pacchetto 0.6.0 estratto direttamente o [compila i sorgenti](docs/development.md). Avvia **OrcaRust.exe** su Windows o **./OrcaRust** su Linux.
-
-Per il primo test apri `samples/ridge.stl` → **Processo avanzato · Rete** → **+ A1 non planare · CAD** → **Simula A1 · CAD**. Regola pareti, giunzione e riempimento, poi verifica il percorso nella timeline. Se ci sono avvisi di collisione l'esportazione A1 viene bloccata.
-
-[Prova guidata e confronto con Bambu Studio](docs/a1-process.md) · 48 archivi verificati offline. Sui dieci casi con riempimento pieno del nuovo motore lo scarto di volume resta entro il 2,61%. Con tre pareti e griglia al 30% rimangono differenze fino al 9,60% e più retrazioni.
-
-![Simulazione A1 da un 3MF prodotto con il processo avanzato](docs/assets/a1-process.png)
-
-### Altri profili e calibrazioni
-
-Trascina `samples/polyhole.stl` nella finestra. Apri **Processo avanzato · Rete** → **Qualità**, attiva Polyholes, seleziona Triangoli e premi **Genera percorsi**. In **Calibrazione** puoi generare una torre anche senza STL.
-
-![Anteprima del processo con triangoli, polyholes e scarf](docs/assets/process.png)
-
-- [Guida e limiti del processo](docs/process.md) · 27 profili, sei calibrazioni, pareti, supporti, brim, nastro e carrelli indipendenti.
-- [Collegamento ai server di stampa](docs/process.md#rete) · Moonraker, OctoPrint e PrusaLink. Solo operazioni esplicite. Prove eseguite su server simulati.
-- [Come contribuire](CONTRIBUTING.md) · test di regressione e segnalazione di problemi.
-
-I piatti planari e a nastro producono un corpo di analisi in `.gcode.txt`, senza sequenze di avvio e arresto. Il piatto A1 non planare passa dalla simulazione CAD e consente di esportare G-code e 3MF sperimentali.
-
-## A1 sperimentale · 0.4.1 e successive
-
-La 0.4.1 riduce le retrazioni, corregge il dosaggio dei perimetri iniziali e integra le sequenze condizionali di Studio. Il [confronto aggiornato](docs/a1-confronto.md) riporta i risultati sui nove modelli. La versione in sviluppo include la [libreria parametrica, l’esportazione G-code e 3MF e la rilettura A1](docs/a1-export.md).
-
-**Libreria non planare · A1** → **Onda** → **Genera e simula** → **Esporta A1 · G-code / 3MF** → **Salva e verifica**. Seleziona la riapertura per esaminare il file salvato nella timeline.
-
-![Esportazione sperimentale A1 e confronto dei volumi XY e XYZ](docs/assets/a1-export.png)
-
-## Testina integrata
-
-![Demo CAD A1 con testina 3D, strati adattivi e posizione XYZ della punta nella cronologia di stampa](docs/assets/a1-integrata.png)
-
-## Installazione
 
 Scegli un solo download. Estrai l'intero archivio in una cartella scrivibile.
 
@@ -108,46 +112,7 @@ Gli script cercano il pacchetto accanto al launcher. Gli archivi automatici dei 
 4. Scegli **Dettaglio punta** per osservare la deposizione. Con **Vista intera** torni all'assieme completo. Scorri il pannello se i comandi sono fuori vista.
 5. Apri **Confronta profili A1** per confrontare i due calcoli sullo stesso pezzo senza cambiare la simulazione attiva.
 
-### Cosa cambia con il CAD integrato
-
-La stessa geometria 3D serve a disegnare la testina e a verificare lo spazio disponibile lungo i movimenti. Il limite di pendenza dipende dalla direzione di salita e dall'estensione della superficie. Il programma adatta il numero degli strati rispettando i vincoli di spessore e di variazione angolare.
-
-| Demo `ridge.stl` a 0,20 mm | Parametrico | CAD integrato |
-|---|---:|---:|
-| Strati | 10 | 8 |
-| Pendenza massima | 10,02° | 10,02° |
-| Durata simulata | 120,7 s | 97,0 s |
-| Avvisi | 0 | 0 |
-
-I risultati si riferiscono a questa demo. Entrambi i profili conservano la superficie finale. La **Correzione locale automatica** è un'opzione separata che può abbassare il rilievo entro la tolleranza impostata.
-
-[Apri la schermata di confronto](docs/assets/a1-confronto.png) · [Geometria, limiti e profilo STEP opzionale](docs/a1-locale.md)
-
-## Spazio di lavoro
-
-La barra dei comandi e la bussola 3D usano lo stesso [UI Kit di SolidCraft](https://github.com/tangency-labs/solidcraft/tree/cd79b2e649af882975faf2d7fdead78b65ba008d/crates/ui-kit).
-
-| Scheda | Operazioni |
-|---|---|
-| **Prepara** | Apri uno STL e imposta posizione, profilo e parametri nel pannello **Progetto**. |
-| **Anteprima** | Esamina uno strato, la quota Z e la pendenza. Con **Testina** controlla gli ingombri stimati. |
-| **Simulazione** | Riproduci la deposizione, verifica eventuali collisioni e salva il G-code di simulazione. |
-
-Trascina per ruotare il pezzo, usa il tasto destro per spostare la vista e la rotellina per lo zoom. Fai clic su un asse della bussola per orientare la vista o sulla casa per tornare alla posizione iniziale.
-
-## Configura un tuo modello
-
-Trascina uno STL sulla finestra. Per la prima prova lascia **altezza strato 0,20 mm** e **larghezza linea 0,40 mm**. X e Y sono spostamenti aggiunti alle coordinate originali. Se il pezzo esce dal piatto, regola questi valori. Per usare la testina 3D scegli **Non planare → A1 → CAD integrato → Simula**. Attiva **Testina** per vedere il modello in movimento.
-
-| Esempio incluso in [samples](samples) | Configurazione | Cosa osservare |
-|---|---|---|
-| `cube.stl` | Planare | Dieci strati regolari |
-| `hole.stl` | Planare | Il riempimento evita il foro centrale |
-| `ridge.stl` | Non planare · A1 | Crescita progressiva della pendenza e spessore locale |
-| `corner.stl` | Non planare · A1 · correzione locale 0,10 mm | Riduzione del rilievo nell'angolo ripido |
-| `thin-wall.stl` | Planare · linea 0,40 mm | Rifiuto previsto della parete troppo sottile |
-
-**Processo classico.** Un solo STL ASCII o binario chiuso, con sezioni rettangolari ed eventuali fori rettangolari separati. Il generatore usa un perimetro e riempimento pieno. Per il non planare servono base piana, pareti verticali e una sola quota superiore per ogni punto di materiale. La simulazione riproduce i percorsi generati dall'app. Il lettore riconosce i file sperimentali A1 prodotti da Orca Rust. Il [piatto avanzato](docs/a1-process.md) supporta anche contorni poligonali e fori circolari.
+[Guida alla testina e al profilo STEP opzionale](docs/a1-locale.md) · [Schermata della demo](docs/assets/a1-integrata.png) · [Confronto dei profili](docs/assets/a1-confronto.png)
 
 ## Risoluzione dei problemi
 
@@ -186,6 +151,9 @@ Dopo una modifica premi di nuovo **Affetta**. Controlla gli avvisi nella scheda 
 | [Geometria non planare](docs/non-planar.md) | Profili Bambu Lab, stime della testina, limiti angolari e collisioni |
 | [Confronto A1 con Bambu Studio](docs/a1.md) | Procedura sperimentale separata, misure e verifiche ancora aperte |
 | [Verifica dei risultati](docs/verification.md) | Prove di distribuzione e confronto con OrcaSlicer |
+| [Slicer planare offline](offline/README.md) | Navigazione 3D, profili JSON, stime e CLI |
 | [Sviluppo e pacchetti](docs/development.md) | Compilazione, test e preparazione delle release |
+
+[Come contribuire](CONTRIBUTING.md) · [Segnala un problema](https://github.com/demforce/OrcaSlicer-in-Rust/issues)
 
 Progetto indipendente, senza affiliazione con OrcaSlicer, SolidCraft o Bambu Lab. Interfaccia basata su SolidCraft UI Kit, egui e wgpu. [Componenti e licenze](app/assets/README.md). Codice distribuito con [GNU AGPL-3.0-only](LICENSE). Le dipendenze conservano le proprie licenze.
