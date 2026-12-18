@@ -3255,3 +3255,26 @@ python3 -B scripts/thin_frame_benchmark.py /percorso/OrcaSlicer --strict --repea
 La serie principale combina 12 spessori da 0,20 a 0,68 mm, due ingombri (8 × 8 e 14 × 8 mm) e cinque rotazioni tra 0° e 67,5°. La seconda varia, una alla volta, distanza di giunzione, precisione della parete esterna, risoluzione, deviazione, altezza strato, larghezza minima, angolo di transizione e verso.
 
 Per superare la prova ogni strato deve avere la stessa quota, scarto di lunghezza entro 0,01 mm, larghezza media ponderata e massima entro 0,001 mm e scarto relativo del filamento entro lo 0,05%. La distanza tra le linee centrali è campionata in entrambe le direzioni ai vertici e ai punti medi, con limite di 0,005 mm. Solo questa misura richiude il tratto mancante alla giunzione. Il controllo di continuità in Rust verifica che la singola parete rimanga nella cornice e non attraversi il foro. La posizione iniziale viene conteggiata a parte con tolleranza di 0,002 mm, dopo aver allineato i centri dei modelli.
+
+| Serie | Casi entro le soglie | Giunzioni coincidenti | Scarto massimo di filamento | Distanza massima campionata |
+| --- | ---: | ---: | ---: | ---: |
+| Spessori e rotazioni | 120/120 | 1.110/1.200 | 0,000684% | 0,000142 mm |
+| Opzioni | 80/80 | 767/780 | 0,005437% | 0,001346 mm |
+
+Il confronto con OrcaSlicer 2.5.4 per Linux x86-64 copre 1.980 strati. In 183 casi la giunzione coincide su tutti gli strati. Dei 103 inizi diversi, 80 appartengono alle cornici da 14 × 8 mm con spessore di 0,50 o 0,55 mm. Il confronto non copre fori decentrati, variazioni di spessore o forme curve.
+
+La mediana dei massimi scarti percentuali di filamento sui 200 casi scende da 0,109079% a 0,000117% rispetto al binario locale precedente alla modifica delle cornici. Su `thin-wall.stl` la prova generale delle pareti dà 8,6737 mm di filamento in entrambi i programmi e 306,80 mm di percorso in Rust contro 306,81 mm nel riferimento. I tempi CLI includono avvio, caricamento e scrittura dei due programmi, che svolgono operazioni diverse.
+
+### Costo della visibilità sulle cornici
+
+Per le superfici rivolte all’esterno, senza preferenza per il retro, un campione completamente visibile e l’assenza di campioni danno lo stesso punteggio. Sulle mesh fino a 128 triangoli, con al massimo 131.072 coppie punto-triangolo, il motore esclude le sonde la cui sfera di ricerca non può raggiungere alcuna superficie rientrante. Se tutte le sonde sono escluse, evita la generazione dei 30.000 campioni. Per ripetere la misura, conservare nella cartella di confronto gli eseguibili `bench` e `inspect` compilati in release dal commit `e393145`.
+
+```sh
+cargo build --release --examples --locked
+python3 -B scripts/seam_timing.py --baseline /percorso/confronto --frames --threads 1 --repeats 21 --csv timing.csv
+python3 -B scripts/seam_timing.py --baseline /percorso/confronto --threads 1 --repeats 3 --csv general.csv
+```
+
+Su 12 cornici, ogni misura usa la mediana di 21 avvii alternati per versione con un solo thread Rayon. Ogni avvio prepara 16 lavori sulla stessa mesh già caricata. La riduzione mediana del tempo, calcolata sui dodici scarti percentuali, è del 7,25%. Otto configurazioni migliorano e quattro rallentano, con estremi dal 26,04% di tempo in meno al 7,86% in più. La riduzione mediana del picco di memoria residente è di 430 KiB. Ripetendo il confronto con nove avvii la riduzione mediana del tempo è del 9,71%. I tempi variano con il carico della macchina.
+
+Il G-code completo rimane identico al commit di riferimento per i 200 casi di geometria e per le 36 esportazioni della prova di velocità sulle cornici. Anche le 60 esportazioni della serie generale sulle giunzioni coincidono. Le due serie di velocità verificano i risultati sia con uno sia con quattro thread.

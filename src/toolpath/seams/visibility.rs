@@ -324,6 +324,39 @@ fn draws() -> &'static [[f64; 3]] {
     })
 }
 
+// A probe can only receive samples from within its search sphere.
+// Reject a triangle if the sphere misses its plane, or if the disk
+// cut out by that plane lies entirely outside any one edge.
+struct Surface {
+    face: Triangle,
+    normal: Point,
+    inward: [Point; 3],
+}
+
+impl Surface {
+    fn new(face: Triangle, normal: Point) -> Self {
+        let inward = std::array::from_fn(|i| {
+            let edge = sub(face[(i + 1) % 3], face[i]);
+            unit(cross(normal, edge))
+        });
+        Self {
+            face,
+            normal,
+            inward,
+        }
+    }
+
+    fn reachable(&self, p: Point, radius_sq: f64) -> bool {
+        let height = dot(sub(p, self.face[0]), self.normal);
+        let disk = radius_sq - height * height;
+        disk >= 0.
+            && self.inward.iter().zip(self.face).all(|(&n, a)| {
+                let side = dot(sub(p, a), n);
+                side >= 0. || side * side <= disk
+            })
+    }
+}
+
 pub(super) struct Field {
     blockers: Vec<OnceLock<Box<Blockers>>>,
     samples: Neighborhoods,
@@ -356,10 +389,6 @@ impl Field {
             next
         });
         let radius = (4. * f64::from(total) / (-0.9f64.ln() * PI * COUNT as f64)).sqrt();
-        let mut samples = Neighborhoods::default();
-        for p in probes {
-            samples.include(cell(p, radius));
-        }
         // The short lists only handle an any-hit query. Overlapping
         // shells require the nearest hit and its orientation.
         let blockers = if scene.faces.len() <= MAX_FACES && !scene.multipart {
@@ -369,21 +398,56 @@ impl Field {
         };
         // Cheap supporting-plane proof on small meshes, including
         // disconnected shells where nearest-hit orientation matters.
-        let exposed = (scene.faces.len() <= 128).then(|| {
+        let planes = (scene.faces.len() <= 128).then(|| {
             scene
                 .faces
                 .iter()
                 .map(|&[a, b, c]| {
                     let n = unit(cross(sub(b, a), sub(c, a)));
-                    scene
+                    let exposed = scene
                         .faces
                         .iter()
                         .flatten()
-                        .all(|&p| dot(sub(p, a), n) <= 1e-9)
+                        .all(|&p| dot(sub(p, a), n) <= 1e-9);
+                    (n, exposed)
                 })
                 .collect::<Vec<_>>()
         });
-        for &[pick, u, v] in draws() {
+        // With no rear bias, supporting faces and empty neighborhoods
+        // both return exactly 1. Only a nearby recessed face can change
+        // the answer. Bound the work on tall or highly detailed models.
+        let recessed = planes
+            .as_ref()
+            .filter(|info| {
+                !rear
+                    && probes
+                        .size_hint()
+                        .1
+                        .is_some_and(|n| n.saturating_mul(info.len()) <= 131_072)
+            })
+            .map(|info| {
+                scene
+                    .faces
+                    .iter()
+                    .zip(info)
+                    .filter(|(_, plane)| !plane.1)
+                    .map(|(&face, &(normal, _))| Surface::new(face, normal))
+                    .collect::<Vec<_>>()
+            });
+        let mut samples = Neighborhoods::default();
+        let mut active = false;
+        let radius_sq = (radius + 1e-7).powi(2);
+        for p in probes {
+            if recessed
+                .as_ref()
+                .is_none_or(|faces| faces.iter().any(|f| f.reachable(p, radius_sq)))
+            {
+                samples.include(cell(p, radius));
+                active = true;
+            }
+        }
+        let random = if active { draws() } else { &[] };
+        for &[pick, u, v] in random {
             let area = pick * f64::from(total);
             let start = hints[((pick * BINS as f64) as usize).min(BINS - 1)];
             let index = if f64::from(areas[start]) > area {
@@ -398,8 +462,11 @@ impl Field {
             let Some(bucket) = samples.bucket(bin) else {
                 continue;
             };
-            let normal = unit(cross(sub(b, a), sub(c, a)));
-            let value = if exposed.as_ref().is_some_and(|faces| faces[index]) {
+            let (normal, exposed) = planes.as_ref().map_or_else(
+                || (unit(cross(sub(b, a), sub(c, a))), false),
+                |info| info[index],
+            );
+            let value = if exposed {
                 OnceLock::from(1. + rear_bias(rear, normal))
             } else {
                 OnceLock::new()
@@ -486,6 +553,9 @@ impl Field {
     }
 
     pub fn exposure(&self, scene: &Scene, p: Point) -> f64 {
+        if self.samples.buckets.is_empty() {
+            return 1.;
+        }
         let mut weight = 0.;
         let mut value = 0.;
         let [x, y, z] = cell(p, self.radius);
@@ -512,6 +582,44 @@ impl Field {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_sphere_can_reach_an_edge_but_miss_the_adjacent_plane_patch() {
+        let face = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+        let tri = Surface::new(face, [0., 0., 1.]);
+        assert!(tri.reachable([0.3, 0.3, 0.25], 0.25_f64.powi(2)));
+        assert!(tri.reachable([-0.15, 0.3, -0.2], 0.251_f64.powi(2)));
+        assert!(!tri.reachable([-0.15, 0.3, 0.2], 0.249_f64.powi(2)));
+        assert!(!tri.reachable([0.7, 0.7, 0.], 0.25_f64.powi(2)));
+    }
+
+    #[test]
+    fn skip_exposed_samples_only_without_rear_bias_or_nearby_recesses() {
+        let faces = [
+            [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            [[0., 0., -0.5], [1., 0., -0.5], [0., 1., -0.5]],
+        ];
+        let scene = Scene::from_faces(&faces, false);
+        let top = [0.2, 0.3, 0.];
+        let bottom = [0.2, 0.3, -0.5];
+        let flat = Field::new(&scene, false, [top].into_iter());
+        assert!(flat.samples.buckets.is_empty());
+        assert_eq!(flat.exposure(&scene, top), 1.);
+        let biased = Field::new(&scene, true, [top].into_iter());
+        assert!(biased.exposure(&scene, top) > 1.);
+        let pair = [top, bottom];
+        let mixed = Field::new(&scene, false, pair.into_iter());
+        // Unknown iterator length forces the full grid.
+        let full = Field::new(
+            &scene,
+            false,
+            pair.into_iter().chain(std::iter::from_fn(|| None)),
+        );
+        assert!(mixed.exposure(&scene, bottom) < 1.);
+        for p in pair {
+            assert_eq!(mixed.exposure(&scene, p), full.exposure(&scene, p));
+        }
+    }
 
     #[test]
     fn sample_neighborhood_wraps_without_losing_adjacent_cells() {

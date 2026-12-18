@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from statistics import median
 import subprocess
+import tempfile
 
 # Each batch starts a fresh process. Include first-use costs in the mean.
 BATCHES = {
@@ -23,11 +24,11 @@ def command(args, threads):
     return result.stdout
 
 
-def check(old, new, model):
+def check(old, new, model, generators):
     # Compare complete exports, including inter-layer travel and E.
     # This runs outside the timing loop.
     digest = sha256()
-    for generator in ('classic', 'arachne'):
+    for generator in generators:
         for mode in ('aligned', 'aligned_back', 'nearest'):
             args = [model, '--profile', 'examples/seams.json',
                     '--wall-generator', generator, '--seam-position', mode]
@@ -49,10 +50,26 @@ def measure(examples, model, batch, threads):
     return float(numbers[-4]), int(numbers[-2])
 
 
-def series(args):
-    for name, batch in BATCHES.items():
-        path = Path('fixtures', name+'.stl')
-        digest = check(args.baseline, args.examples, path)
+def models(frames):
+    if not frames:
+        for name, batch in BATCHES.items():
+            yield Path('fixtures', name+'.stl'), batch
+        return
+
+    from fixtures import save
+    from thin_frame_benchmark import frame
+    with tempfile.TemporaryDirectory() as tmp:
+        for width in (8, 14):
+            for thickness in (.30, .50, .60):
+                for angle in (0, 30):
+                    path = Path(tmp, f'frame-{width}x8-{thickness:.2f}-{angle}.stl')
+                    save(path, frame(thickness, width, angle))
+                    yield path, 16
+
+
+def series(args, generators):
+    for path, batch in models(args.frames):
+        digest = check(args.baseline, args.examples, path, generators)
         times = [[], []]
         memory = [[], []]
         versions = [args.baseline, args.examples]
@@ -63,7 +80,7 @@ def series(args):
                 memory[j].append(kib)
         before, now = map(median, times)
         old_peak, peak = map(median, memory)
-        yield dict(model=name, samples=args.repeats, jobs_per_sample=batch, threads=args.threads,
+        yield dict(model=path.stem, samples=args.repeats, jobs_per_sample=batch, threads=args.threads,
                    before_us=before, current_us=now, reduction_pct=round(100*(1-now/before), 2),
                    before_rss_kib=old_peak, current_rss_kib=peak, gcode_sha256=digest)
 
@@ -75,12 +92,14 @@ if __name__ == '__main__':
     parser.add_argument('--threads', type=int, default=1)
     parser.add_argument('--repeats', type=int, default=9)
     parser.add_argument('--csv', type=Path)
+    parser.add_argument('--frames', action='store_true', help='Use single-bead Arachne frames')
     args = parser.parse_args()
     if args.repeats < 1 or args.threads < 1:
         parser.error('Expected positive repeats and threads')
     rows = []
     print('model before_us current_us reduction_pct before_rss_kib current_rss_kib')
-    for row in series(args):
+    generators = ('arachne',) if args.frames else ('classic', 'arachne')
+    for row in series(args, generators):
         rows.append(row)
         print(*(row[k] for k in ('model', 'before_us', 'current_us', 'reduction_pct',
                                  'before_rss_kib', 'current_rss_kib')), flush=True)
@@ -89,4 +108,4 @@ if __name__ == '__main__':
             out = csv.DictWriter(stream, fieldnames=rows[0])
             out.writeheader()
             out.writerows(rows)
-    print(f'{len(rows)*6} identical exports with both one and four workers')
+    print(f'{len(rows)*3*len(generators)} identical exports with both one and four workers')
