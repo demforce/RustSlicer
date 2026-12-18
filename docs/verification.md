@@ -103,3 +103,38 @@ stesso motore del Workshop; non usa il CLI legacy. Non è una verifica di
 parità completa né un collaudo di stampa.
 Un controllo separato delle sei esportazioni `Plan::gcode` ha confermato
 le stesse distanze entro 0,001 mm, contando solo movimenti con deposizione.
+
+### Contorni del Workshop: concavità, foro e isole
+
+Confronto offline tra il Workshop (`Plate::slice` e `Plan::gcode`,
+base `8dab3db8`) e OrcaSlicer v2.5.4 Classic (AppImage ufficiale x86-64
+verificata tramite SHA-256). Le tre mesh provengono dal generatore di fixture
+di `offline/` a `94dac1c`; non sono stati riusati i suoi risultati.
+Entrambi i motori estrudono su 10 strati a 0,20 mm.
+
+| Modello | Ingombro esterno Workshop / Orca (mm), strato 5 | Segmenti con estrusione Workshop / Orca |
+| --- | --- | --- |
+| Elbow | 11,600 × 11,600 / 11,600 × 11,600 | 475 / 449 |
+| Ring | 11,567 × 11,567 / 11,568 × 11,568 | 1276 / 744 |
+| Islands | 17,569 × 6,528 / 17,569 × 6,528 | 398 / 521 |
+
+Campionando ogni segmento a un passo massimo di 0,025 mm non sono state
+osservate estrusioni nel vuoto del foro, nella rientranza o tra le isole;
+entrambe le isole ricevono materiale. È un confronto geometrico, non
+parità del singolo percorso, del flusso o della stampa. La modalità Planare
+predefinita di v0.7.0 e il CLI legacy non sono stati collaudati qui.
+
+```sh
+cargo run --locked --example contour_probe -- /tmp/contours/workshop
+for model in elbow ring islands; do
+  mkdir -p "/tmp/contours/orca/$model"
+  AppRun --slice 0 --export-statistics --outputdir "/tmp/contours/orca/$model" \
+    --wall-generator=classic --detect-thin-wall=0 --layer-height=0.2 \
+    --initial-layer-print-height=0.2 --outer-wall-line-width=0.4 \
+    --inner-wall-line-width=0.4 --wall-loops=3 --only-one-wall-top=0 \
+    --only-one-wall-first-layer=0 --precise-outer-wall=0 --enable-support=0 \
+    --skirt-loops=0 --brim-type=no_brim --use-relative-e-distances=0 \
+    "/tmp/contours/workshop/$model.stl"
+done
+python scripts/check_workshop_contours.py /tmp/contours/workshop /tmp/contours/orca
+```
