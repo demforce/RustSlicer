@@ -1,0 +1,13 @@
+{
+  "extra_solid_infills": "5#2",
+  "wall_loops": 2,
+  "sparse_infill_density": "20%",
+  "sparse_infill_pattern": "rectilinear",
+  "minimum_sparse_infill_area": 0,
+  "infill_direction": 0,
+  "solid_infill_direction": 0,
+  "top_shell_layers": 2,
+  "bottom_shell_layers": 2,
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0
+}

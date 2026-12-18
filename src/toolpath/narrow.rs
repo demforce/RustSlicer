@@ -1,0 +1,460 @@
+//! Route a run of short strokes at the end of a solid region as nested
+//! beads, leaving the wider part of the same island on its normal raster.
+use super::{Region, Track, narrow_tracks, walls};
+use geo::{
+    Area, BooleanOps, BoundingRect, Contains, Coord, IsConvex, Line, MapCoords, MultiPolygon,
+    Polygon, Rect,
+};
+
+mod rows;
+mod slender;
+
+const TOL: f64 = 1e-5;
+
+// A terminal arm has one continuous span per row. Stop at a branch,
+// since independent arms cannot be replaced by a single set of loops.
+fn chord(poly: &Polygon, y: f64, stem: Rect, dir: f64, offset: f64) -> Option<f64> {
+    let points = &poly.exterior().0;
+    let n = points.len() - 1;
+    let mut hits = poly.exterior().lines().enumerate().filter_map(|(i, line)| {
+        let (a, b) = (line.start, line.end);
+        if (a.y <= y) == (b.y <= y) {
+            return None;
+        }
+        let x = a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y);
+        // A probe grazing a fillet can see a much longer chord on the
+        // polygonal approximation. Recover the tangent circle from the
+        // first sloping segment and the miter used to inset the wall.
+        let (h, v, next) = if (a.y - b.y) * dir > 0. {
+            (a, b, points[(i + n - 1) % n])
+        } else {
+            (b, a, points[(i + 2) % n])
+        };
+        if offset <= 0. || (next.y - h.y).abs() > TOL || (h.x - v.x).abs() < TOL {
+            return Some(x);
+        }
+        let side = (h.x - v.x).signum();
+        let edge = if side > 0. {
+            stem.max().x
+        } else {
+            stem.min().x
+        };
+        let slope = (v.y - h.y).abs().atan2((v.x - h.x).abs());
+        let radius = (h.x - edge) * side + offset * (0.5 * slope).tan();
+        let center = Coord {
+            x: edge + side * radius,
+            y: h.y - dir * radius,
+        };
+        if radius <= offset
+            || (next.x - h.x) * side <= 0.
+            || ((v.x - center.x).hypot(v.y - center.y) - radius).abs() > 0.025
+            || (y - center.y).abs() >= radius
+        {
+            return Some(x);
+        }
+        Some(center.x - side * (radius * radius - (y - center.y).powi(2)).sqrt())
+    });
+    let span = (hits.next()? - hits.next()?).abs();
+    hits.next().is_none().then_some(span)
+}
+
+struct Fill {
+    pitch: f64,
+    width: f64,
+    height: f64,
+    nozzle: f64,
+}
+
+// Recover the single-bead strips left on either side of a narrow arm.
+fn junction(
+    area: &Region,
+    bounds: Rect,
+    tip_mask: Polygon,
+    dir: f64,
+    mut excess: Region,
+    beads: &mut [Track],
+    fill: &Fill,
+) -> Option<[Option<Track>; 2]> {
+    let Fill {
+        pitch,
+        width,
+        height,
+        nozzle,
+    } = *fill;
+    let cut = if dir < 0. {
+        bounds.min().y
+    } else {
+        bounds.max().y
+    };
+    let mut shoulders = [None, None];
+    let mut fillets = [false; 2];
+    for line in area.0.iter().flat_map(|p| p.exterior().lines()) {
+        let (u, v) = (line.start, line.end);
+        let gap = (cut - u.y) * dir;
+        if (u.y - v.y).abs() > TOL || !(0.0..pitch).contains(&gap) {
+            continue;
+        }
+        let (l, r) = (u.x.min(v.x), u.x.max(v.x));
+        if r - l <= pitch {
+            continue;
+        }
+        let (side, near, end) = if l >= bounds.max().x - TOL {
+            (1, l, r)
+        } else if r <= bounds.min().x + TOL {
+            (0, r, l)
+        } else {
+            continue;
+        };
+        let far = end + (near - end).signum() * gap * 0.5;
+        let strip = Rect::new((l, u.y), (r, cut)).to_polygon();
+        if strip.difference(area).unsigned_area() > TOL * strip.unsigned_area() {
+            continue;
+        }
+        let y = 0.5 * (cut + u.y);
+        // A second island or a notch can put an unrelated ledge at
+        // the same height. Require a clear connection back to the arm.
+        if !area.contains(&Line::new((bounds.center().x, y), (far, y))) {
+            continue;
+        }
+        if fillets[side] {
+            return None;
+        }
+        fillets[side] = true;
+        // Internal concentric fill has its own minimum feature and
+        // bead thresholds. Convert the medial pitch back to line width.
+        if gap >= 0.25 * nozzle {
+            let w = gap.max(nozzle * 0.85) + width - pitch;
+            if w < height {
+                return None;
+            }
+            shoulders[side] = Some(Track::uniform(vec![[near, y], [far, y]], w));
+            let ledge = Rect::new((bounds.center().x, u.y), (end, cut));
+            excess = excess.difference(&ledge.to_polygon());
+        }
+    }
+    // Reject branches and steps beyond the small fillets where each
+    // straight shoulder meets the arm.
+    let allowance = if fillets == [true, true] { 2. } else { 1. };
+    if excess.unsigned_area() > allowance * pitch * pitch {
+        return None;
+    }
+    if shoulders.iter().any(Option::is_some) {
+        let tip = area.intersection(&tip_mask);
+        // Follow the reentrant fillet at the root of each loop.
+        // Never extend a loop into a recovered side bead.
+        let left = shoulders[0]
+            .as_ref()
+            .map_or(bounds.min().x, |t| t.points[0][0]);
+        let right = shoulders[1]
+            .as_ref()
+            .map_or(bounds.max().x, |t| t.points[0][0]);
+        for bead in beads.iter_mut() {
+            if !bead.closed() {
+                continue;
+            }
+            let inset = bead.points[0][0] - bounds.min().x;
+            let mut core = walls::inset(&tip, inset);
+            crate::dimensions::clean_offset(&mut core);
+            if let [ring] = core.0.as_slice()
+                && ring.interiors().is_empty()
+                && let Some(b) = ring.bounding_rect()
+                && b.min().x > left - TOL
+                && b.max().x < right + TOL
+            {
+                *bead = Track::uniform(
+                    ring.exterior().0.iter().copied().map(Into::into).collect(),
+                    bead.widths[0],
+                );
+            }
+        }
+    }
+    Some(shoulders)
+}
+
+pub(super) fn split(
+    poly: &Polygon,
+    angle: f64,
+    overlap: f64,
+    pitch: f64,
+    width: f64,
+    height: f64,
+    section: &super::Section,
+) -> Option<(Vec<Track>, Region)> {
+    if !poly.interiors().is_empty() || poly.exterior().is_convex() {
+        return None;
+    }
+    let fill = Fill {
+        pitch,
+        width,
+        height,
+        nozzle: section.options.nozzle,
+    };
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let rotate = |p: Coord| Coord {
+        x: p.x * cos + p.y * sin,
+        y: p.y * cos - p.x * sin,
+    };
+    let mut local = poly.map_coords(rotate);
+    let restore = |p: Coord| Coord {
+        x: p.x * cos - p.y * sin,
+        y: p.y * cos + p.x * sin,
+    };
+    local.exterior_mut(crate::dimensions::clean_ring);
+    let bounds = local.bounding_rect()?;
+    let (lo, hi) = (bounds.min(), bounds.max());
+    let clearance = pitch - 2. * overlap;
+    let mut ends = vec![];
+    for line in local.exterior().lines() {
+        let (a, b) = (line.start, line.end);
+        if (a.y - b.y).abs() > TOL || (a.x - b.x).abs() - clearance >= 4. {
+            continue;
+        }
+        if (a.y - lo.y).abs() < TOL || (a.y - hi.y).abs() < TOL {
+            ends.push((a, b));
+        }
+    }
+    // Multiple branches at the same end need independent masks.
+    if ends.is_empty() {
+        let tracks = slender::oblique(poly, overlap, &fill)?;
+        return Some((tracks, MultiPolygon(vec![])));
+    }
+    if ends.len() > 2 || ends.len() == 2 && (ends[0].0.y - ends[1].0.y).abs() < TOL {
+        return None;
+    }
+    let mut area = MultiPolygon(vec![local]);
+    if let Some((mut tracks, rest)) = slender::plan(&area, bounds, overlap, &fill) {
+        for point in tracks.iter_mut().flat_map(|t| &mut t.points) {
+            *point = restore((*point).into()).into();
+        }
+        return Some((tracks, rest.map_coords(restore)));
+    }
+    let paired = section.junction.as_deref().filter(|_| ends.len() == 2);
+    if let Some(junction) = paired {
+        area = MultiPolygon(vec![junction.map_coords(rotate)]);
+    }
+    // Drop collinear offset vertices before looking for the tangent
+    // transition from the horizontal edge into the fillet.
+    let mut inner = walls::inset(&area, 0.5 * clearance);
+    crate::dimensions::clean_offset(&mut inner);
+    let [scan] = inner.0.as_slice() else {
+        return None;
+    };
+    let mut expanded = walls::inset(&area, -overlap);
+    let mut tracks = Vec::new();
+    let original = paired.map(|_| expanded.clone());
+    let mut cuts = 0;
+    for (a, b) in ends {
+        let high = (a.y - hi.y).abs() < TOL;
+        let dir = if high { -1. } else { 1. };
+        // Detection probes run from the high end of the fill frame,
+        // starting at the boundary of the overlap, on the nominal pitch.
+        let top = hi.y + overlap;
+        let first = if high {
+            1.
+        } else {
+            ((top - lo.y + overlap) / pitch - 0.5).floor()
+        };
+        let stem = Rect::new(
+            (a.x.min(b.x) + clearance * 0.5, a.y),
+            (a.x.max(b.x) - clearance * 0.5, b.y),
+        );
+        let offset = if section.options.generator == walls::Generator::Arachne {
+            (section.overlap_pitch + clearance) * 0.5
+        } else {
+            0.
+        };
+        let mut rows = 0;
+        let cut = loop {
+            let at = top - (first - dir * f64::from(rows)) * pitch;
+            if at <= lo.y - overlap || at >= top {
+                return None;
+            }
+            let span = chord(scan, at, stem, dir, offset)?;
+            if span >= 4. {
+                // Leave two short strokes with a preceding long run to
+                // finish the turn. The opposite end starts on short rows.
+                break at - dir * pitch * if high { 0.5 } else { 2.5 };
+            }
+            rows += 1;
+        };
+        if rows < 6 || (cut - a.y).abs() < 4. * pitch {
+            continue;
+        }
+        let bounds = Rect::new(a, (b.x, cut).into());
+        let arm = bounds.to_polygon();
+        if arm.difference(&area).unsigned_area() > TOL * arm.unsigned_area() {
+            continue;
+        }
+        let Some(mut beads) = narrow_tracks(&arm, pitch, width, height, Some(0.), clearance) else {
+            continue;
+        };
+        // The narrow region ends at the grid cut. The regular raster
+        // overlaps it by half a pitch, even where a side strip survives.
+        let mask = |y| {
+            Rect::new(
+                (lo.x - overlap - 1., a.y - dir * (overlap + 1.)),
+                (hi.x + overlap + 1., y),
+            )
+            .to_polygon()
+        };
+        let boundary = cut - dir * 0.5 * pitch;
+        let tail = mask(boundary);
+        let excess = area.intersection(&tail).difference(&arm);
+        let Some(shoulders) = junction(&area, bounds, mask(cut), dir, excess, &mut beads, &fill)
+        else {
+            continue;
+        };
+        beads.extend(shoulders.into_iter().flatten());
+        for point in beads.iter_mut().flat_map(|t| &mut t.points) {
+            *point = restore((*point).into()).into();
+        }
+        tracks.append(&mut beads);
+        cuts += 1;
+        area = area.difference(&tail);
+        expanded = expanded.difference(&tail);
+    }
+    if cuts == 2
+        && let Some(original) = original
+        && let Some(rebuilt) = rows::restore(scan, &original, &expanded, pitch)
+    {
+        expanded = rebuilt;
+    }
+    crate::dimensions::clean_offset(&mut expanded);
+    (!tracks.is_empty()).then(|| (tracks, expanded.map_coords(restore)))
+}
+
+// A pair of widening walls can leave a pointed, one-bead-wide pocket.
+// On a symmetric pentagon the medial axis runs between the two circles
+// tangent to the sides and to the shoulders or end cap, respectively.
+fn tapered_strip(poly: &Polygon, pitch: f64, width: f64, nozzle: f64) -> Option<Track> {
+    let ring = poly.exterior();
+    if ring.0.len() != 6 || !ring.is_strictly_convex() {
+        return None;
+    }
+    let norm = |v: Coord| v.x.hypot(v.y);
+    let dot = |a: Coord, b: Coord| a.x * b.x + a.y * b.y;
+    for i in 0..5 {
+        let [tip, a, b, c, d] = [0, 1, 2, 3, 4].map(|j| ring.0[(i + j) % 5]);
+        let span = (b + c) * 0.5 - tip;
+        let length = norm(span);
+        if length < 2. * pitch {
+            continue;
+        }
+        let axis = span / length;
+        let normal = Coord {
+            x: -axis.y,
+            y: axis.x,
+        };
+        if dot(axis, b - c).abs() > TOL
+            || dot(axis, a - d).abs() > TOL
+            || dot(normal, (a + d) * 0.5 - tip).abs() > TOL
+        {
+            continue;
+        }
+        let along = dot(axis, a - tip);
+        let half = 0.5 * norm(a - d);
+        let slope = (0.5 * norm(b - c) - half) / norm(b - a);
+        let shoulder = half / norm(a - tip);
+        if along <= 0.
+            || along >= length
+            || !(0.0..5_f64.to_radians().sin()).contains(&slope)
+            || shoulder <= slope
+        {
+            continue;
+        }
+        // Distance to the side grows linearly along the axis.
+        let intercept = half * (1. - slope * slope).sqrt() - along * slope;
+        let start = intercept / (shoulder - slope);
+        let end = (length - intercept) / (1. + slope);
+        let minimum = 0.85 * nozzle;
+        let limit = pitch * (1. + (2. * minimum / pitch - 1.).clamp(0.01, 0.99));
+        let spacing = |t| 2. * (intercept + t * slope);
+        if start < along || end - start < pitch || spacing(start) < minimum || spacing(end) >= limit
+        {
+            continue;
+        }
+        let line = Line::new(tip + axis * start, tip + axis * end);
+        if !poly.contains(&line) {
+            continue;
+        }
+        // VariableWidth averages the two endpoint widths for each
+        // subdivision except the last, which takes its entry width.
+        // Approximate the medial sweep order by increasing X, then
+        // decreasing Y for vertical paths. Reversal changes the last bead.
+        let (line, start, end) = if axis.x < -TOL || axis.x.abs() <= TOL && axis.y > 0. {
+            (Line::new(line.end, line.start), end, start)
+        } else {
+            (line, start, end)
+        };
+        let first = width - pitch + spacing(start);
+        let delta = spacing(end) - spacing(start);
+        let n = (delta.abs() / 0.05).ceil().max(1.) as usize;
+        let step = delta / n as f64;
+        return Some(Track {
+            points: (0..=n)
+                .map(|k| (line.start + line.delta() * (k as f64 / n as f64)).into())
+                .collect(),
+            widths: (0..n)
+                .map(|k| first + step * (k as f64 + if k + 1 == n { 0. } else { 0.5 }))
+                .collect(),
+        });
+    }
+    None
+}
+
+// A round bridge clearance can trim the ends of a long, otherwise
+// straight strip. Fit one bead along its longest side. Check
+// the full centerline because the trimmed ends may be concave.
+pub(super) fn single_strip(
+    poly: &Polygon,
+    pitch: f64,
+    width: f64,
+    options: walls::WallSettings,
+) -> Option<Vec<Track>> {
+    let ring = poly.exterior();
+    if !poly.interiors().is_empty() || ring.0.len() <= 5 {
+        return None;
+    }
+    if let Some(track) = tapered_strip(poly, pitch, width, options.nozzle) {
+        return Some(vec![track]);
+    }
+    let side = ring.lines().max_by(|a, b| {
+        let length = |e: &Line| e.dx().hypot(e.dy());
+        length(a).total_cmp(&length(b))
+    })?;
+    let len = side.dx().hypot(side.dy());
+    if len < 4. * pitch {
+        return None;
+    }
+    let axis = side.delta() / len;
+    let normal = Coord {
+        x: -axis.y,
+        y: axis.x,
+    };
+    let project = |dir: Coord| {
+        ring.0.iter().fold((0_f64, 0_f64), |(lo, hi), &p| {
+            let d = p - side.start;
+            let v = d.x * dir.x + d.y * dir.y;
+            (lo.min(v), hi.max(v))
+        })
+    };
+    let (a, b) = project(normal);
+    let span = b - a;
+    if span < 0.5 * pitch || span > pitch {
+        return None;
+    }
+    let spacing = span.max(options.nozzle * options.min_bead_width / 100.);
+    let (lo, hi) = project(axis);
+    let mid = side.start + normal * (0.5 * (a + b));
+    let ends = [
+        mid + axis * (lo + spacing / 2.),
+        mid + axis * (hi - spacing / 2.),
+    ];
+    if !poly.contains(&Line::new(ends[0], ends[1])) {
+        return None;
+    }
+    Some(vec![Track::uniform(
+        ends.map(Into::into).to_vec(),
+        width + spacing - pitch,
+    )])
+}

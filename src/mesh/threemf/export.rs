@@ -1,0 +1,223 @@
+//! Write a new geometry-only archive, without copying any input ZIP entries.
+use super::{
+    MAX_BYTES, MAX_FACES, Matrix, Mesh, Point, Pose, SeamMap, SeamTarget, Triangle,
+    placement::Placement,
+};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{self, BufWriter, Cursor, Write},
+    path::Path,
+};
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+const TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
+<Default Extension="config" ContentType="application/xml"/>
+</Types>"#;
+const RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Target="/3D/3dmodel.model" Id="rel1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+</Relationships>"#;
+
+// Outward winding, with corners indexed by the three XYZ bits.
+const BOX: [[usize; 3]; 12] = [
+    [0, 2, 3],
+    [0, 3, 1],
+    [4, 5, 7],
+    [4, 7, 6],
+    [0, 1, 5],
+    [0, 5, 4],
+    [2, 6, 7],
+    [2, 7, 3],
+    [0, 4, 6],
+    [0, 6, 2],
+    [1, 3, 7],
+    [1, 7, 5],
+];
+
+impl Mesh {
+    /// Export the source mesh with the given editable pose and bed offset.
+    /// No printer settings, profiles, toolpaths or other project data are embedded.
+    pub fn to_3mf(&self, pose: Pose, position: [f64; 2]) -> Result<Vec<u8>, String> {
+        let count = self.seam_boxes().len();
+        if count > 4094 || self.face_count() + count * BOX.len() > MAX_FACES {
+            return Err("Troppe parti o facce per il 3MF.".into());
+        }
+        let placement = Placement { pose, xy: position };
+        let matrices = placement
+            .matrices(self.triangles())
+            .ok_or("Posizione o angoli 3MF non validi.")?;
+        for (spec, corners) in self.seam_boxes() {
+            if *corners != spec.corners() {
+                return Err(
+                    "Esporta dalla mesh di origine, prima di applicare le rotazioni.".into(),
+                );
+            }
+            let [x, y, z] = std::array::from_fn(|i| spec.max[i] - spec.min[i]);
+            if (x * y).min(y * z).min(z * x) <= 1e-12 {
+                return Err("Volume di giunzione troppo piccolo per il 3MF.".into());
+            }
+        }
+        self.write_archive(count + 2, placement, matrices)
+            .map_err(|e| e.to_string())
+    }
+
+    fn write_archive(
+        &self,
+        root: usize,
+        placement: Placement,
+        matrices: (Matrix, Matrix),
+    ) -> io::Result<Vec<u8>> {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_level(Some(2));
+        zip.start_file("[Content_Types].xml", options)?;
+        zip.write_all(TYPES.as_bytes())?;
+        zip.start_file("_rels/.rels", options)?;
+        zip.write_all(RELS.as_bytes())?;
+        zip.start_file("3D/3dmodel.model", options)?;
+        {
+            let mut out = BufWriter::with_capacity(65536, &mut zip);
+            self.write_model(&mut out, root, placement, matrices)?;
+            out.flush()?;
+        }
+        zip.start_file("Metadata/model_settings.config", options)?;
+        self.write_roles(&mut zip, root)?;
+        let archive = zip.finish_into_readable()?;
+        if archive
+            .decompressed_size()
+            .is_none_or(|n| n > 2 * MAX_BYTES as u128)
+        {
+            return Err(io::Error::other("I dati 3MF superano 128 MiB."));
+        }
+        let data = archive.into_inner().into_inner();
+        if data.len() > MAX_BYTES {
+            return Err(io::Error::other("Il 3MF supera 64 MiB."));
+        }
+        Ok(data)
+    }
+
+    /// Save a new 3MF, never overwriting an existing file.
+    pub fn save_3mf(&self, path: &Path, pose: Pose, position: [f64; 2]) -> Result<(), String> {
+        if !path
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("3mf"))
+        {
+            return Err("Indica un nuovo file con estensione .3mf.".into());
+        }
+        let data = self.to_3mf(pose, position)?;
+        let mut file =
+            File::create_new(path).map_err(|e| format!("Impossibile creare il 3MF: {e}"))?;
+        file.write_all(&data)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| format!("Scrittura 3MF non riuscita: {e}"))
+    }
+
+    fn write_model(
+        &self,
+        out: &mut impl Write,
+        root: usize,
+        placement: Placement,
+        (part, item): (Matrix, Matrix),
+    ) -> io::Result<()> {
+        writeln!(
+            out,
+            r#"<model unit="millimeter" xml:lang="it-IT" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:rs="urn:rustslicer:placement:1">
+<metadata name="Application">RustSlicer-{}</metadata>
+<resources>"#,
+            env!("CARGO_PKG_VERSION")
+        )?;
+        object(out, 1, self.triangles(), self.seam_map())?;
+        for (i, (_, corners)) in self.seam_boxes().enumerate() {
+            let faces = BOX.map(|face| face.map(|v| corners[v]));
+            object(out, i + 2, &faces, &SeamMap::default())?;
+        }
+        writeln!(out, r#"<object id="{root}" type="model"><components>"#)?;
+        for i in 1..root {
+            writeln!(out, r#"<component objectid="{i}" transform="{part}"/>"#)?;
+        }
+        let [x, y, z] = placement.pose.object;
+        let angle = placement.pose.instance_z;
+        let [u, v] = placement.xy;
+        writeln!(
+            out,
+            r#"</components></object></resources>
+<build><item objectid="{root}" transform="{item}" rs:placement="{x:?} {y:?} {z:?} {angle:?} {u:?} {v:?}"/></build></model>"#
+        )
+    }
+
+    fn write_roles(&self, out: &mut impl Write, root: usize) -> io::Result<()> {
+        let label = quick_xml::escape::escape(self.object_name());
+        writeln!(
+            out,
+            r#"<config><object id="{root}"><metadata key="name" value="{label}"/><metadata key="extruder" value="1"/>
+<part id="1" subtype="normal_part"><metadata key="name" value="Corpo"/></part>"#
+        )?;
+        for (i, (spec, _)) in self.seam_boxes().enumerate() {
+            let kind = match spec.target {
+                SeamTarget::Left => "left",
+                SeamTarget::Center => "center",
+                SeamTarget::Right => "right",
+                SeamTarget::Blocked => "blocked",
+                SeamTarget::Enforced => "enforced",
+                SeamTarget::Neutral => "neutral",
+            };
+            writeln!(
+                out,
+                r#"<part id="{}" subtype="modifier_part"><metadata key="name" value="Giunzione {}"/><metadata key="precise_seam_type" value="precise_seam_{kind}"/></part>"#,
+                i + 2,
+                i + 1
+            )?;
+        }
+        writeln!(
+            out,
+            r#"</object><plate><metadata key="plater_id" value="1"/><model_instance>
+<metadata key="object_id" value="{root}"/><metadata key="instance_id" value="0"/><metadata key="identify_id" value="1"/>
+</model_instance></plate></config>"#
+        )
+    }
+}
+
+impl std::fmt::Display for Matrix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, v) in self.0.iter().flatten().enumerate() {
+            if i != 0 {
+                f.write_str(" ")?;
+            }
+            write!(f, "{v:?}")?;
+        }
+        Ok(())
+    }
+}
+
+fn object(out: &mut impl Write, id: usize, faces: &[Triangle], paint: &SeamMap) -> io::Result<()> {
+    writeln!(out, r#"<object id="{id}" type="model"><mesh><vertices>"#)?;
+    // Index in encounter order. Never reorder painted triangles or their vertices.
+    let mut ids = HashMap::with_capacity(faces.len() / 2 + 2);
+    let mut triangles = Vec::with_capacity(faces.len());
+    for face in faces {
+        let mut indices = [0; 3];
+        for (slot, &point) in indices.iter_mut().zip(face) {
+            let next = ids.len();
+            let key = Mesh::vertex_key(point);
+            *slot = *ids.entry(key).or_insert(next);
+            if *slot == next {
+                let [x, y, z]: Point = point;
+                writeln!(out, r#"<vertex x="{x:?}" y="{y:?}" z="{z:?}"/>"#)?;
+            }
+        }
+        triangles.push(indices);
+    }
+    writeln!(out, "</vertices><triangles>")?;
+    let mut code = String::new();
+    for (i, [a, b, c]) in triangles.into_iter().enumerate() {
+        write!(out, r#"<triangle v1="{a}" v2="{b}" v3="{c}""#)?;
+        if paint.uniform(i) != Some(crate::mesh::SeamPaint::Clear) {
+            code.clear();
+            paint.write_code(i, &mut code);
+            write!(out, r#" paint_seam="{code}""#)?;
+        }
+        writeln!(out, "/>")?;
+    }
+    writeln!(out, "</triangles></mesh></object>")
+}

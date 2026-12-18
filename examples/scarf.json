@@ -1,0 +1,9 @@
+{
+  "seam_slope_type": "external",
+  "seam_slope_min_length": 6,
+  "seam_slope_steps": 6,
+  "seam_slope_start_height": "20%",
+  "scarf_joint_speed": "50%",
+  "outer_wall_speed": 20,
+  "seam_gap": "10%"
+}

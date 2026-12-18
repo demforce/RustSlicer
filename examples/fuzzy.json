@@ -1,0 +1,12 @@
+{
+  "wall_generator": "arachne",
+  "wall_loops": 2,
+  "fuzzy_skin": "external",
+  "fuzzy_skin_first_layer": false,
+  "fuzzy_skin_thickness": 0.14,
+  "fuzzy_skin_point_distance": 0.2,
+  "fuzzy_skin_noise_type": "ripple",
+  "fuzzy_skin_ripples_per_layer": 12,
+  "fuzzy_skin_ripple_offset": "25%",
+  "fuzzy_skin_layers_between_ripple_offset": 2
+}

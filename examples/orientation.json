@@ -1,0 +1,15 @@
+{
+  "align_infill_direction_to_model": true,
+  "infill_direction": 5,
+  "solid_infill_direction": 7,
+  "bottom_layer_direction": 21,
+  "top_layer_direction": 17,
+  "top_shell_layers": 3,
+  "bottom_shell_layers": 3,
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0,
+  "sparse_infill_pattern": "rectilinear",
+  "sparse_infill_density": "20%",
+  "minimum_sparse_infill_area": 0,
+  "dont_filter_internal_bridges": "limited"
+}

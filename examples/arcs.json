@@ -1,0 +1,12 @@
+{
+  "enable_arc_fitting": "enabled",
+  "resolution": 0.01,
+  "high_precision_gcode": 1,
+  "use_relative_e_distances": 0,
+  "seam_gap": "0%",
+  "wall_loops": 1,
+  "sparse_infill_density": "0%",
+  "top_shell_layers": 0,
+  "bottom_shell_layers": 0,
+  "detect_overhang_wall": 0
+}

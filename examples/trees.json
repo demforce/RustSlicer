@@ -1,0 +1,16 @@
+{
+  "enable_support": 1,
+  "support_type": "tree(auto)",
+  "support_style": "organic",
+  "max_bridge_length": 10,
+  "tree_support_branch_angle_organic": 40,
+  "tree_support_angle_slow": 25,
+  "tree_support_branch_diameter_organic": 2,
+  "tree_support_branch_distance_organic": 1,
+  "tree_support_tip_diameter": 0.8,
+  "tree_support_top_rate": "30%",
+  "tree_support_branch_diameter_angle": 5,
+  "tree_support_wall_count": 0,
+  "support_interface_top_layers": 3,
+  "support_top_z_distance": 0.2
+}

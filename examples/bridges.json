@@ -1,0 +1,16 @@
+{
+  "detect_overhang_wall": "1",
+  "enable_overhang_speed": "1",
+  "overhang_1_4_speed": "90%",
+  "overhang_2_4_speed": "75%",
+  "overhang_3_4_speed": "60%",
+  "overhang_4_4_speed": "45%",
+  "set_other_flow_ratios": "1",
+  "overhang_flow_ratio": 0.95,
+  "bridge_angle": 0,
+  "bridge_speed": 23,
+  "bridge_flow": 0.8,
+  "bridge_density": "100%",
+  "thick_bridges": "1",
+  "enable_extra_bridge_layer": "external_bridge_only"
+}

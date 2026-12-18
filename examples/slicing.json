@@ -1,0 +1,9 @@
+{
+  "slicing_mode": "regular",
+  "slice_closing_radius": 0.049,
+  "resolution": 0.01,
+  "use_relative_e_distances": true,
+  "high_precision_gcode": true,
+  "gcode_comments": true,
+  "z_offset": 0.0124
+}

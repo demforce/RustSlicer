@@ -1,0 +1,12 @@
+{
+  "brim_type": "outer_and_inner",
+  "brim_width": 3,
+  "brim_object_gap": 0.1,
+  "brim_flow_ratio": 1,
+  "skirt_loops": 2,
+  "skirt_height": 2,
+  "single_loop_draft_shield": 1,
+  "skirt_distance": 2,
+  "skirt_start_angle": -135,
+  "skirt_speed": 30
+}

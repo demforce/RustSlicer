@@ -1,0 +1,8 @@
+{
+  "printable_area": ["0x0","200x0","200x180","0x180"],
+  "printable_height": 200,
+  "extruder_printable_area": ["10x15,150x15,150x165,10x165"],
+  "extruder_printable_height": ["150"],
+  "extruder_offset": ["3.25x-1.5"],
+  "preferred_orientation": 30
+}

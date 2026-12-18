@@ -1,0 +1,8 @@
+{
+  "printable_area": ["-100x-100", "100x-100", "100x80", "80x100", "-100x100"],
+  "printable_height": "180",
+  "bed_exclude_area": ["-100x-100", "-78x-100", "-78x-72", "-100x-72"],
+  "brim_type": "outer_only",
+  "brim_width": 4,
+  "brim_object_gap": 0.1
+}

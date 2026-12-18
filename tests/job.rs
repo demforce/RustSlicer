@@ -82,7 +82,171 @@ fn invalid_extrusion_width_and_volume_are_errors() {
 }
 
 #[test]
-fn thin_wall_is_diagnosed_instead_of_generating_bad_toolpaths() {
-    let result = Job::prepare(&stock_inner(2., Some(0.3)), SETTINGS).unwrap_err();
+fn thin_wall_is_recovered_by_default_and_diagnosed_in_classic() {
+    let mesh = stock_inner(2., Some(0.3));
+    assert!(Job::prepare(&mesh, SETTINGS).is_ok());
+    let result = Job::prepare_configured(
+        &mesh,
+        SETTINGS,
+        Process::default(),
+        orca_rust_core::walls::WallSettings::classic(),
+    )
+    .unwrap_err();
     assert!(result.contains("troppo sottile"));
+}
+
+use orca_rust_core::job::{Infill, Process, Role};
+
+#[test]
+fn walls_grid_and_independent_skin_depths() {
+    let process = Process {
+        walls: 2,
+        density: 30,
+        pattern: Infill::Grid,
+        top: 2,
+        bottom: 1,
+        angle: 0.,
+    };
+    let job = Job::prepare_with(&stock(2., false), SETTINGS, process).unwrap();
+    let mut last = [0., 0.];
+    for (i, layer) in job.layers().iter().enumerate() {
+        let skin = i == 0 || i >= 8;
+        let has = |role| layer.moves.iter().any(|m| m.role == role);
+        assert!(has(Role::OuterWall) && has(Role::InnerWall));
+        assert_eq!(
+            layer.moves.iter().any(|m| m.role.is_solid()),
+            skin || i == 7
+        );
+        assert_eq!(has(Role::InternalBridge), i == 8);
+        assert_eq!(has(Role::Sparse), !skin);
+        if !skin {
+            for axis in 0..2 {
+                assert!(layer.moves.iter().any(|m|m.role==Role::Sparse && (m.from[axis]-m.to[axis]).abs()<1e-6));
+            }
+        }
+        for m in &layer.moves {
+            assert_eq!(m.from, last);
+            assert_eq!(m.extrude, m.role != Role::Travel);
+            last = m.to;
+        }
+    }
+    assert!(job.simulation_gcode().contains(";TYPE:Inner wall"));
+    assert!(job.distance(Role::Sparse) > 0.);
+}
+
+#[test]
+fn rotated_fill_avoids_the_entire_hole_and_alternates() {
+    use geo::{Intersects, Line, Rect};
+    let void = Rect::new((12., 12.), (16., 16.));
+    let p = Process {
+        angle: 27.,
+        density: 40,
+        top: 0,
+        bottom: 0,
+        ..Process::default()
+    };
+    let mesh = stock(2., true);
+    let mut motion = orca_rust_core::profile::Motion::default();
+    motion.surface.anchor_max.value = 0.;
+    let job = Job::prepare_profile(&mesh, SETTINGS, p, Default::default(), motion).unwrap();
+    let linked = Job::prepare_with(&mesh, SETTINGS, p).unwrap();
+    assert!(linked.distance(Role::Travel) < job.distance(Role::Travel));
+    assert!(linked.distance(Role::Sparse) > job.distance(Role::Sparse));
+    for layer in linked.layers() {
+        for m in layer.moves.iter().filter(|m| m.extrude) {
+            assert!(!void.intersects(&Line::new(m.from, m.to)));
+        }
+    }
+    for (i, layer) in job.layers().iter().enumerate() {
+        let angle = (27. + 90. * (i % 2) as f64).to_radians();
+        for m in layer.moves.iter().filter(|m| m.extrude) {
+            assert!(!void.intersects(&Line::new(m.from, m.to)));
+            if m.role == Role::Sparse {
+                let [x, y] = m.from;
+                assert!(((m.to[0] - x) * angle.sin() - (m.to[1] - y) * angle.cos()).abs() < 1e-6);
+            }
+        }
+    }
+    assert!(job.distance(Role::Sparse) > 0.);
+    let hollow = Job::prepare_with(&mesh, SETTINGS, Process { density: 0, ..p }).unwrap();
+    assert_eq!(
+        hollow.distance(Role::Solid) + hollow.distance(Role::Sparse),
+        0.
+    );
+    assert_eq!(
+        linked.simulation_gcode(),
+        Job::prepare_with(&mesh, SETTINGS, p)
+            .unwrap()
+            .simulation_gcode()
+    );
+}
+
+#[test]
+fn rejects_bad_process_settings() {
+    let p = Process::default();
+    for bad in [
+        Process { walls: 0, ..p },
+        Process { walls: 11, ..p },
+        Process { density: 101, ..p },
+        Process {
+            angle: f64::NAN,
+            ..p
+        },
+        Process { bottom: 21, ..p },
+        Process { top: 21, ..p },
+    ] {
+        assert!(Job::prepare_with(&stock(1., false), SETTINGS, bad).is_err());
+    }
+}
+
+#[test]
+fn reused_paths_are_continuous_and_respect_the_move_limit() {
+    let mesh = stock(100., true);
+    let job = Job::prepare(&mesh, SETTINGS).unwrap();
+    assert!(
+        job.layers()
+            .windows(2)
+            .all(|pair| pair[0].moves.last().unwrap().to == pair[1].moves[0].from)
+    );
+    let settings = Settings {
+        height: 0.02,
+        width: 0.15,
+        ..SETTINGS
+    };
+    // Force the raster. Adaptive narrow fill needs far fewer moves on this frame.
+    let mut motion = orca_rust_core::profile::Motion::default();
+    motion.surface.detect_narrow = false;
+    let result = Job::prepare_profile(
+        &mesh,
+        settings,
+        Process {
+            walls: 6,
+            ..Process::default()
+        },
+        Default::default(),
+        motion,
+    );
+    assert!(matches!(result, Err(error) if error.contains("Troppi movimenti")));
+}
+
+#[test]
+fn export_uses_rounded_bead_area_and_actual_layer_thickness() {
+    let job = Job::prepare(&stock(0.5, false), SETTINGS).unwrap();
+    let code = job.simulation_gcode();
+    for (layer, block) in job.layers().iter().zip(code.split(";LAYER:").skip(1)) {
+        let first = block
+            .lines()
+            .find(|line| line.starts_with("G1 X") && line.contains(" E"))
+            .unwrap();
+        let e: f64 = first
+            .split_whitespace()
+            .find_map(|s| s.strip_prefix('E'))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let h = layer.thickness;
+        let area = (0.4 - h) * h + std::f64::consts::PI * (h / 2.).powi(2);
+        let filament = std::f64::consts::PI * 0.875_f64.powi(2);
+        assert!((e - 7.6 * area / filament).abs() < 1e-7);
+    }
 }

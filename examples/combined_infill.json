@@ -1,0 +1,11 @@
+{
+  "sparse_infill_density": "20%",
+  "sparse_infill_pattern": "rectilinear",
+  "minimum_sparse_infill_area": 0,
+  "top_shell_layers": 3,
+  "bottom_shell_layers": 3,
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0,
+  "infill_combination": 1,
+  "infill_combination_max_layer_height": "100%"
+}

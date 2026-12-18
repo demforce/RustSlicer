@@ -1,4 +1,28 @@
 use std::collections::BTreeMap;
+mod paint;
+mod threemf;
+pub use paint::{SeamBrush, SeamMap, SeamPaint};
+pub use threemf::Model;
+
+/// Rigid rotations in degrees around the center of the original bounding box.
+/// Apply X, Y, Z to the STL, then rotate the placed part around the bed normal.
+/// Only the last rotation defines the frame for model-aligned infill.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pose {
+    pub object: [f64; 3],
+    pub instance_z: f64,
+}
+
+fn rotation(degrees: f64) -> (f64, f64) {
+    // Exact quarter turns keep horizontal faces on a single slicing plane.
+    match degrees.rem_euclid(360.) {
+        0. => (0., 1.),
+        90. => (1., 0.),
+        180. => (0., -1.),
+        270. => (-1., 0.),
+        angle => angle.to_radians().sin_cos(),
+    }
+}
 
 pub type Point = [f64; 3];
 pub type Triangle = [Point; 3];
@@ -6,7 +30,97 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FACES: usize = 500_000;
 
 #[derive(Debug)]
-pub struct Mesh(Vec<Triangle>);
+pub struct Mesh {
+    name: String,
+    faces: Vec<Triangle>,
+    modifiers: Vec<Modifier>,
+    paint: SeamMap,
+    bounds: geo::Rect,
+    base: f64,
+    pub(crate) instance_z: f64,
+    pub(crate) shells: Option<Vec<u32>>,
+}
+
+/// Exact seam positions (measured counterclockwise) and priority areas.
+/// Exact positions take precedence over all area preferences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeamTarget {
+    Left,
+    Center,
+    Right,
+    Enforced,
+    Blocked,
+    Neutral,
+}
+impl SeamTarget {
+    pub(crate) fn exact(self) -> bool {
+        matches!(self, Self::Left | Self::Center | Self::Right)
+    }
+}
+
+/// A seam constraint in the model's coordinate system at attachment time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeamBox {
+    pub min: Point,
+    pub max: Point,
+    pub target: SeamTarget,
+}
+
+impl SeamBox {
+    fn corners(self) -> [Point; 8] {
+        std::array::from_fn(|bits: usize| {
+            std::array::from_fn(|i| {
+                if bits & (1 << i) == 0 {
+                    self.min[i]
+                } else {
+                    self.max[i]
+                }
+            })
+        })
+    }
+}
+
+#[derive(Debug)]
+struct Modifier {
+    spec: SeamBox,
+    corners: [Point; 8],
+}
+
+impl Mesh {
+    /// Replace the ordered set atomically. Attach before orienting the part
+    /// so the same rigid transform acts on the mesh and the constraints.
+    pub fn set_seam_boxes(&mut self, boxes: &[SeamBox]) -> Result<(), String> {
+        self.modifiers = boxes
+            .iter()
+            .map(|&spec| {
+                if !(0..3).all(|i| {
+                    spec.min[i] >= -1e6 && spec.max[i] <= 1e6 && spec.max[i] - spec.min[i] >= 1e-6
+                }) {
+                    return Err(
+                        "Volume di giunzione non valido. Controlla minimi e massimi XYZ.".into(),
+                    );
+                }
+                let corners = spec.corners();
+                Ok(Modifier { spec, corners })
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(())
+    }
+
+    /// Original specification and current vertices indexed by XYZ bits.
+    pub fn seam_boxes(&self) -> impl ExactSizeIterator<Item = (SeamBox, &[Point; 8])> {
+        self.modifiers.iter().map(|m| (m.spec, &m.corners))
+    }
+
+    fn transform_modifiers(&self, transform: impl Fn(Point) -> Point) -> Vec<Modifier> {
+        self.seam_boxes()
+            .map(|(spec, vertices)| Modifier {
+                spec,
+                corners: vertices.map(&transform),
+            })
+            .collect()
+    }
+}
 
 impl Mesh {
     pub fn from_stl(data: &[u8]) -> Result<Self, String> {
@@ -40,28 +154,186 @@ impl Mesh {
         Self::validate(faces)
     }
 
-    pub fn face_count(&self) -> usize {
-        self.0.len()
+    pub fn object_name(&self) -> &str {
+        if self.name.is_empty() {
+            "Modello"
+        } else {
+            &self.name
+        }
     }
+
+    /// Keep a bounded, single-line name for object comments and 3MF metadata.
+    pub fn set_object_name(&mut self, value: &str) {
+        self.name = value
+            .trim()
+            .chars()
+            .take(256)
+            .map(|c| {
+                if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{fffe}' | '\u{ffff}')
+                {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
+    }
+
+    pub fn face_count(&self) -> usize {
+        self.faces.len()
+    }
+    /// Closed, counterclockwise hull of the placed model without modifiers.
+    pub(crate) fn projected_hull(&self, [dx, dy]: [f64; 2]) -> Vec<geo::Coord> {
+        use geo::{Coord, algorithm::convex_hull::quick_hull};
+        let mut points: Vec<_> = self
+            .triangles()
+            .iter()
+            .flatten()
+            .map(|&[x, y, _]| Coord {
+                x: x + dx,
+                y: y + dy,
+            })
+            .collect();
+        quick_hull(&mut points).0
+    }
+    pub(crate) fn xy_bounds(&self, position: [f64; 2]) -> geo::Rect {
+        let shift = geo::Coord::from(position);
+        geo::Rect::new(self.bounds.min() + shift, self.bounds.max() + shift)
+    }
+
+    pub fn base(&self) -> f64 {
+        self.base
+    }
+
+    /// Reuse the input (None) for an unchanged pose. Rigid transforms
+    /// preserve face connectivity and winding, so no edge table is needed.
+    pub fn oriented(&self, pose: Pose) -> Result<Option<Self>, String> {
+        if !pose.instance_z.is_finite() || !pose.object.iter().all(|v| v.is_finite()) {
+            return Err("Angolo di rotazione non valido.".into());
+        }
+        let [x, y, z] = pose.object.map(|v| v % 360.);
+        let instance = pose.instance_z % 360.;
+        if [x, y, z, instance] == [0.; 4] {
+            return Ok(None);
+        }
+        let (sx, cx) = rotation(x);
+        let (sy, cy) = rotation(y);
+        let (sz, cz) = rotation(z + instance);
+        let center = self.bounds.center();
+        let mid = if x == 0. && y == 0. {
+            // A placement edit leaves all Z coordinates unchanged.
+            0.
+        } else {
+            let top = self
+                .faces
+                .iter()
+                .flatten()
+                .map(|p| p[2])
+                .fold(self.base, f64::max);
+            self.base.midpoint(top)
+        };
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        let mut base = f64::INFINITY;
+        let transform = |[x, y, z]: Point| {
+            let (x, y, z) = (x - center.x, y - center.y, z - mid);
+            let (y, z) = (cx * y - sx * z, sx * y + cx * z);
+            let (x, z) = (cy * x + sy * z, cy * z - sy * x);
+            [
+                center.x + cz * x - sz * y,
+                center.y + sz * x + cz * y,
+                z + mid,
+            ]
+        };
+        let faces = self
+            .faces
+            .iter()
+            .map(|t| {
+                t.map(|v| {
+                    let p = transform(v);
+                    for i in 0..2 {
+                        lo[i] = lo[i].min(p[i]);
+                        hi[i] = hi[i].max(p[i]);
+                    }
+                    base = base.min(p[2]);
+                    p
+                })
+            })
+            .collect();
+        // Preserve the sign at ±180 degrees, as in atan2(sin, cos).
+        let total = (self.instance_z + instance) % 360.;
+        let instance_z = if total.abs() > 180. {
+            total - 360. * total.signum()
+        } else {
+            total
+        };
+        Ok(Some(Self {
+            faces,
+            name: self.name.clone(),
+            modifiers: self.transform_modifiers(transform),
+            paint: self.paint.clone(),
+            bounds: geo::Rect::new(lo, hi),
+            base,
+            instance_z,
+            shells: self.shells.clone(),
+        }))
+    }
+
+    /// Scale local coordinates before bed placement. A positive scale
+    /// preserves winding, topology and the per-face shell identifiers.
+    pub(crate) fn compensated(&self, scale: Point) -> Option<Self> {
+        if scale == [1.; 3] {
+            return None;
+        }
+        let transform = |[x, y, z]: Point| [x * scale[0], y * scale[1], (z - self.base) * scale[2]];
+        let faces = self.faces.iter().map(|t| t.map(transform)).collect();
+        Some(Self {
+            faces,
+            name: self.name.clone(),
+            modifiers: self.transform_modifiers(transform),
+            paint: self.paint.clone(),
+            bounds: geo::Rect::new(self.bounds.min() * scale[0], self.bounds.max() * scale[0]),
+            base: 0.,
+            instance_z: self.instance_z,
+            shells: self.shells.clone(),
+        })
+    }
+
     pub fn triangles(&self) -> &[Triangle] {
-        &self.0
+        &self.faces
+    }
+
+    // Signed zero denotes the same vertex both in the manifold check
+    // and when indexing triangles for 3MF.
+    fn vertex_key(p: Point) -> [u64; 3] {
+        p.map(|x| if x == 0. { 0 } else { x.to_bits() })
     }
 
     fn validate(faces: Vec<Triangle>) -> Result<Self, String> {
         if faces.is_empty() {
-            return Err("Lo STL non contiene facce.".into());
+            return Err("Il modello non contiene facce.".into());
         }
         type Key = [u64; 3];
-        let key = |p: Point| -> Key { p.map(|x| if x == 0. { 0 } else { x.to_bits() }) };
-        let mut edges = BTreeMap::<(Key, Key), (u32, i32)>::new();
+        let key = Self::vertex_key;
+        // Each closed edge joins exactly two faces. Record the first face
+        // while checking winding so we can skip 3D island tracking on a
+        // single shell without rebuilding the edge table at slice time.
+        const MANIFOLD: &str =
+            "La mesh è aperta, non manifold o ha facce con orientamento incoerente.";
+        let mut edges = BTreeMap::<(Key, Key), Option<(u32, bool)>>::new();
+        let mut parents: Vec<_> = (0..faces.len() as u32).collect();
+        let mut shells = faces.len();
+        let mut base = f64::INFINITY;
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
         let mut unique = std::collections::BTreeSet::new();
-        for [a, b, c] in faces.iter().copied() {
+        for (i, [a, b, c]) in faces.iter().copied().enumerate() {
             if [a, b, c]
                 .into_iter()
                 .flatten()
                 .any(|x| !x.is_finite() || x.abs() > 1e6)
             {
-                return Err("Coordinate STL non valide.".into());
+                return Err("Coordinate della mesh non valide.".into());
             }
             let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
@@ -71,29 +343,72 @@ impl Mesh {
                 u[0] * v[1] - u[1] * v[0],
             ];
             if cross.iter().map(|x| x * x).sum::<f64>() <= 1e-24 {
-                return Err("Lo STL contiene una faccia degenere.".into());
+                return Err("Il modello contiene una faccia degenere.".into());
+            }
+            for p in [a, b, c] {
+                base = base.min(p[2]);
+                for k in 0..2 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
             }
             let [a, b, c] = [key(a), key(b), key(c)];
             let mut face = [a, b, c];
             face.sort_unstable();
             if !unique.insert(face) {
-                return Err("Lo STL contiene facce duplicate.".into());
+                return Err("Il modello contiene facce duplicate.".into());
             }
             for (p, q) in [(a, b), (b, c), (c, a)] {
-                let (edge, dir) = if p < q { ((p, q), 1) } else { ((q, p), -1) };
-                let (n, d) = edges.entry(edge).or_default();
-                *n += 1;
-                *d += dir;
+                use std::collections::btree_map::Entry;
+                let edge = (p.min(q), p.max(q));
+                match edges.entry(edge) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(Some((i as u32, p < q)));
+                    }
+                    Entry::Occupied(mut slot) => {
+                        let (other, forward) = slot.get_mut().take().ok_or(MANIFOLD)?;
+                        if forward == (p < q) {
+                            return Err(MANIFOLD.into());
+                        }
+                        let a = root(&mut parents, i);
+                        let b = root(&mut parents, other as usize);
+                        if a != b {
+                            parents[b] = a as u32;
+                            shells -= 1;
+                        }
+                    }
+                }
             }
         }
-        if edges.values().any(|&(n, d)| n != 2 || d != 0) {
-            return Err(
-                "La mesh è aperta, non manifold o ha facce con orientamento incoerente.".into(),
-            );
+        if edges.values().any(Option::is_some) {
+            return Err(MANIFOLD.into());
         }
-        Ok(Self(faces))
+        Ok(Self {
+            faces,
+            bounds: geo::Rect::new(lo, hi),
+            base,
+            name: String::new(),
+            modifiers: Vec::new(),
+            paint: SeamMap::default(),
+            instance_z: 0.,
+            shells: (shells > 1).then(|| {
+                for i in 0..parents.len() {
+                    parents[i] = root(&mut parents, i) as u32;
+                }
+                parents
+            }),
+        })
     }
 }
+
+fn root(parents: &mut [u32], mut i: usize) -> usize {
+    while parents[i] as usize != i {
+        parents[i] = parents[parents[i] as usize];
+        i = parents[i] as usize;
+    }
+    i
+}
+
 fn parse_ascii(data: &[u8]) -> Result<Vec<Triangle>, String> {
     let bad = || "STL troncato o sintassi ASCII non valida.".to_owned();
     let input = std::str::from_utf8(data).map_err(|_| bad())?;

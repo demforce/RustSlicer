@@ -1,0 +1,14 @@
+{
+  "counterbore_hole_bridging": "partiallybridge",
+  "wall_loops": 2,
+  "wall_generator": "arachne",
+  "bottom_shell_layers": 3,
+  "top_shell_layers": 3,
+  "sparse_infill_pattern": "rectilinear",
+  "sparse_infill_density": "100%",
+  "bridge_angle": 90,
+  "detect_overhang_wall": 1,
+  "enable_overhang_speed": 0,
+  "slow_down_for_layer_cooling": 0,
+  "resolution": 0.001
+}

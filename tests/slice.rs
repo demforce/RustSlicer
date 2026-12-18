@@ -44,3 +44,25 @@ fn rejects_moves_off_the_plate_and_bad_layer_heights() {
     assert!(contours(&mesh, VOL, [0., 0.], f64::NAN).is_err());
     assert!(contours(&mesh, VOL, [0., 0.], 1e-9).is_err());
 }
+
+#[test]
+fn indexed_planes_include_partial_last_layer() {
+    let layers = contours(&stock(0.5, false), VOL, [0., 0.], 0.2).unwrap();
+    assert_eq!(layers.len(), 3);
+    assert!((layers[2].z - 0.45).abs() < 1e-9);
+    assert!((layers[2].thickness - 0.1).abs() < 1e-9);
+    assert_eq!(layers[2].contours, layers[0].contours);
+}
+
+#[test]
+fn binary_stl_rounding_cannot_add_a_vanishing_layer() {
+    for n in [1, 2, 3, 6, 9, 41, 101] {
+        let mesh = stock(n as f64 * 0.2, false);
+        let layers = contours(&mesh, VOL, [0., 0.], 0.2).unwrap();
+        assert_eq!(layers.len(), n);
+        assert!(layers.iter().all(|l| (l.thickness - 0.2).abs() < 1e-6));
+    }
+    let partial = contours(&stock(0.4001, false), VOL, [0., 0.], 0.2).unwrap();
+    assert_eq!(partial.len(), 3);
+    assert!((partial[2].thickness - 0.0001).abs() < 1e-7);
+}

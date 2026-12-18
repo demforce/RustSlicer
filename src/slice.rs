@@ -1,11 +1,12 @@
 use crate::mesh::{Mesh, Triangle};
-use std::collections::{BTreeMap, BTreeSet};
+use rayon::prelude::*;
+use std::collections::BTreeMap;
 
 pub type Point2 = [f64; 2];
 type Grid = [i64; 2];
 const SCALE: f64 = 1_000_000.;
 const MAX_TRIANGLE_LAYER_PAIRS: usize = 30_000_000;
-const MAX_LAYERS: usize = 5_000;
+pub(crate) const MAX_LAYERS: usize = 5_000;
 const SHAPE_ERROR: &str = "Contorni ambigui o aperti: slicing interrotto.";
 
 #[derive(Debug)]
@@ -22,114 +23,428 @@ pub struct Volume {
     pub z: f64,
 }
 
+/// An omitted profile option retains the original partial final layer.
+/// Fixed and precise modes instead select layers by their midplanes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LayerHeights {
+    pub precise: Option<bool>,
+    pub min: f64,
+    pub max: f64,
+}
+
+impl Default for LayerHeights {
+    fn default() -> Self {
+        Self {
+            precise: None,
+            min: 0.07,
+            max: 0.,
+        }
+    }
+}
+
+impl LayerHeights {
+    pub(crate) fn validate(self) -> Result<(), String> {
+        if !(0.0..=2.).contains(&self.min)
+            || !(0.0..=2.).contains(&self.max)
+            || (self.max > 0. && self.max < self.min)
+        {
+            return Err("Limiti di altezza strato non validi.".into());
+        }
+        Ok(())
+    }
+
+    fn adjustment(self, n: usize, extent: f64, first: f64, h: f64) -> f64 {
+        // Constant layer heights allow a uniform correction over five layers.
+        // Leave the first layer untouched and retain nominal heights if the
+        // full correction cannot fit within the allowed range.
+        if self.precise != Some(true) || n < 6 {
+            return 0.;
+        }
+        let delta = (extent - first - (n - 1) as f64 * h) / 5.;
+        let min = if self.min == 0. {
+            0.07
+        } else {
+            self.min.max(0.01)
+        };
+        if (min.min(h) - 1e-9..=self.max.max(h) + 1e-9).contains(&(h + delta)) {
+            delta
+        } else {
+            0.
+        }
+    }
+}
+
 pub fn contours(
     mesh: &Mesh,
     volume: Volume,
     offset: [f64; 2],
     height: f64,
 ) -> Result<Vec<Layer>, String> {
-    if !height.is_finite()
-        || !(0.02..=2.).contains(&height)
-        || offset.iter().any(|x| !x.is_finite())
-        || [volume.x, volume.y, volume.z]
-            .iter()
-            .any(|x| !x.is_finite() || *x <= 0. || *x > 1_000.)
-    {
-        return Err("Volume, posizione o altezza strato non validi.".into());
-    }
-    let mut bottom = f64::INFINITY;
-    let mut top = f64::NEG_INFINITY;
-    for &[a, b, c] in mesh.triangles() {
-        for [x, y, z] in [a, b, c] {
-            if !(0.0..=volume.x).contains(&(x + offset[0]))
-                || !(0.0..=volume.y).contains(&(y + offset[1]))
-            {
-                return Err("Il modello esce dalla superficie del piatto.".into());
-            }
-            bottom = bottom.min(z);
-            top = top.max(z);
-        }
-    }
-    let extent = top - bottom;
-    if extent <= 0. || extent > volume.z {
-        return Err("Altezza del modello fuori volume.".into());
-    }
-    let n = ((extent / height - 1e-10).ceil() as usize).max(1);
-    if n > MAX_LAYERS || mesh.face_count().saturating_mul(n) > MAX_TRIANGLE_LAYER_PAIRS {
-        return Err("Modello o numero di strati oltre il limite di questa versione.".into());
-    }
-    let mut layers = Vec::with_capacity(n);
-    for i in 0..n {
-        let start = (i as f64) * height;
-        let end = (((i + 1) as f64) * height).min(extent);
-        let z = start + (end - start) / 2.;
-        let plane = bottom + z;
-        let mut next = BTreeMap::<Grid, Grid>::new();
-        let mut has_incoming = BTreeSet::<Grid>::new();
-        for face in mesh.triangles() {
-            if let Some((a, b)) = intersect(face, plane, offset)
-                && (next.insert(a, b).is_some() || !has_incoming.insert(b))
-            {
-                return Err(SHAPE_ERROR.into());
-            }
-        }
-        let mut paths = Vec::new();
-        while let Some((&start, _)) = next.first_key_value() {
-            let mut here = start;
-            let mut ring = Vec::new();
-            loop {
-                ring.push(here);
-                here = next.remove(&here).ok_or(SHAPE_ERROR)?;
-                if here == start {
-                    break;
-                }
-            }
-            let mut linear = Vec::new();
-            for j in 0..ring.len() {
-                let a = ring[(j + ring.len() - 1) % ring.len()];
-                let b = ring[j];
-                let c = ring[(j + 1) % ring.len()];
-                let [ux, uy] = [b[0] - a[0], b[1] - a[1]].map(i128::from);
-                let [vx, vy] = [c[0] - b[0], c[1] - b[1]].map(i128::from);
-                // Rounding to the grid can introduce a one-micron kink.
-                if (ux * vy - uy * vx).abs() > (ux.abs() + uy.abs() + vx.abs() + vy.abs())
-                    || ux * vx + uy * vy < 0
-                {
-                    linear.push(b.map(|x| x as f64 / SCALE));
-                }
-            }
-            if linear.len() < 3 {
-                return Err(SHAPE_ERROR.into());
-            }
-            linear.push(linear[0]);
-            paths.push(linear);
-        }
-        layers.push(Layer {
-            z,
-            top: end,
-            thickness: end - start,
-            contours: paths,
-        });
-    }
+    let mut layers = Vec::new();
+    let planes = plan_layers(
+        mesh,
+        volume,
+        offset,
+        height,
+        height,
+        LayerHeights::default(),
+        &crate::bed::Bed::default(),
+    )?;
+    visit_layers(mesh, offset, &planes, |layer, _| {
+        layers.push(layer);
+        Ok(())
+    })?;
     if layers.iter().all(|l| l.contours.is_empty()) {
         return Err("Nessuna sezione stampabile trovata.".into());
     }
     Ok(layers)
 }
 
-fn intersect(t: &Triangle, z: f64, offset: [f64; 2]) -> Option<(Grid, Grid)> {
+// An exact horizontal edge belongs to the triangle below it. Compare in
+// the same precision as binary STL and the reference slicing planes. Keep
+// the original doubles for interpolation between distinct heights.
+fn below(vertex: f64, plane: f64) -> bool {
+    (vertex as f32) < plane as f32
+}
+
+pub(crate) struct Planes {
+    samples: Vec<(f64, f64, f64, f64)>,
+    pub nominal: f64,
+    pub extent: f64,
+    pub prism: bool,
+}
+impl Planes {
+    /// Keep the first layer centered to protect adhesion. Above it the
+    /// sampling plane tracks the lower face, including precise-Z changes.
+    pub fn contour(&mut self, minimum: f64) -> Result<(), String> {
+        for (_, z, top, h) in self.samples.iter_mut().skip(1) {
+            if minimum > *h + 1e-6 {
+                return Err(
+                    "Quota minima del profilo Z superiore allo spessore dello strato.".into(),
+                );
+            }
+            *z = *top - *h + minimum.min(*h);
+        }
+        Ok(())
+    }
+
+    /// Only trim a terminal run when the entire mesh above the cut,
+    /// including every intersection, is narrower than one printable
+    /// feature. This bound is monotone even for overhangs. Never drop
+    /// an internal layer or turn an unprintable job into an empty one.
+    pub fn trim_tip(&mut self, mesh: &Mesh, minimum: f64) -> usize {
+        let n = self.len();
+        if n < 2 {
+            return 0;
+        }
+        let fits = |&(bottom, z, _, _): &(f64, f64, f64, f64)| {
+            if below(self.extent, z) {
+                return false;
+            }
+            if self.prism || minimum == 0. {
+                return true;
+            }
+            let mut low = [f64::INFINITY; 2];
+            let mut high = [f64::NEG_INFINITY; 2];
+            for tri in mesh.triangles() {
+                let vertices = tri
+                    .iter()
+                    .filter(|v| !below(v[2] - bottom, z))
+                    .map(|v| [v[0], v[1]]);
+                let cut = facet_segment(tri, bottom, z, [0.; 2]);
+                for p in vertices.chain(cut.into_iter().flatten()) {
+                    for i in 0..2 {
+                        low[i] = low[i].min(p[i]);
+                        high[i] = high[i].max(p[i]);
+                    }
+                    if (0..2).all(|i| high[i] - low[i] + 1e-6 >= minimum) {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+        if fits(&self.samples[n - 1]) {
+            return 0;
+        }
+        let keep = 1 + self.samples[1..n - 1].partition_point(fits);
+        self.samples.truncate(keep);
+        n - keep
+    }
+
+    pub fn mesh_z(&self, index: usize) -> f64 {
+        self.samples[index].0 + self.samples[index].1
+    }
+    pub fn len(&self) -> usize {
+        self.samples.len()
+    }
+    pub fn top(&self, index: usize) -> f64 {
+        self.samples[index].2
+    }
+}
+
+pub(crate) fn plan_layers(
+    mesh: &Mesh,
+    volume: Volume,
+    offset: Point2,
+    height: f64,
+    first_height: f64,
+    heights: LayerHeights,
+    bed: &crate::bed::Bed,
+) -> Result<Planes, String> {
+    if !(0.02..=2.).contains(&first_height)
+        || !height.is_finite()
+        || !(0.02..=2.).contains(&height)
+        || offset.iter().any(|x| !x.is_finite())
+        || !volume.z.is_finite()
+        || volume.z <= 0.
+        || volume.z > 214_700.
+        || [volume.x, volume.y]
+            .iter()
+            .any(|x| !x.is_finite() || *x <= 0. || *x > 1_000.)
+    {
+        return Err("Volume, posizione o altezza strato non validi.".into());
+    }
+    bed.check_model(mesh, volume, offset)?;
+    let bottom = mesh.base();
+    let top = mesh
+        .triangles()
+        .iter()
+        .flatten()
+        .map(|p| p[2])
+        .fold(bottom, f64::max);
+    let extent = top - bottom;
+    if extent <= 0. || extent > volume.z {
+        return Err("Altezza del modello fuori volume.".into());
+    }
+    let partial = heights.precise.is_none();
+    let n = if partial {
+        // An STL top such as 0.2 mm can round just above the nominal
+        // plane. Use the same precision as the intersection sweep so
+        // this rounding cannot create a second, nearly zero-height layer.
+        let full = 1 + ((extent - first_height) / height).floor() as usize;
+        let last = first_height + (full - 1) as f64 * height;
+        full + usize::from(below(last, extent))
+    } else {
+        // Orca advances Z by addition. At an exact half-height boundary
+        // repeated addition and index multiplication can differ by one
+        // ULP and therefore by an entire layer before height correction.
+        let mut z = first_height;
+        let mut count = 1;
+        while z + 0.5 * height < extent && count <= MAX_LAYERS {
+            count += 1;
+            z += height;
+        }
+        count
+    };
+    if n > MAX_LAYERS {
+        return Err("Troppi strati.".into());
+    }
+    let delta = heights.adjustment(n, extent, first_height, height);
+    let boundary = |i: usize| {
+        let nominal = first_height + i as f64 * height;
+        if partial {
+            nominal.min(extent)
+        } else {
+            nominal + (i + 1).saturating_sub(n.saturating_sub(5)) as f64 * delta
+        }
+    };
+    if boundary(n - 1) > volume.z + 1e-9 {
+        return Err("Ultimo strato fuori dal volume di stampa.".into());
+    }
+    let planes: Vec<_> = (0..n)
+        .map(|i| {
+            let start = if i == 0 { 0. } else { boundary(i - 1) };
+            let end = boundary(i);
+            let mid = start + (end - start) / 2.;
+            let z = if i == 0 && mid >= extent {
+                extent * 0.5
+            } else {
+                mid.min(extent)
+            };
+            (bottom, z, end, end - start)
+        })
+        .collect();
+    // For a two-level extrusion every side projects to a single XY
+    // segment. The diagonal seam moves with Z but the contour does not.
+    let prism = mesh.triangles().iter().all(|face| {
+        let [a, b, c] = face.map(|p| p[2]);
+        [a, b, c].iter().all(|&z| z == bottom || z == top)
+            && (a == b && b == c || (0..3).any(|i| face[i][..2] == face[(i + 1) % 3][..2]))
+    });
+    Ok(Planes {
+        prism,
+        samples: planes,
+        nominal: height,
+        extent,
+    })
+}
+
+// Sweep half-open triangle Z intervals over the actual sampling planes, including
+// the midpoint of the final partial layer. No per-triangle/per-layer index.
+pub(crate) fn visit_layers(
+    mesh: &Mesh,
+    offset: Point2,
+    plan: &Planes,
+    mut visit: impl FnMut(Layer, usize) -> Result<(), String>,
+) -> Result<(), String> {
+    let planes = &plan.samples;
+    let n = planes.len();
+    let bottom = planes[0].0;
+    let mut starts = vec![Vec::new(); n];
+    let mut ends = vec![Vec::new(); n + 1];
+    let mut work = 0;
+    for (id, face) in mesh.triangles().iter().enumerate() {
+        let [a, b, c] = face.map(|p| p[2]);
+        if a == b && b == c {
+            continue;
+        }
+        let first = planes.partition_point(|p| !below(a.min(b).min(c) - bottom, p.1));
+        let end = planes.partition_point(|p| !below(a.max(b).max(c) - bottom, p.1));
+        if first < end {
+            work += end - first;
+            if work > MAX_TRIANGLE_LAYER_PAIRS {
+                return Err("Troppe intersezioni fra triangoli e strati.".into());
+            }
+            starts[first].push(id);
+            ends[end].push(id);
+        }
+    }
+    if plan.prism {
+        let template = section(mesh, &starts[0], planes[0], offset)?;
+        for &(_, z, top, thickness) in planes {
+            visit(
+                Layer {
+                    z,
+                    top,
+                    thickness,
+                    contours: template.contours.clone(),
+                },
+                n,
+            )?;
+        }
+        return Ok(());
+    }
+    let mut active = Vec::new();
+    let mut slots = vec![0usize; mesh.face_count()];
+    let mut batch = Vec::new();
+    let mut count = 0;
+    for (i, &sample) in planes.iter().enumerate() {
+        for &id in &ends[i] {
+            let slot = slots[id];
+            active.swap_remove(slot);
+            if slot < active.len() {
+                slots[active[slot]] = slot;
+            }
+        }
+        for &id in &starts[i] {
+            slots[id] = active.len();
+            active.push(id);
+        }
+        if work < 16000 {
+            visit(section(mesh, &active, sample, offset)?, n)?;
+            continue;
+        }
+        count += active.len();
+        batch.push((sample, active.clone()));
+        if batch.len() == 64 || count >= 64000 || i + 1 == n {
+            let results: Vec<_> = batch
+                .par_iter()
+                .map(|(sample, ids)| section(mesh, ids, *sample, offset))
+                .collect();
+            for layer in results {
+                visit(layer?, n)?;
+            }
+            batch.clear();
+            count = 0;
+        }
+    }
+    Ok(())
+}
+
+fn section(
+    mesh: &Mesh,
+    ids: &[usize],
+    (bottom, z, top, thickness): (f64, f64, f64, f64),
+    offset: Point2,
+) -> Result<Layer, String> {
+    let mut next = BTreeMap::<Grid, Grid>::new();
+    for &id in ids {
+        let face = &mesh.triangles()[id];
+        if let Some((a, b)) = intersect(face, bottom, z, offset)
+            && next.insert(a, b).is_some()
+        {
+            return Err(SHAPE_ERROR.into());
+        }
+    }
+    let mut paths = Vec::new();
+    while let Some((&start, _)) = next.first_key_value() {
+        let mut here = start;
+        let mut ring = Vec::new();
+        loop {
+            ring.push(here);
+            here = next.remove(&here).ok_or(SHAPE_ERROR)?;
+            if here == start {
+                break;
+            }
+        }
+        let mut linear = Vec::new();
+        for j in 0..ring.len() {
+            let a = ring[(j + ring.len() - 1) % ring.len()];
+            let b = ring[j];
+            let c = ring[(j + 1) % ring.len()];
+            let [ux, uy] = [b[0] - a[0], b[1] - a[1]].map(i128::from);
+            let [vx, vy] = [c[0] - b[0], c[1] - b[1]].map(i128::from);
+            // Rounding to the grid can introduce a one-micron kink.
+            if (ux * vy - uy * vx).abs() > (ux.abs() + uy.abs() + vx.abs() + vy.abs())
+                || ux * vx + uy * vy < 0
+            {
+                linear.push(b.map(|x| x as f64 / SCALE));
+            }
+        }
+        if linear.len() < 3 {
+            return Err(SHAPE_ERROR.into());
+        }
+        linear.push(linear[0]);
+        paths.push(linear);
+    }
+    Ok(Layer {
+        z,
+        top,
+        thickness,
+        contours: paths,
+    })
+}
+
+fn intersect(t: &Triangle, bottom: f64, z: f64, offset: [f64; 2]) -> Option<(Grid, Grid)> {
+    let [a, b] =
+        facet_segment(t, bottom, z, offset)?.map(|p| p.map(|x| (x * SCALE).round() as i64));
+    (a != b).then_some((a, b))
+}
+
+/// Section in bed coordinates before topology grid quantization. Project
+/// paint boundaries at full precision so a stationary point on a rotated
+/// edge does not oscillate by a grid unit between layers.
+pub(crate) fn facet_segment(
+    t: &Triangle,
+    bottom: f64,
+    z: f64,
+    offset: Point2,
+) -> Option<[Point2; 2]> {
     let (mut up, mut down) = (None, None);
     for i in 0..3 {
         let (p, q) = (t[i], t[(i + 1) % 3]);
-        if (p[2] <= z) == (q[2] <= z) {
+        if below(p[2] - bottom, z) == below(q[2] - bottom, z) {
             continue;
         }
         let rising = p[2] < q[2];
         let (a, b) = if rising { (p, q) } else { (q, p) };
-        let ratio = (z - a[2]) / (b[2] - a[2]);
-        let xy = std::array::from_fn(|j| {
-            ((a[j] + (b[j] - a[j]) * ratio + offset[j]) * SCALE).round() as i64
-        });
+        let ratio = if (b[2] - bottom) as f32 == z as f32 {
+            1.
+        } else {
+            (z - (a[2] - bottom)) / (b[2] - a[2])
+        };
+        let xy = std::array::from_fn(|j| a[j] + (b[j] - a[j]) * ratio + offset[j]);
         if rising {
             up = Some(xy);
         } else {
@@ -137,7 +452,7 @@ fn intersect(t: &Triangle, z: f64, offset: [f64; 2]) -> Option<(Grid, Grid)> {
         }
     }
     match (down, up) {
-        (Some(a), Some(b)) if a != b => Some((a, b)),
+        (Some(a), Some(b)) if a != b => Some([a, b]),
         _ => None,
     }
 }

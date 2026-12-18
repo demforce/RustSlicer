@@ -1,0 +1,6 @@
+{
+  "gcode_flavor": "klipper",
+  "gcode_label_objects": true,
+  "exclude_object": true,
+  "exclude_object_tolerance": 0.1
+}

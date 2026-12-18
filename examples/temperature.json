@@ -1,0 +1,16 @@
+{
+  "gcode_flavor": "marlin2",
+  "curr_bed_type": "Textured PEI Plate",
+  "textured_plate_temp_initial_layer": ["71"],
+  "textured_plate_temp": ["60"],
+  "nozzle_temperature_initial_layer": ["235"],
+  "nozzle_temperature": ["215"],
+  "support_chamber_temp_control": true,
+  "activate_chamber_temp_control": ["1"],
+  "chamber_temperature": ["42"],
+  "auxiliary_fan": true,
+  "additional_cooling_fan_speed": ["60"],
+  "close_fan_the_first_x_layers": ["2"],
+  "activate_air_filtration": ["1"],
+  "gcode_comments": true
+}

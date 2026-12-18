@@ -1,0 +1,10 @@
+{
+  "sparse_infill_pattern": "rectilinear",
+  "sparse_infill_density": "20%",
+  "sparse_infill_rotate_template": "0,30,60,90",
+  "solid_infill_rotate_template": "+15#2",
+  "bottom_shell_layers": 3,
+  "top_shell_layers": 3,
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0
+}

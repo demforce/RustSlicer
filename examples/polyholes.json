@@ -1,0 +1,6 @@
+{
+  "hole_to_polyhole": 1,
+  "hole_to_polyhole_threshold": "1%",
+  "hole_to_polyhole_twisted": 1,
+  "hole_to_polyhole_max_edges": 10
+}
