@@ -61,6 +61,7 @@ impl Scope {
 struct Template {
     tokens: Arc<[Token]>,
     reset: bool,
+    footprint: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +77,7 @@ enum Token {
     Report(lifecycle::Report),
     Bounds(lifecycle::Bounds, usize),
     Advance(Expr),
+    Keyword(Expr),
     Index,
     Number,
     Count,
@@ -418,6 +420,35 @@ fn layer_lines(text: &str) -> Option<String> {
     Some(out)
 }
 
+// Keep comment directives in a separate stack so they cannot suppress
+// commands or close the surrounding template's control flow.
+fn control(source: &str, scope: Scope, stack: &mut Vec<bool>, limit: usize) -> Option<Token> {
+    let source = source.trim();
+    let argument = |op| {
+        source
+            .strip_prefix(op)
+            .filter(|s| s.starts_with([' ', '\t', '(']))
+    };
+    if source == "endif" {
+        stack.pop()?;
+        Some(Token::End)
+    } else if source == "else" && !*stack.last()? {
+        *stack.last_mut()? = true;
+        Some(Token::Else)
+    } else if let Some(expr) = argument("if")
+        && stack.len() < limit
+    {
+        stack.push(false);
+        Some(Token::If(Expr::parse(expr, scope)?))
+    } else if let Some(expr) = argument("elsif")
+        && !*stack.last()?
+    {
+        Some(Token::ElseIf(Expr::parse(expr, scope)?))
+    } else {
+        None
+    }
+}
+
 impl Template {
     fn parse(text: &str, scope: Scope) -> Option<Self> {
         if text.len() > (if scope.lifecycle() { 16_384 } else { 4096 }) {
@@ -434,6 +465,8 @@ impl Template {
         let mut tokens = Vec::new();
         let mut reset = false;
         let mut seen_else = Vec::<bool>::new();
+        let mut comments = Vec::<bool>::new();
+        let mut skip_first = false;
         for line in text.lines() {
             if line.chars().any(|c| c.is_control() && c != '\t') {
                 return None;
@@ -443,25 +476,14 @@ impl Template {
                 continue;
             }
             let command = line.split(';').next()?.trim();
+            let comment = (layer || scope.lifecycle()) && line.starts_with(';');
+            if !comment && !comments.is_empty() {
+                return None;
+            }
             if let Some(directive) = command.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-                tokens.push(match directive.trim() {
-                    "endif" => {
-                        seen_else.pop()?;
-                        Token::End
-                    }
-                    "else" if !*seen_else.last()? => {
-                        *seen_else.last_mut()? = true;
-                        Token::Else
-                    }
-                    s if s.starts_with("if ") && seen_else.len() < MAX_DEPTH => {
-                        seen_else.push(false);
-                        Token::If(Expr::parse(&s[3..], scope)?)
-                    }
-                    s if s.starts_with("elsif ") && !*seen_else.last()? => {
-                        Token::ElseIf(Expr::parse(&s[6..], scope)?)
-                    }
-                    _ => return None,
-                });
+                // A few presets skip the redundant E reset on layer zero.
+                skip_first = seen_else.is_empty() && directive.trim() == "if layer_num != 0";
+                tokens.push(control(directive, scope, &mut seen_else, MAX_DEPTH)?);
                 continue;
             }
             let mut rest = line;
@@ -479,6 +501,10 @@ impl Template {
                                 | "M104 T0"
                                 | "M109 T0"
                                 | "M140"
+                                | "M140 T0"
+                                | "M140 T1"
+                                | "M140 T2"
+                                | "M140 T3"
                                 | "M190"
                                 | "M141"
                                 | "M191"
@@ -510,7 +536,7 @@ impl Template {
                     _ if matches!(scope, Scope::Before | Scope::Layer)
                         && (command == "T0" || layer_notification(command)) => {}
                     _ if matches!(scope, Scope::Before | Scope::Layer)
-                        && seen_else.is_empty()
+                        && (seen_else.is_empty() || skip_first)
                         && LayerChanges::reset_case(command) == Some(true) =>
                     {
                         reset = true
@@ -567,6 +593,15 @@ impl Template {
                     tokens.push(Token::Text(prefix.to_owned()));
                 }
                 let (name, next) = field[1..].split_once(close)?;
+                if comment
+                    && close == '}'
+                    && let Some(token) =
+                        control(name, scope, &mut comments, MAX_DEPTH - seen_else.len())
+                {
+                    tokens.push(token);
+                    rest = next;
+                    continue;
+                }
                 if scope.setup()
                     && matches!(
                         name.trim(),
@@ -636,12 +671,13 @@ impl Template {
             }
             tokens.push(Token::Text(format!("{rest}\n")));
         }
-        if !seen_else.is_empty() {
+        if !seen_else.is_empty() || !comments.is_empty() {
             return None;
         }
         Some(Self {
             tokens: tokens.into(),
             reset,
+            footprint: (layer || scope.lifecycle()) && text.contains("first_layer_print_"),
         })
     }
 
@@ -679,6 +715,19 @@ impl Template {
                 }
                 _ if !active => continue,
                 Token::Report(field) => field.write(out, ctx.job),
+                Token::Keyword(expr) => {
+                    let Some(expr::Value::Text(word)) = expr.eval(ctx) else {
+                        return Err("argomento di macro non testuale");
+                    };
+                    if word.len() > 128
+                        || !word.bytes().all(|c| {
+                            c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b'+')
+                        })
+                    {
+                        return Err("argomento di macro non valido");
+                    }
+                    out.push_str(word);
+                }
                 Token::Bounds(field, axis) => {
                     let mesh = ctx.job.bed_mesh().ok_or("limiti di stampa mancanti")?;
                     number(out, field.value(mesh, *axis)?);

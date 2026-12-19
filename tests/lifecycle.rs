@@ -434,3 +434,84 @@ fn singleton_vendor_script_arrays_preserve_reset_conflict_resolution() {
     data["machine_start_gcode"] = json!(["M117 A", "M117 B"]);
     assert!(prepare(data).is_err());
 }
+
+#[test]
+fn conditional_comments_never_become_commands() {
+    let source = "; FAN {if bed_temperature[0] > 45}M106 P3 S255{elsif(bed_temperature[0] > 35)}M106 P3 S180{else}OFF{endif}\n;{if false}\n;G28\n;{else}\n;M106 P3 S{int(255*0.5)}\n;{endif}\nM117 OK";
+    for (bed, expected) in [(50, "M106 P3 S255"), (40, "M106 P3 S180"), (30, "OFF")] {
+        let code = prepare(json!({"cool_plate_temp":bed,"filament_start_gcode":source}))
+            .unwrap()
+            .simulation_gcode();
+        assert!(code.contains(&format!("; FAN {expected}\n;\n;M106 P3 S127\n;\nM117 OK")));
+        assert!(
+            !code
+                .lines()
+                .any(|l| l.starts_with("M106 P3 S") || l.contains("G28"))
+        );
+    }
+    for source in [
+        ";{if true}\nG28\n;{endif}",
+        ";{if true}\nM117 ACTUAL\n;{endif}",
+        "{if true}\n;{endif}",
+        ";{if true}\n{endif}",
+        ";{if true}{else}{else}{endif}",
+        ";{if unknown}G28{endif}",
+        &format!(";{}{}", "{if true}".repeat(17), "{endif}".repeat(17)),
+    ] {
+        assert!(
+            prepare(json!({"filament_start_gcode":source})).is_err(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn layer_conditions_see_the_planned_footprint_and_bed_zones() {
+    let source = "{if layer_num == 1 and parallel_printheads_count == 1}\n{if first_layer_print_min[0] < print_bed_max[0] and first_layer_print_max[1] > print_bed_min[1]}\nM140 T3 S[bed_temperature_initial_layer_single]\n{endif}\n{endif}";
+    let job =
+        prepare(json!({"layer_change_gcode":source,"cool_plate_temp_initial_layer":50})).unwrap();
+    assert!(job.bed_mesh().is_some());
+    assert_eq!(job.simulation_gcode().matches("M140 T3 S50\n").count(), 1);
+    for cmd in [
+        "M140 T4 S10",
+        "M140 T0 S301",
+        "M140 T1 S20 G28",
+        "M140 T2 S{printer_model}",
+        "M84",
+    ] {
+        assert!(prepare(json!({"layer_change_gcode":cmd})).is_err(), "{cmd}");
+    }
+}
+
+#[test]
+fn printer_keywords_are_single_atoms_and_shutdown_is_scoped() {
+    let startup = "PRINT_START MATERIAL=[filament_type] PROFILE=[notes] SPEED_WALL=[initial_layer_speed] ANGLE=[belt_slice_rotation_angle] BED=[hot_plate_temp_initial_layer]";
+    let code=prepare(json!({"machine_start_gcode":startup,"filament_type":"PLA-CF","notes":"Dense_1","initial_layer_speed":22,"hot_plate_temp_initial_layer":65,"machine_end_gcode":"M104 S0\nM140 S0\nG92 E0\nM84"})).unwrap().simulation_gcode();
+    assert!(
+        code.contains(
+            "PRINT_START MATERIAL=PLA-CF PROFILE=Dense_1 SPEED_WALL=22 ANGLE=45 BED=65\n"
+        )
+    );
+    assert!(code.contains("M104 S0\nM140 S0\nG92 E0\nM84\n"));
+    for notes in ["abc G28", "a\nM104", "x=0", "x;bad"] {
+        assert!(prepare(json!({"notes":notes,"machine_start_gcode":startup})).is_err());
+    }
+    assert!(prepare(json!({"machine_start_gcode":"M84"})).is_err());
+    assert!(prepare(json!({"machine_end_gcode":"M84 X"})).is_err());
+}
+
+#[test]
+fn reset_after_first_layer_and_integer_conversions_are_checked() {
+    let code = prepare(
+        json!({"use_relative_e_distances":true,"high_precision_gcode":true,
+            "before_layer_change_gcode":"{if layer_num != 0}\nG92 E0\n{endif}",
+            "layer_change_gcode":"M117 {int(-2.8)} {floor(-2.1)} {ceil(2.1)} {round(2.5)}"
+        }),
+    )
+    .unwrap()
+    .simulation_gcode();
+    assert_eq!(code.matches("G92 E0").count(), 9);
+    assert_eq!(code.matches("M117 -2 -3 3 3").count(), 10);
+    assert!(prepare(json!({"machine_start_gcode":"M117 {int(1/0)}"})).is_err());
+    assert!(prepare(json!({"layer_change_gcode":"M117 {floor(2147483647.0*2)}"})).is_err());
+}

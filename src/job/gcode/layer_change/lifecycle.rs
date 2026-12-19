@@ -163,12 +163,13 @@ fn lines(text: &str, scope: Scope) -> Option<String> {
 
 impl LayerChanges {
     pub(crate) fn needs_mesh(&self) -> bool {
-        self.job.as_ref().is_some_and(|job| {
-            job.0
-                .iter()
-                .flatten()
-                .any(|hook| hook.tokens.iter().any(|t| matches!(t, Token::Bounds(..))))
-        })
+        self.before.footprint
+            || self.after.footprint
+            || self.job.as_ref().is_some_and(|job| {
+                job.0.iter().flatten().any(|hook| {
+                    hook.footprint || hook.tokens.iter().any(|t| matches!(t, Token::Bounds(..)))
+                })
+            })
     }
 
     pub fn is_job_key(key: &str) -> bool {
@@ -230,6 +231,11 @@ pub(super) fn command(cmd: &str, scope: Scope, tokens: &mut Vec<Token>) -> Optio
         ) {
             return Some(0);
         }
+    }
+    if scope == Scope::Finish
+        && matches!(cmd, "M84" | "M0" | "G92 E0" | "MMU_END" | "_SP_PRINT_END")
+    {
+        return Some(0);
     }
     if scope == Scope::Start && cmd == "M117" {
         return Some(0);
@@ -316,6 +322,11 @@ pub(super) fn command(cmd: &str, scope: Scope, tokens: &mut Vec<Token>) -> Optio
                 && value == "{max(bed_temperature[0], bed_temperature[1])}" =>
         {
             Token::Heater(Expr::parse("bed_temperature", scope)?, 300)
+        }
+        "M140 T0" | "M140 T1" | "M140 T2" | "M140 T3"
+            if matches!(scope, Scope::Before | Scope::Layer) =>
+        {
+            Token::Heater(parameter(value)?, 300)
         }
         "M142" | "M140" | "M190" => Token::Heater(parameter(value)?, 300),
         _ => return None,

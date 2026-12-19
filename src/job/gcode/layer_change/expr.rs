@@ -65,7 +65,7 @@ fn accessor(name: &str, index: Option<&str>, scope: Scope) -> Option<Expr> {
     if name == "position" && scope == Scope::First && index == Some("2") {
         return Some(Expr::Constant(Float(0.)));
     }
-    if scope.lifecycle()
+    if (scope.lifecycle() || matches!(scope, Scope::Before | Scope::Layer))
         && let Some(i @ 0..=1) = index.and_then(|s| s.parse::<usize>().ok())
     {
         let field = match name {
@@ -80,6 +80,9 @@ fn accessor(name: &str, index: Option<&str>, scope: Scope) -> Option<Expr> {
         if let Some((first, what)) = field {
             return Some(Expr::Bounds(first, what, i));
         }
+    }
+    if scope.lifecycle() && name == "print_preset" && index.is_none() {
+        return Some(Expr::Detail(details::field("print_settings_id")?, 0));
     }
     if let Some(field) = details::field(name)
         && field.multiple()
@@ -237,6 +240,22 @@ fn accessor(name: &str, index: Option<&str>, scope: Scope) -> Option<Expr> {
             |_| Int(0)
         }
         "z_offset" => |c| Float(c.motion.gcode.z_offset),
+        "parallel_printheads_count" if index.is_none() => {
+            |c| Int(c.motion.bed.head_plan().map_or(1, |p| p.count as i32))
+        }
+        "initial_layer_speed" if scope.lifecycle() => {
+            |c| Float(c.motion.first_speed.unwrap_or(30.))
+        }
+        "hot_plate_temp_initial_layer" if scope.lifecycle() => |c| {
+            Int(
+                c.motion.temperature.beds[crate::temperature::Plate::HighTemp as usize]
+                    .first
+                    .into(),
+            )
+        },
+        "belt_slice_rotation_angle" if scope.lifecycle() && index.is_none() => {
+            |c| Float(c.motion.belt.angle)
+        }
         "travel_speed" => |c| Float(c.motion.travel),
         "total_layer_count" => |c| Int(c.layers as i32),
         "extrusion_role" if scope == Scope::Role => |c| Text(c.role),
@@ -327,6 +346,14 @@ impl Op {
 }
 
 #[derive(Debug, Clone)]
+pub(super) enum IntegerMode {
+    Truncate,
+    Round,
+    Floor,
+    Ceil,
+}
+
+#[derive(Debug, Clone)]
 pub(super) enum Expr {
     Constant(Value<'static>),
     Detail(&'static Field, u8),
@@ -337,7 +364,7 @@ pub(super) enum Expr {
     Matches(Box<Self>, regex_lite::Regex, bool),
     Binary(Op, Box<Self>, Box<Self>),
     Not(Box<Self>),
-    Round(Box<Self>),
+    Integer(Box<Self>, IntegerMode),
 }
 
 impl Expr {
@@ -390,9 +417,23 @@ impl Expr {
             }
             Self::Constant(v) => Some(*v),
             Self::Bounds(first, which, axis) => {
-                let frame = c?.frame?;
-                let values = if *first { &frame.first } else { &frame.bed };
-                Some(Float(values[*which][*axis]))
+                let ctx = c?;
+                if let Some(frame) = ctx.frame {
+                    let values = if *first { &frame.first } else { &frame.bed };
+                    return Some(Float(values[*which][*axis]));
+                }
+                // Layer hooks use the same print bounds as startup, without
+                // rebuilding the camera and detection geometry per layer.
+                let (min, max) = if *first {
+                    let grid = ctx.job.bed_mesh()?;
+                    (grid.first_min, grid.first_max)
+                } else {
+                    let bed = ctx.motion.bed.bounds(ctx.job.build_volume);
+                    (bed.min().into(), bed.max().into())
+                };
+                Some(Float(
+                    [min[*axis], max[*axis], max[*axis] - min[*axis]][*which],
+                ))
             }
             Self::Read(read) => Some(read(c?)),
             Self::Literal(s) => Some(Text(s)),
@@ -439,8 +480,14 @@ impl Expr {
                 op.apply(a, right.evaluate(c, vars)?)
             }
             Self::Not(arg) => Some(Bool(!arg.evaluate(c, vars)?.boolean()?)),
-            Self::Round(arg) => {
-                let x = arg.evaluate(c, vars)?.numeric()?.round();
+            Self::Integer(arg, mode) => {
+                let x = arg.evaluate(c, vars)?.numeric()?;
+                let x = match mode {
+                    IntegerMode::Truncate => x.trunc(),
+                    IntegerMode::Round => x.round(),
+                    IntegerMode::Floor => x.floor(),
+                    IntegerMode::Ceil => x.ceil(),
+                };
                 (f64::from(i32::MIN)..=f64::from(i32::MAX))
                     .contains(&x)
                     .then_some(Int(x as i32))
@@ -532,7 +579,10 @@ impl<'a> Parser<'a> {
                     a,
                     Box::new(self.expression(0)?),
                 ),
-                "round" => Expr::Round(a),
+                "round" => Expr::Integer(a, IntegerMode::Round),
+                "int" => Expr::Integer(a, IntegerMode::Truncate),
+                "floor" => Expr::Integer(a, IntegerMode::Floor),
+                "ceil" => Expr::Integer(a, IntegerMode::Ceil),
                 _ => return None,
             };
             return self.take(")").then_some(result);
@@ -602,7 +652,7 @@ impl<'a> Parser<'a> {
                 && let Expr::Detail(field, _) = &value
                 && matches!(
                     field.name,
-                    "printer_notes" | "printer_model" | "filament_type"
+                    "printer_notes" | "printer_model" | "filament_type" | "print_settings_id"
                 )
             {
                 let inverted = self.take("!~");

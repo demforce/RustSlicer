@@ -118,6 +118,15 @@ fn parameter(scope: Scope, key: &str, value: &str, tokens: &mut Vec<Token>) -> O
         {
             Token::Text(n.into())
         }
+        ("MATERIAL", "[filament_type]") => Token::Keyword(Expr::parse("filament_type", scope)?),
+        ("PROFILE", "[notes]") => Token::Keyword(Expr::parse("notes", scope)?),
+        ("SPEED_WALL", "[initial_layer_speed]") => {
+            Token::Eval(Expr::parse("initial_layer_speed", scope)?)
+        }
+        ("ANGLE", "[belt_slice_rotation_angle]") => {
+            Token::Eval(Expr::parse("belt_slice_rotation_angle", scope)?)
+        }
+        ("BED", "[hot_plate_temp_initial_layer]") => heater("hot_plate_temp_initial_layer", 300)?,
         ("COPY" | "MIRROR", "0" | "1") => Token::Text(value.into()),
         (
             "INITIAL_TOOL" | "TOOL_NR",
