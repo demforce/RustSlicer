@@ -1,5 +1,6 @@
 //! Add plate adhesion before the already planned object and support paths.
 //! Accumulate a running hull so a tall draft shield needs no slice history.
+pub(crate) mod belt;
 mod brim;
 use super::{Band, EPS, LIMIT, Paths, Region, Track, length, mix, supports, walls};
 use crate::{
@@ -11,7 +12,8 @@ use crate::{
     walls::WallSettings,
 };
 use geo::{
-    BoundingRect, Buffer, ConvexHull, Coord, LineString, MultiPoint, Point, Polygon,
+    BooleanOps, BoundingRect, Buffer, ConvexHull, Coord, Distance, Euclidean, LineString,
+    MultiPoint, Point, Polygon,
     algorithm::buffer::{BufferStyle, LineJoin},
 };
 
@@ -72,6 +74,7 @@ impl Footprint {
         s: Settings,
         motion: &Motion,
         options: WallSettings,
+        owners: &[Polygon],
     ) -> Result<Option<BedMesh>, String> {
         let a = motion.adhesion;
         let height = a.skirt_layers().min(layers.len());
@@ -83,19 +86,64 @@ impl Footprint {
         let pitch = bead_pitch(width, first);
         let gap = options.nozzle * options.seam_gap / 100.;
         let mut brim = vec![];
+        let individual = height > 0 && a.per_object && !owners.is_empty();
+        let mut envelopes = if individual { owners.to_vec() } else { vec![] };
         if let Some(model) = self.model.take() {
-            let area = brim::area(
-                &model,
-                self.supports.as_ref(),
-                s,
-                motion,
-                layers.last().unwrap().z,
-                pitch,
-            )?;
-            if self.depth > 0 {
-                self.include(area.iter().flat_map(|p| p.exterior().0.iter().copied()));
+            let separate =
+                !owners.is_empty() && (individual || motion.details.get("combine_brims") != "1");
+            // Each first-layer island belongs to one disjoint projection.
+            // Reserve all models before claiming overlaps in input order.
+            let mut claimed = if separate {
+                model.buffer(a.gap)
+            } else {
+                Region::empty()
+            };
+            let groups = if separate {
+                let mut groups = vec![Region::empty(); owners.len()];
+                for p in model {
+                    let point = Point(p.exterior().0[0]);
+                    let id = owners
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| {
+                            Euclidean
+                                .distance(&point, *a)
+                                .total_cmp(&Euclidean.distance(&point, *b))
+                        })
+                        .unwrap()
+                        .0;
+                    groups[id].0.push(p);
+                }
+                groups
+            } else {
+                vec![model]
+            };
+            let mut budget = paths.remaining;
+            for (id, group) in groups.iter().enumerate() {
+                let mut area = brim::area(
+                    group,
+                    self.supports.as_ref(),
+                    s,
+                    motion,
+                    layers.last().unwrap().z,
+                    pitch,
+                )?;
+                if separate {
+                    area = area.difference(&claimed);
+                    claimed = claimed.union(&area);
+                }
+                if individual {
+                    envelopes[id] = area.union(&owners[id]).convex_hull();
+                }
+                if self.depth > 0 {
+                    self.include(area.iter().flat_map(|p| p.exterior().0.iter().copied()));
+                }
+                let loops = brim::loops(area, pitch, budget)?;
+                budget = budget
+                    .checked_sub(loops.iter().map(|l| l.0.len()).sum())
+                    .ok_or(LIMIT)?;
+                brim.extend(loops);
             }
-            brim = brim::loops(area, pitch, paths.remaining)?;
         }
         if self.depth > 0 {
             self.include(
@@ -110,11 +158,35 @@ impl Footprint {
         if motion.probing.enabled && hull.exterior().0.len() < 4 {
             return Err("Impronta del sondaggio vuota.".into());
         }
-        let skirts = if height > 0 {
-            Self::skirts(&hull, s, motion, first, pitch, paths.remaining)?
-        } else {
-            vec![]
-        };
+        let mut skirts = vec![];
+        let mut max_loops = 0;
+        if height > 0 {
+            let targets = if individual {
+                &envelopes[..]
+            } else {
+                std::slice::from_ref(&hull)
+            };
+            let mut budget = paths.remaining;
+            let mut prior = Vec::<Polygon>::new();
+            for target in targets {
+                let rings = Self::skirts(target, s, motion, first, pitch, budget)?;
+                if individual && let Some(last) = rings.last() {
+                    let shape = Polygon::new(last.clone(), vec![]);
+                    if prior
+                        .iter()
+                        .any(|old| Euclidean.distance(old, &shape) < pitch - EPS)
+                    {
+                        return Err("Skirt individuali sovrapposti.".into());
+                    }
+                    prior.push(shape);
+                }
+                budget = budget
+                    .checked_sub(rings.iter().map(|l| l.0.len()).sum())
+                    .ok_or(LIMIT)?;
+                max_loops = max_loops.max(rings.len());
+                skirts.push(rings);
+            }
+        }
         paths.nominal = width;
         for (i, layer) in layers.iter_mut().take(height.max(1)).enumerate() {
             paths.last = layer.moves[0].from;
@@ -124,14 +196,16 @@ impl Footprint {
                         "Larghezza dello skirt inferiore allo spessore dello strato.".into(),
                     );
                 }
-                let count = if i > 0 && a.single { 1 } else { skirts.len() };
-                for (j, ring) in skirts[..count].iter().rev().enumerate() {
-                    let target = if i == 0 && j == 0 {
-                        angle_target(ring, a.angle)
-                    } else {
-                        paths.last
-                    };
-                    paths.adhesion_loop(ring, target, Role::Skirt, gap)?;
+                for skirts in &skirts {
+                    let count = if i > 0 && a.single { 1 } else { skirts.len() };
+                    for (j, ring) in skirts[..count].iter().rev().enumerate() {
+                        let target = if i == 0 && j == 0 {
+                            angle_target(ring, a.angle)
+                        } else {
+                            paths.last
+                        };
+                        paths.adhesion_loop(ring, target, Role::Skirt, gap)?;
+                    }
                 }
             }
             if i == 0 {
@@ -154,7 +228,7 @@ impl Footprint {
                 motion,
                 s.volume,
                 &layers[0],
-                skirts.len() as f64 * pitch,
+                max_loops as f64 * pitch,
             )
         }))
     }

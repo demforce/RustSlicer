@@ -1,8 +1,12 @@
 use eframe::egui as ui;
 use orca_rust_core::material::{Material, Usage};
 
-pub fn controls(u: &mut ui::Ui, material: &mut Material, diameter: &mut f64) {
-    u.collapsing("Materiale e ritiro", |u| panel(u, material, diameter));
+pub fn controls(u: &mut ui::Ui, material: &mut Material, diameter: &mut f64, vendor: &mut String) {
+    u.collapsing("Materiale e ritiro", |u| {
+        u.label("Produttore del filamento");
+        u.text_edit_singleline(vendor);
+        panel(u, material, diameter);
+    });
 }
 
 fn panel(u: &mut ui::Ui, material: &mut Material, diameter: &mut f64) {
@@ -40,11 +44,11 @@ fn panel(u: &mut ui::Ui, material: &mut Material, diameter: &mut f64) {
         ));
     } else {
         u.horizontal_wrapped(|u| {
-            u.label("Diametro");
+            u.label("Diametro filamento o pistone");
             u.add(
                 ui::DragValue::new(diameter)
                     .speed(0.01)
-                    .range(0.5..=5.)
+                    .range(0.5..=orca_rust_core::material::MAX_FEED_DIAMETER)
                     .suffix(" mm"),
             );
         });

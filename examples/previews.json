@@ -1,0 +1,8 @@
+{
+    "filament_colour": ["#208AD1"],
+    "thumbnails": ["48x48", "300x300/PNG", "160x120/JPG", "96x96/QOI"],
+    "thumbnails_format": "PNG",
+    "best_object_pos": "0.25,0.75",
+    "use_3mf": true,
+    "filename_format": "{input_filename_base}.simulation.gcode"
+}

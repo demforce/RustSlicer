@@ -1278,6 +1278,7 @@ mod tests {
                 support_index: 0,
                 floor: Region::empty(),
                 solid_base: Region::empty(),
+                lightning: vec![],
             };
             5
         ];

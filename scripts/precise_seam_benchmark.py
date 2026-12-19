@@ -17,8 +17,8 @@ from seam_benchmark import compare
 from wall_benchmark import filament, metrics
 
 
-def project(path, faces, boxes, angle, *, paint=None):
-    parts = [object_xml(faces, 1, paint)]
+def project(path, faces, boxes, angle, *, paint=None, paint_attr='paint_seam'):
+    parts = [object_xml(faces, 1, paint, paint_attr=paint_attr)]
     components = ['<component objectid="1"/>']
     config = ['<config><object id="99"><metadata key="name" value="base"/>'
               '<metadata key="extruder" value="1"/>'

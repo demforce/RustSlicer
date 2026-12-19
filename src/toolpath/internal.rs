@@ -86,7 +86,7 @@ impl Band {
         let pitch = surface
             .internal_width
             .map_or(current.pitch, |w| bead_pitch(w, self.thickness));
-        let projects = distance < usize::from(p.bottom) || depth + EPS < surface.bottom.thickness;
+        let projects = distance < p.bottom || depth + EPS < surface.bottom.thickness;
         if exposed.0.is_empty() {
             return if projects && p.walls > 1 {
                 inside.difference(&self.backed_shell(lower, fill, surface))
@@ -296,7 +296,7 @@ pub(super) fn roof<'a>(
     if next.index + 1 >= count {
         return None;
     }
-    let top = usize::from(process.top);
+    let top = process.top;
     let mut full = next.extra_solid || next.index + top >= count;
     let mut exposed = None;
     let mut limit = None;

@@ -1,0 +1,15 @@
+{
+  "profile": {
+    "print_sequence": "by object",
+    "printing_by_object_gcode": "M117 object {current_object_idx}",
+    "wall_generator": "arachne",
+    "gcode_label_objects": "1",
+    "brim_type": "outer_only",
+    "brim_width": "2"
+  },
+  "objects": [
+    {"file": "../../fixtures/cube.stl", "position": [10, 10]},
+    {"file": "../../fixtures/bracket.stl", "position": [75, 10]},
+    {"file": "../../fixtures/cube.stl", "position": [140, 10], "rotate": 45}
+  ]
+}

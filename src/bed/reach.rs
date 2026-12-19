@@ -54,7 +54,7 @@ impl Bed {
             .filter(|p| p.unsigned_area() > 1e-8)
             .max_by(|a, b| a.unsigned_area().total_cmp(&b.unsigned_area()))
             .ok_or("extruder_printable_area non interseca il piatto.")?;
-        let mut plate = Plate::new(clipped)?;
+        let mut plate = Plate::new(clipped, volume.y.max(1000.))?;
         // The lift test uses actual edge distances even for a discretized disk.
         if !matches!(plate.shape, Shape::Rectangle) {
             plate.shape = Shape::Polygon;
@@ -91,8 +91,33 @@ impl Bed {
             && (offset == [0.; 2] || fits(self.plate.as_deref(), center))
     }
 
-    pub(crate) fn reach_warnings(&self, layers: &[PrintLayer]) -> Vec<String> {
+    pub(crate) fn reach_warnings(
+        &self,
+        layers: &[PrintLayer],
+        volume: Volume,
+        offset: Point2,
+    ) -> Vec<String> {
         let mut warnings = Vec::new();
+        // Orca's CLI also checks the exported coordinates against the physical
+        // bed. Firmware-local XY can fail that check despite correct placement.
+        if self.head_plan().is_some_and(|p| p.offset != [0.; 2]) {
+            let bounds = self.bounds(volume);
+            let outside = |[x, y]: Point2| {
+                let x = x - offset[0];
+                let y = y - offset[1];
+                x < bounds.min().x || x > bounds.max().x || y < bounds.min().y || y > bounds.max().y
+            };
+            if let Some(i) = layers.iter().position(|l| {
+                l.moves
+                    .iter()
+                    .any(|m| m.extrude && (outside(m.from) || outside(m.to)))
+            }) {
+                warnings.push(format!(
+                    "Le coordinate locali IMEX escono dai limiti XY del piatto allo strato {}. La CLI di OrcaSlicer può rifiutare il G-code con errore -102.",
+                    i + 1
+                ));
+            }
+        }
         if let Some(height) = self.extruder_height
             && let Some(i) = layers.iter().position(|l| l.z > height + 1e-6)
         {

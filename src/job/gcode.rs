@@ -1,12 +1,21 @@
 //! Formatting of the offline simulation. Coordinates and extrusion remain
 //! unrounded throughout planning, including on scarf ramps.
+pub(crate) mod preview;
+pub(super) use preview::Preview;
+mod estimate;
+mod export;
+pub use estimate::Estimate;
+pub use export::Export;
 mod arcs;
 mod commands;
 mod cooling;
 mod equalize;
 mod fan;
 mod labels;
+mod layer_change;
 pub(super) use labels::Labels;
+pub use layer_change::LayerChanges;
+pub(super) use layer_change::lifecycle::Program;
 mod pressure;
 mod temperature;
 pub use arcs::ArcFitting;
@@ -22,6 +31,7 @@ pub struct Gcode {
     pub extruder_offset: [f64; 2],
     pub relative: bool,
     pub comments: bool,
+    pub line_numbers: bool,
     pub label_objects: bool,
     pub exclude_object: bool,
     pub exclude_tolerance: f64,
@@ -37,6 +47,7 @@ impl Default for Gcode {
             extruder_offset: [0.; 2],
             relative: true,
             comments: false,
+            line_numbers: false,
             label_objects: false,
             exclude_object: false,
             exclude_tolerance: 0.1,
@@ -69,8 +80,42 @@ impl Gcode {
     }
 }
 
+// Retain the last unrounded slicer position. A Z-only hop can change
+// several machine coordinates. User scripts bypass this writer.
+#[derive(Default)]
+struct Cursor {
+    frame: Option<crate::belt::Frame>,
+    point: [f64; 3],
+}
+impl Cursor {
+    fn machine(&self, code: &mut String, d: usize) {
+        let [x, y, z] = self.frame.as_ref().unwrap().to_machine(self.point);
+        write!(code, "G1 X{x:.d$} Y{y:.d$} Z{z:.d$}").unwrap();
+    }
+    fn z(&mut self, code: &mut String, z: f64, d: usize) {
+        if self.frame.is_some() {
+            self.point[2] = z;
+            self.machine(code, d);
+        } else {
+            write!(code, "G1 Z{z:.d$}").unwrap();
+        }
+    }
+    fn xy(&mut self, code: &mut String, [x, y]: [f64; 2], d: usize, height: Option<(f64, usize)>) {
+        if self.frame.is_some() {
+            self.point = [x, y, height.map_or(self.point[2], |h| h.0)];
+            self.machine(code, d);
+        } else {
+            write!(code, "G1 X{x:.d$} Y{y:.d$}").unwrap();
+            if let Some((z, zd)) = height {
+                write!(code, " Z{z:.zd$}").unwrap();
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Extruder {
+    cursor: Cursor,
     position: f64,
     carry: f64,
 }
@@ -159,7 +204,7 @@ impl Extruder {
             let xy = options.digits(Role::Wipe).0;
             for m in wipe {
                 let [x, y] = options.machine_xy(m.to);
-                write!(code, "G1 X{x:.xy$} Y{y:.xy$}").unwrap();
+                self.cursor.xy(code, [x, y], xy, None);
                 if during > 1e-12 {
                     let delta = -during * (length(m.from, m.to) / total);
                     let value = self.emit(delta, options.relative, digits);
@@ -186,7 +231,7 @@ struct Approach {
     vertical: f64,
 }
 impl Approach {
-    fn write(&self, code: &mut String, step: &[Move], lift: Lift, xy: usize) {
+    fn write(&self, code: &mut String, cursor: &mut Cursor, step: &[Move], lift: Lift, xy: usize) {
         let options = self.options;
         let (zd, _) = options.digits(Role::Travel);
         let z = self.top + self.hop;
@@ -195,7 +240,8 @@ impl Approach {
         match lift {
             Lift::None => (),
             Lift::Normal => {
-                write!(code, "G1 Z{z:.zd$} F{vertical:.3}").unwrap();
+                cursor.z(code, z, zd);
+                write!(code, " F{vertical:.3}").unwrap();
                 options.finish(code, "normal lift Z");
             }
             Lift::Slope { apex: [a, b] } => {
@@ -248,15 +294,18 @@ impl Approach {
             .filter(|(_, leg)| leg.role == Role::Travel)
         {
             let [x, y] = options.machine_xy(leg.to);
-            write!(code, "G1 X{x:.xy$} Y{y:.xy$}").unwrap();
-            if i == 0 && matches!(lift, Lift::Slope { .. }) {
-                write!(code, " Z{z:.zd$}").unwrap();
-            }
+            cursor.xy(
+                code,
+                [x, y],
+                xy,
+                (i == 0 && matches!(lift, Lift::Slope { .. })).then_some((z, zd)),
+            );
             write!(code, " F{travel:.3}").unwrap();
             options.finish(code, "Travel");
         }
         if lift != Lift::None {
-            write!(code, "G1 Z{:.zd$} F{vertical:.3}", self.top).unwrap();
+            cursor.z(code, self.top, zd);
+            write!(code, " F{vertical:.3}").unwrap();
             options.finish(code, "restore layer Z");
         }
     }
@@ -350,6 +399,7 @@ impl Job {
     ) -> Option<arcs::Arc> {
         let options = self.motion.gcode;
         if options.arcs == ArcFitting::Disabled
+            || !self.painted(layer).is_empty()
             || self.motion.vase.enabled
             || self.motion.rates.slope > 0.
         {
@@ -376,42 +426,213 @@ impl Job {
     /// Deposited material before E rounding. Ignore travel, wipe and
     /// retraction cycles. Reuse the result across desktop preview frames.
     pub fn usage(&self) -> crate::material::Usage {
-        *self.usage.get_or_init(|| {
-            let mut total = 0.;
-            for (i, l) in self.layers.iter().enumerate() {
-                let mut covered = 0;
-                let mut pulls = l.retractions.iter().peekable();
-                for (j, m) in l.moves.iter().enumerate() {
-                    if j < covered || !m.extrude {
-                        continue;
-                    }
-                    while pulls.next_if(|p| p.before <= j).is_some() {}
-                    let d = if let Some(arc) =
-                        self.deposition_arc(i, j, pulls.peek().map(|p| p.before))
-                    {
-                        covered = j + arc.count;
-                        arc.length
-                    } else {
-                        m.path_length()
-                    };
-                    total += self.corrected(m, i, d, d * self.bead(i, m).1);
-                }
-            }
-            self.motion.usage(total)
-        })
+        *self.usage.get_or_init(|| self.measure(|_| {}))
     }
 
+    /// Indexed by the same zero-based layer as the preview. Available
+    /// when a load setting or a layer-change mass placeholder is active.
+    pub fn layer_load(&self, index: usize) -> Option<crate::dynamics::LayerLoad> {
+        self.loads.get(index).copied()
+    }
+
+    pub(super) fn prepare_loads(&mut self) -> Result<(), String> {
+        let cfg = self.motion.dynamics;
+        if !cfg.load.active() && !self.motion.layer_changes.needs_load() {
+            return Ok(());
+        }
+        let mut loads = Vec::with_capacity(self.layers.len());
+        let mut last = 0.;
+        let usage = self.measure(|length| {
+            let usage = self.motion.usage(length);
+            loads.push(cfg.load.layer(cfg.limits, usage, usage.mass_g - last));
+            last = usage.mass_g;
+        });
+        if cfg.load.exceeds(usage.mass_g) {
+            return Err(format!(
+                "Massa stampata {:.6} g oltre il limite sul piatto di {:.6} g (machine_max_printed_mass).",
+                usage.mass_g, cfg.load.max_printed_mass
+            ));
+        }
+        self.loads = loads;
+        self.usage.get_or_init(|| usage);
+        Ok(())
+    }
+
+    fn change_context(&self, index: usize) -> layer_change::Context<'_> {
+        layer_change::Context {
+            role: "",
+            previous_role: "",
+            index: index.min(self.physical_layers - 1) as i32,
+            job: self,
+            frame: None,
+            inline: false,
+            layers: self.physical_layers,
+            z: self.layers[index].z,
+            load: self.layer_load(index),
+            motion: &self.motion,
+            nozzle: self.nozzle,
+        }
+    }
+
+    pub(super) fn check_layer_changes(&self) -> Result<(), String> {
+        let hooks = &self.motion.layer_changes;
+        hooks.validate_events(self.physical_layers)?;
+        let check_layers = hooks.needs_check();
+        if !check_layers && !hooks.has_roles() {
+            return Ok(());
+        }
+        let mut scratch = String::new();
+        let mut previous = None;
+        // A job can have up to a million moves. Limit repeated script output
+        // without retaining the expansion or allocating it all at once.
+        let mut remaining = 16 * 1024 * 1024usize;
+        for (i, layer) in self.layers.iter().enumerate() {
+            let ctx = self.change_context(i);
+            if check_layers && i < self.physical_layers {
+                hooks.check(&mut scratch, &ctx)?;
+            }
+            if hooks.has_roles() {
+                for m in layer.moves.iter().filter(|m| m.extrude) {
+                    scratch.clear();
+                    hooks.change_role(&mut scratch, ctx, &mut previous, m.role)?;
+                    remaining = remaining
+                        .checked_sub(scratch.len())
+                        .ok_or("Gli script di cambio ruolo superano 16 MiB per lavoro.")?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn measure(&self, before_layer: impl FnMut(f64)) -> crate::material::Usage {
+        self.measure_paths(before_layer, |_, _, _, _| {})
+    }
+
+    // Both the single-material usage and the multi-material planner
+    // must use the same fitted arcs and small-area flow corrections.
+    fn measure_paths(
+        &self,
+        mut before_layer: impl FnMut(f64),
+        mut deposition: impl FnMut(usize, usize, &Move, f64),
+    ) -> crate::material::Usage {
+        let mut total = 0.;
+        for (i, l) in self.layers.iter().enumerate() {
+            before_layer(total);
+            let mut covered = 0;
+            let mut pulls = l.retractions.iter().peekable();
+            for (j, m) in l.moves.iter().enumerate() {
+                if j < covered || !m.extrude {
+                    continue;
+                }
+                while pulls.next_if(|p| p.before <= j).is_some() {}
+                let d = if let Some(arc) = self.deposition_arc(i, j, pulls.peek().map(|p| p.before))
+                {
+                    covered = j + arc.count;
+                    arc.length
+                } else {
+                    m.path_length()
+                };
+                let length = self.corrected(m, i, d, d * self.bead(i, m).1);
+                deposition(i, j, m, length);
+                total += length;
+            }
+        }
+        self.motion.usage(total)
+    }
+
+    pub fn estimate(&self) -> &Estimate {
+        self.estimate
+            .get_or_init(|| estimate::estimate(self, &self.simulation_body()))
+    }
     pub fn simulation_gcode(&self) -> String {
+        self.export_sequence(std::slice::from_ref(self))
+    }
+
+    pub(super) fn export_sequence(&self, jobs: &[Job]) -> String {
+        let mut code = self.sequence_body(jobs);
+        let export = &self.motion.export;
+        if export.progress == Some(true) || export.stats {
+            let plate;
+            let estimate = if jobs.len() == 1 {
+                self.estimate
+                    .get_or_init(|| estimate::estimate(self, &code))
+            } else {
+                plate = estimate::sequence(jobs, &code);
+                &plate
+            };
+            if export.progress == Some(true) {
+                code = estimate.progress(&code);
+            }
+            if export.stats {
+                writeln!(
+                    code,
+                    "; estimated printing time = {}",
+                    estimate.short_time()
+                )
+                .unwrap();
+                writeln!(code, "; total cost = {:.6}", estimate.total_cost).unwrap();
+            }
+        }
+        // Preview comments are independent of motion, timing and fan planning.
+        if !self.preview.comments.is_empty() {
+            let index = code.find('\n').map_or(0, |i| i + 1);
+            code.insert_str(index, &self.preview.comments);
+        }
+        if !self.program.file.is_empty() {
+            let index = code.find('\n').map_or(0, |i| i + 1);
+            code.insert_str(index, &self.program.file);
+        }
+        if self.motion.gcode.line_numbers {
+            numbered(&code)
+        } else {
+            code
+        }
+    }
+
+    // Collision checks and fan scheduling consume the original commands.
+    // Progress and line numbers are added only after that pass.
+    pub(super) fn simulation_body(&self) -> String {
+        self.sequence_body(std::slice::from_ref(self))
+    }
+
+    pub(super) fn sequence_body(&self, jobs: &[Job]) -> String {
         let mut deposited = 0.;
         let mut options = self.motion.gcode;
         let mut rates = equalize::Planner::default();
         if self.motion.rates.slope > 0. {
             options.arcs = ArcFitting::Disabled;
         }
-        let mut code = String::from(
-            "; SIMULATION ONLY - NOT FOR PRINTERS\n; No hardware profile, startup or homing sequence\n",
+        let mut code = String::from("; SIMULATION ONLY - NOT FOR PRINTERS\n");
+        code.push_str(
+            if self.program.machine.is_empty() && self.program.filament.is_empty() {
+                "; No hardware profile, startup or homing sequence\n"
+            } else {
+                "; Simulated startup only, no homing or hardware validation\n"
+            },
         );
-        if let Some(labels) = &self.labels {
+        if let Some(t) = self.motion.details.tool {
+            writeln!(
+                code,
+                "; filament_map = {} / {} physical_extruder_id = {}",
+                t.index + 1,
+                t.count,
+                t.physical
+            )
+            .unwrap();
+        }
+        let belt = self.motion.belt;
+        if belt.enabled {
+            writeln!(code, "; belt_slice_rotation = {}", belt.axis.name()).unwrap();
+            writeln!(code, "; belt_slice_rotation_angle = {:.1}", belt.angle).unwrap();
+            writeln!(
+                code,
+                "; belt_frame_tilt_decouple = {}",
+                u8::from(belt.decouple)
+            )
+            .unwrap();
+            writeln!(code, "; belt_frame_tilt_angle = {:.1}", belt.tilt).unwrap();
+        }
+        for labels in jobs.iter().flat_map(|j| &j.labels) {
             code.push_str(&labels.header);
         }
         if let Some(mesh) = self.bed_mesh {
@@ -452,41 +673,130 @@ impl Job {
         commands.header(&mut code);
         let mut advance = pressure::Advance::start(&self.motion, &mut code);
         let mut fans = cooling::Fans::start(&self.motion, &mut code);
-        let heaters = temperature::Heaters::start(&self.motion, &fans, &mut code);
+        let heaters =
+            temperature::Heaters::start(&self.motion, &fans, &mut code, &self.program.machine);
+        if let Some(plan) = self.motion.bed.head_plan() {
+            code.push_str(&plan.setup);
+        }
+        code.push_str(&self.program.machine);
+        code.push_str(&self.program.filament);
+        heaters.wait_bambu(&mut code);
         fans.start_filter(&mut code);
         let pressure = &self.motion.pressure;
         let mut extruder = Extruder::default();
+        extruder.cursor.frame = self.frame;
         let (zd, _) = options.digits(Role::Travel);
         let mut last_speed = 0.;
         let mut terminal = &[][..];
         let mut end_object = "";
-        for (i, l) in self.layers.iter().enumerate() {
+        let mut previous_role = None;
+        let bbl = self.motion.details.bambu();
+        let export = &self.motion.export;
+        let recovery = if bbl {
+            Some("M1003")
+        } else if self.motion.dynamics.flavor == crate::dynamics::Flavor::Marlin2 {
+            Some("M413")
+        } else {
+            None
+        };
+        let set_recovery = |code: &mut String, on: bool| {
+            if let Some(cmd) = recovery {
+                write!(code, "{cmd} S{}", u8::from(on)).unwrap();
+                options.finish(code, "set Power-loss Recovery");
+            }
+        };
+        let mut highest = 0_f64;
+        let layers = jobs
+            .iter()
+            .flat_map(|job| job.layers.iter().enumerate().map(move |(i, l)| (job, i, l)));
+        for (global, (job, i, l)) in layers.enumerate() {
+            if i == 0 && global > 0 {
+                let digits = options.digits(Role::Travel).1;
+                if job.motion.retraction.enabled() {
+                    extruder.retract(&mut code, &job.motion, digits, terminal, last_speed);
+                }
+                terminal = &[];
+                code.push_str(end_object);
+                end_object = "";
+                previous_role = None;
+                rates = equalize::Planner::default();
+                // Stay above every completed object for the XY transfer.
+                // The normal first-layer approach descends at the new start.
+                let safe = job.transfer_z(highest);
+                let (travel, vertical) = job.motion.travel_speeds(true);
+                let first = l.moves.iter().find(|m| !m.role.travel()).unwrap();
+                let [x, y] = options.machine_xy(first.from);
+                writeln!(code, ";OBJECT:{}", job.object_index).unwrap();
+                write!(code, "G1 Z{safe:.zd$} F{:.3}", vertical * 60.).unwrap();
+                options.finish(&mut code, "lift between objects");
+                write!(code, "G1 X{x:.zd$} Y{y:.zd$} F{:.3}", travel * 60.).unwrap();
+                options.finish(&mut code, "transfer between objects");
+                heaters.next_object(&mut code, &job.program.between);
+                code.push_str(&job.program.between);
+                if job
+                    .program
+                    .between
+                    .lines()
+                    .any(|line| line.split(';').next().unwrap().trim() == "G92 E0")
+                {
+                    extruder.position = 0.;
+                }
+                extruder.restart(&mut code, &job.motion, digits);
+            }
+            highest = highest.max(l.z);
             let mut last_width = 0.;
             let mut last_height = 0.;
             let top = l.z + options.z_offset;
-            writeln!(code, ";LAYER:{i}").unwrap();
+            writeln!(code, ";LAYER:{global}").unwrap();
             // The firmware block stays open until the next layer header.
             // Close the final one after the terminal retract.
             code.push_str(end_object);
             end_object = "";
-            if options.relative && options.high_precision.is_some() {
-                code.push_str("G92 E0");
-                options.finish(&mut code, "reset extrusion");
+            let hooks = &job.motion.layer_changes;
+            let info = job.change_context(i);
+            let events = job.program.layers.get(i);
+            if i < job.physical_layers {
+                hooks.before(&mut code, &info);
+                if options.relative && options.high_precision.is_some() && !hooks.resets_e() {
+                    code.push_str("G92 E0");
+                    options.finish(&mut code, "reset extrusion");
+                }
+                if let Some(events) = events {
+                    code.push_str(&events.early);
+                }
+                hooks.after(&mut code, &info);
+            }
+            if i == 1 {
+                if let Some(on) = export.recovery {
+                    set_recovery(&mut code, on);
+                }
+                if bbl && export.scan {
+                    let digits = options.digits(Role::Travel).1;
+                    if job.motion.retraction.pulls_filament() {
+                        extruder.retract(&mut code, &job.motion, digits, &[], last_speed);
+                    }
+                    code.push_str("M976 S1 P1 ; scan model before printing 2nd layer\nM400 P100\n");
+                    extruder.restart(&mut code, &job.motion, digits);
+                }
             }
             commands.layer(&mut code, i);
-            rates.prepare(self, i);
-            let plan = cooling::Plan::new(self, i, &rates);
+            rates.prepare(job, i);
+            let plan = cooling::Plan::new(job, i, &rates);
             let fan_start = code.len();
             fans.layer(&mut code, &plan);
             if i == 1 {
                 heaters.second_layer(&mut code);
             }
+            if let Some(events) = events {
+                code.push_str(&events.before_paths);
+            }
+            let mut photo = events.and_then(|e| e.photo.as_ref());
             let mut active_path = None;
-            let (travel, vertical) = self.motion.travel_speeds(i == 0);
+            let (travel, vertical) = job.motion.travel_speeds(i == 0);
             let mut approach = Approach {
                 options,
                 top,
-                hop: self.motion.retraction.hop,
+                hop: job.motion.retraction.hop,
                 travel,
                 vertical,
             };
@@ -499,7 +809,7 @@ impl Job {
                 .and_then(|m| m.spiral)
                 .map_or(top, |r| top - l.thickness * (1. - f64::from(r.from)));
             approach.top = current_z;
-            let mut pending = self.labels.as_ref();
+            let mut labeled = None::<usize>;
             let mut covered = 0;
             for (j, step) in l.steps() {
                 if j < covered {
@@ -520,35 +830,51 @@ impl Job {
                     terminal = wipe;
                     continue;
                 }
-                let start = if matches!(role, Role::Skirt | Role::Brim | Role::Travel) {
-                    None
-                } else {
-                    pending.take()
-                };
+                let mut start = None;
+                if !job.labels.is_empty()
+                    && !matches!(role, Role::Skirt | Role::Brim | Role::Travel)
+                    && (labeled.is_none() || (job.labels.len() > 1 && m.role.travel()))
+                {
+                    let at = if m.role.travel() {
+                        step.last().unwrap().to
+                    } else {
+                        m.from
+                    };
+                    let owner = job.label_index(at);
+                    if labeled != Some(owner) {
+                        if let Some(old) = labeled {
+                            code.push_str(&job.labels[old].stop_comment);
+                            code.push_str(&job.labels[old].end);
+                        }
+                        start = Some(&job.labels[owner]);
+                        labeled = Some(owner);
+                    }
+                }
                 if let Some(labels) = start {
                     code.push_str(&labels.comment);
                 }
-                if m.role.travel() && !step.is_empty() && self.motion.dynamics.enabled {
+                if m.role.travel() && !step.is_empty() && job.motion.dynamics.enabled {
                     let target = if role == Role::SeamEntry {
                         l.moves.get(end + 1).map_or(role, |next| next.role)
                     } else {
                         role
                     };
                     let short = length(step[0].from, step.last().unwrap().to)
-                        < self.motion.retraction.minimum;
+                        < job.motion.retraction.minimum;
                     commands.approach(&mut code, target, i == 0, short);
                 }
-                if self.motion.surface.contour.enabled && (m.role.travel() || pull.is_some()) {
+                if job.motion.surface.contour.enabled && (m.role.travel() || pull.is_some()) {
                     // Leave a lowered edge vertically before moving in XY.
                     if current_z < top - 1e-7 {
-                        write!(code, "G1 Z{top:.zd$} F{:.3}", vertical * 60.).unwrap();
+                        extruder.cursor.z(&mut code, top, zd);
+                        write!(code, " F{:.3}", vertical * 60.).unwrap();
                         options.finish(&mut code, "leave Z contour");
                         current_z = top;
                     }
                     approach.top = current_z;
                 }
                 if pull.is_some() {
-                    extruder.retract(&mut code, &self.motion, e, wipe, last_speed);
+                    extruder.retract(&mut code, &job.motion, e, wipe, last_speed);
                 }
                 if let Some(labels) = start {
                     code.push_str(&labels.start);
@@ -562,22 +888,24 @@ impl Job {
                     && m.role == Role::Travel
                     && pull.is_none()
                     && vertical == travel
-                    && self.motion.bed.collisions().is_empty()
-                    && !self.motion.vase.enabled
+                    && job.motion.bed.collisions().is_empty()
+                    && !job.motion.vase.enabled
                     && l.moves.get(end).is_some_and(|next| next.scarf.is_none())
                 {
                     let [x, y] = options.machine_xy(m.to);
-                    write!(
-                        code,
-                        "G1 X{x:.xy$} Y{y:.xy$} Z{current_z:.zd$} F{:.3}",
-                        travel * 60.
-                    )
-                    .unwrap();
+                    extruder
+                        .cursor
+                        .xy(&mut code, [x, y], xy, Some((current_z, zd)));
+                    write!(code, " F{:.3}", travel * 60.).unwrap();
                     options.finish(&mut code, "change layer");
                     continue;
                 }
-                if j == 0 {
-                    write!(code, "G1 Z{current_z:.zd$} F{:.3}", vertical * 60.).unwrap();
+                if j == 0 && global == 0 && self.frame.is_some() && m.role.travel() {
+                    // Never map an unknown XY position into a reversed corner.
+                    extruder.cursor.point[2] = current_z;
+                } else if j == 0 {
+                    extruder.cursor.z(&mut code, current_z, zd);
+                    write!(code, " F{:.3}", vertical * 60.).unwrap();
                     options.finish(&mut code, "change layer");
                 }
                 if m.role.travel() || pull.is_some() {
@@ -585,13 +913,13 @@ impl Job {
                     // The initial positioning move without a lift uses the
                     // machine travel speed even on a slower first layer.
                     approach.travel = if j == 0 && lift == Lift::None {
-                        self.motion.travel
+                        job.motion.travel
                     } else {
                         travel
                     };
-                    approach.write(&mut code, step, lift, xy);
+                    approach.write(&mut code, &mut extruder.cursor, step, lift, xy);
                     if pull.is_some() {
-                        extruder.restart(&mut code, &self.motion, e);
+                        extruder.restart(&mut code, &job.motion, e);
                     }
                     if m.role.travel() {
                         // A new feature may share the same role but have a
@@ -605,16 +933,17 @@ impl Job {
                         let next = &l.moves[end];
                         let area = bead_pitch(next.width, l.thickness) * l.thickness;
                         plan.peak(
-                            &self.motion,
+                            &job.motion,
                             end,
                             next.role,
-                            self.motion.rate(next, i, l.thickness, area, None).1,
+                            job.motion.rate(next, i, l.thickness, area, None).1,
                         )
                     } else {
                         last_speed
                     };
                     let [x, y] = options.machine_xy(m.to);
-                    write!(code, "G1 X{x:.xy$} Y{y:.xy$} F{:.3}", speed * 60.).unwrap();
+                    extruder.cursor.xy(&mut code, [x, y], xy, None);
+                    write!(code, " F{:.3}", speed * 60.).unwrap();
                     options.finish(&mut code, m.role.label());
                     continue;
                 }
@@ -624,6 +953,9 @@ impl Job {
                     active_path = Some(m.role);
                 }
                 if last_role != Some(m.role) {
+                    hooks
+                        .change_role(&mut code, info, &mut previous_role, m.role)
+                        .expect("preflighted role change");
                     // Orca files use the same type tag for both ironing passes.
                     if m.role == Role::SupportIroning {
                         writeln!(code, ";TYPE:Ironing\n;SUPPORT_IRONING").unwrap();
@@ -632,7 +964,7 @@ impl Job {
                     }
                     last_role = Some(m.role);
                 }
-                let (height, flow, nominal_speed) = self.bead(i, m);
+                let (height, flow, nominal_speed) = job.bead(i, m);
                 fans.deposition(&mut code, &plan, m, l.moves.get(end));
                 if (height - last_height).abs() > 1e-7 {
                     writeln!(code, ";HEIGHT:{height:.6}").unwrap();
@@ -642,10 +974,11 @@ impl Job {
                     writeln!(code, ";WIDTH:{:.6}", m.width).unwrap();
                     last_width = m.width;
                 }
-                if self.motion.surface.contour.enabled && m.scarf.is_none() {
+                if job.motion.surface.contour.enabled && m.scarf.is_none() {
                     let start_z = top + f64::from(m.contour[0]);
                     if (start_z - current_z).abs() > 1e-7 {
-                        write!(code, "G1 Z{start_z:.zd$} F{:.3}", vertical * 60.).unwrap();
+                        extruder.cursor.z(&mut code, start_z, zd);
+                        write!(code, " F{:.3}", vertical * 60.).unwrap();
                         options.finish(&mut code, "set Z contour");
                         current_z = start_z;
                     }
@@ -653,12 +986,13 @@ impl Job {
                 if let Some(slope) = m.scarf {
                     let start_z = top - l.thickness * (1. - f64::from(slope.from));
                     if (start_z - current_z).abs() > 1e-6 {
-                        write!(code, "G1 Z{start_z:.zd$} F{:.3}", vertical * 60.).unwrap();
+                        extruder.cursor.z(&mut code, start_z, zd);
+                        write!(code, " F{:.3}", vertical * 60.).unwrap();
                         options.finish(&mut code, "start scarf");
                         current_z = start_z;
                     }
                 }
-                let arc = self.deposition_arc(i, j, pulls.peek().map(|p| p.before));
+                let arc = job.deposition_arc(i, j, pulls.peek().map(|p| p.before));
                 if pressure.enabled
                     && pressure.adaptive
                     && (start_path || m.starts_path || pressure.within)
@@ -669,14 +1003,14 @@ impl Job {
                         j,
                         &plan,
                         height,
-                        (flow, plan.peak(&self.motion, j, m.role, nominal_speed)),
+                        (flow, plan.peak(&job.motion, j, m.role, nominal_speed)),
                     );
                 }
                 let len = arc.as_ref().map_or_else(|| m.path_length(), |a| a.length);
                 // Compensate and round once per original move. Fragmenting
                 // a line must not turn it into several small-area features.
                 let nominal = len * flow;
-                let adjusted = self.corrected(m, i, len, nominal);
+                let adjusted = job.corrected(m, i, len, nominal);
                 deposited += adjusted;
                 let before = extruder.position;
                 let value = extruder.emit(adjusted, options.relative, e);
@@ -702,18 +1036,20 @@ impl Job {
                             std::array::from_fn(|k| m.from[k] + (m.to[k] - m.from[k]) * t)
                         };
                         let [x, y] = options.machine_xy(point);
-                        write!(code, "G1 X{x:.xy$} Y{y:.xy$}").unwrap();
-                    }
-                    if let Some(end) = end_z {
-                        let z = if t == 1. {
-                            end
-                        } else {
-                            start_z + (end - start_z) * t
-                        };
-                        if (current_z - z).abs() > 1e-8 {
-                            write!(code, " Z{z:.zd$}").unwrap();
-                            current_z = z;
-                        }
+                        let height = end_z.and_then(|end| {
+                            let z = if t == 1. {
+                                end
+                            } else {
+                                start_z + (end - start_z) * t
+                            };
+                            if (current_z - z).abs() > 1e-8 {
+                                current_z = z;
+                                Some((z, zd))
+                            } else {
+                                None
+                            }
+                        });
+                        extruder.cursor.xy(&mut code, [x, y], xy, height);
                     }
                     let extrusion = if options.relative && (previous != 0. || t != 1.) {
                         relative_part(value, e, previous, t)
@@ -736,19 +1072,33 @@ impl Job {
                     }
                     previous = t;
                 };
-                if let Some(curve) = rates.curve(j, self.motion.rates, nominal_speed) {
+                if let Some(curve) = rates.curve(j, job.motion.rates, nominal_speed) {
                     curve.visit(emit);
                 } else {
                     emit(1., nominal_speed);
                 }
+                // A fitted arc consumes several original moves. Emit a photo
+                // for a covered endpoint once, at the end of that arc.
+                if let Some((at, text)) = photo
+                    && (*at == j || *at < covered)
+                {
+                    code.push_str(text);
+                    photo = None;
+                }
             }
-            if pending.is_none()
-                && let Some(labels) = &self.labels
-            {
+            if let Some((_, text)) = photo {
+                code.push_str(text)
+            }
+            if let Some(i) = labeled {
+                let labels = &job.labels[i];
                 code.push_str(&labels.stop_comment);
                 end_object = &labels.end;
             }
             fans.flush(&mut code, fan_start);
+        }
+        let last = jobs.last().unwrap();
+        if jobs.iter().any(|j| j.layers.len() > 1) && export.recovery == Some(true) {
+            set_recovery(&mut code, false);
         }
         if self.motion.retraction.enabled() {
             extruder.retract(
@@ -761,9 +1111,18 @@ impl Job {
         }
         code.push_str(end_object);
         fans.stop(&mut code);
-        heaters.finish(&mut code);
+        code.push_str(&last.program.end_filament);
+        if let Some(script) = &last.program.end_machine {
+            code.push_str(script)
+        }
+        heaters.finish(&mut code, last.program.end_machine.is_some());
         fans.finish_filter(&mut code);
-        let usage = self.usage.get_or_init(|| self.motion.usage(deposited));
+        self.motion.details.write_block(&mut code);
+        let usage = if jobs.len() == 1 {
+            *self.usage.get_or_init(|| self.motion.usage(deposited))
+        } else {
+            self.motion.usage(deposited)
+        };
         let material = self.motion.material;
         if material.pellets || material.price > 0. || material.density > 0. {
             writeln!(code, "; filament used [mm] = {:.6}", usage.length).unwrap();
@@ -775,9 +1134,31 @@ impl Job {
     }
 }
 
+// OrcaSlicer's desktop postprocessor numbers all physical records,
+// including blank lines, comments and commands inserted by scripts.
+fn numbered(code: &str) -> String {
+    let count = code.lines().count();
+    let mut result =
+        String::with_capacity(code.len() + count * (3 + count.max(1).ilog10() as usize));
+    for (i, line) in code.split_terminator('\n').enumerate() {
+        writeln!(result, "N{} {line}", i + 1).unwrap();
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_numbers_include_empty_records_and_terminate_the_last_command() {
+        assert_eq!(numbered(""), "");
+        assert_eq!(
+            numbered("; prova\n\nM117 Caffè"),
+            "N1 ; prova\nN2 \nN3 M117 Caffè\n"
+        );
+        assert_eq!(numbered("G21\n"), "N1 G21\n");
+    }
 
     #[test]
     fn relative_rounding_carry_is_preserved_across_support() {

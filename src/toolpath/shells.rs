@@ -161,7 +161,7 @@ pub(super) fn horizontal<'a>(
         } else {
             layer.top - layer.thickness - (source.top - source.thickness)
         };
-        if i >= usize::from(count) && depth + EPS >= minimum {
+        if i >= count && depth + EPS >= minimum {
             break;
         }
         if Rc::ptr_eq(&source.section, &other.section)
@@ -231,9 +231,8 @@ pub(super) fn plan<'a>(
     let s = &current.section;
     let z0 = current.top - current.thickness;
     let at_top = neighbors.clone().find(|b| b.index + 1 == n);
-    let floor = current.index < usize::from(p.bottom)
-        || p.bottom > 0 && z0 + EPS < surface.bottom.thickness;
-    let roof = current.index + usize::from(p.top) >= n
+    let floor = current.index < p.bottom || p.bottom > 0 && z0 + EPS < surface.bottom.thickness;
+    let roof = current.index + p.top >= n
         || p.top > 0
             && at_top.is_some_and(|last| last.top - current.top + EPS < surface.top.thickness);
     let full = current.extra_solid || p.density == 100 || floor || roof;
@@ -265,11 +264,11 @@ pub(super) fn plan<'a>(
         }
         let visible = if other.index > current.index {
             p.top > 0
-                && (other.index - current.index <= usize::from(p.top)
+                && (other.index - current.index <= p.top
                     || other.top - other.thickness - current.top + EPS < surface.top.thickness)
         } else {
             p.bottom > 0
-                && (current.index - other.index <= usize::from(p.bottom)
+                && (current.index - other.index <= p.bottom
                     || z0 - other.top + EPS < surface.bottom.thickness)
         };
         if !full
@@ -289,7 +288,7 @@ pub(super) fn plan<'a>(
             // At the last projected top layer the exposed slice can
             // extend past the footprint of the preceding walls.
             if other.index > current.index + 1
-                && other.index - current.index >= usize::from(p.top)
+                && other.index - current.index >= p.top
                 && other.top - current.top + EPS >= surface.top.thickness
                 && above.is_some_and(|a| {
                     !Rc::ptr_eq(a, s) && a.outline() != s.outline() && a.outline() != upper
@@ -310,7 +309,7 @@ pub(super) fn plan<'a>(
             // Between the first solid and the top face, project
             // the perimeter of the raised part into the shell.
             if other.index > current.index
-                && (other.index - current.index < usize::from(p.top)
+                && (other.index - current.index < p.top
                     || other.top - current.top + EPS < surface.top.thickness)
                 && s.material != *upper
                 && !inside.0.is_empty()

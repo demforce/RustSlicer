@@ -350,8 +350,8 @@ fn evaluate(steps: &[Step], planes: &Planes, p: Process) -> Vec<f64> {
                     span => {
                         let count = match span {
                             Span::Layers(count) => count,
-                            Span::Bottom => p.bottom as usize,
-                            Span::Top => p.top as usize,
+                            Span::Bottom => p.bottom,
+                            Span::Top => p.top,
                             _ => unreachable!(),
                         }
                         .max(1);

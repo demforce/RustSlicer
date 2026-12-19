@@ -1,32 +1,9 @@
 //! Automatic directions for isolated convex counterbores.
 mod grid;
 use super::{Region, clean_offset, inset};
-use geo::{Centroid, Coord, LineString, MultiPolygon, Polygon};
+use geo::{Coord, LineString, MultiPolygon, Polygon};
 
-/// The short principal axis of the whole sacrificial membrane. Integrate
-/// second moments over triangles about the centroid so remeshing a side
-/// with more vertices cannot change its weight.
-pub(super) fn minor_axis(pocket: &Polygon) -> f64 {
-    let center = pocket.centroid().unwrap().0;
-    let (mut xx, mut yy, mut xy2) = (0., 0., 0.);
-    for edge in pocket.exterior().lines() {
-        let a = edge.start - center;
-        let b = edge.end - center;
-        let area = a.x * b.y - a.y * b.x;
-        xx += area * (a.x * a.x + a.x * b.x + b.x * b.x);
-        yy += area * (a.y * a.y + a.y * b.y + b.y * b.y);
-        xy2 += area * (2. * (a.x * a.y + b.x * b.y) + a.x * b.y + b.x * a.y);
-    }
-    if (xx - yy).hypot(xy2) <= (xx + yy).abs() * 1e-5 {
-        // There is no unique short axis on an isotropic section.
-        return if pocket.exterior().0.len() == 5 {
-            90.
-        } else {
-            0.
-        };
-    }
-    (0.5 * xy2.atan2(xx - yy).to_degrees() + 90.).rem_euclid(180.)
-}
+pub(super) use crate::bridge::minor_axis;
 
 fn candidates(pocket: &Polygon, bore: &Polygon) -> Vec<f64> {
     let mut angles: Vec<_> = (0..180).step_by(5).map(f64::from).collect();

@@ -139,6 +139,8 @@ impl Band {
             top: self.top,
             thickness: self.thickness,
             section: Rc::new(Section {
+                physical: s.physical.clone(),
+                plan: s.plan,
                 rings: Vec::new(),
                 spans: Vec::new(),
                 ledge: true,

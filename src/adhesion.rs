@@ -7,6 +7,7 @@ pub enum Brim {
     Inner,
     Both,
     Ears,
+    Leading,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

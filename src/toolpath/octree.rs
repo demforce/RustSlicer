@@ -123,7 +123,7 @@ impl Paths {
         // same shell projection as the bridge planner, before its support loop.
         if p.top > 0 || layers.iter().any(|b| b.extra_solid) {
             let count = layers.len();
-            for i in usize::from(p.bottom).max(1)..count {
+            for i in p.bottom.max(1)..count {
                 let layer = &layers[i];
                 if layer.top - layer.thickness + super::EPS < surface.bottom.thickness
                     && p.bottom > 0
@@ -146,7 +146,7 @@ impl Paths {
                     }
                 }
                 if p.top > 0
-                    && (i + usize::from(p.top) >= count
+                    && (i + p.top >= count
                         || layers[count - 1].top - layer.top + super::EPS < surface.top.thickness)
                 {
                     break;

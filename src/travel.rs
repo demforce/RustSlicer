@@ -541,6 +541,7 @@ mod tests {
             spiral: None,
             contour: [0.; 2],
             internal_travel: false,
+            filament: 0,
             starts_path: false,
             material_right: false,
         }

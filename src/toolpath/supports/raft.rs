@@ -254,8 +254,18 @@ impl Paths {
     }
 
     fn raft_base(&mut self, area: &Region, pitch: f64, opt: Support) -> Result<(), String> {
+        let region = walls::inset(area, 0.5 * pitch);
+        if opt.base == crate::support::BasePattern::Honeycomb {
+            return self.support_hexagons(
+                &region,
+                self.frames.center().into(),
+                opt.angle,
+                pitch,
+                pitch + opt.spacing,
+            );
+        }
         self.raster(
-            &walls::inset(area, 0.5 * pitch),
+            &region,
             opt.angle,
             pitch + opt.spacing,
             Role::Support,

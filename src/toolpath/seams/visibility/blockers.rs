@@ -1,4 +1,4 @@
-use super::{Point, Ray, Scene, Triangle, along, dot, sub};
+use super::{Point, Ray, Scene, Triangle, along, cross, dot, sub};
 
 // A ray can start anywhere on the source triangle, displaced 0.01 mm
 // along its normal. Intersect each of the 15 directions with the box of
@@ -8,6 +8,10 @@ use super::{Point, Ray, Scene, Triangle, along, dot, sub};
 pub(super) const OFFSET: f64 = 0.01;
 pub(super) const MAX_FACES: usize = 2048;
 const MAX_TESTS: usize = 32;
+const MAX_TARGETS: usize = 384;
+const MARGIN: f64 = 1e-5;
+pub(super) const ALL_RAYS: u16 = (1 << 15) - 1;
+
 pub(super) fn elevation(i: usize) -> f64 {
     (i / 5) as f64 * 0.4
 }
@@ -34,6 +38,38 @@ impl Candidates {
 pub(super) struct Blockers {
     pub(super) directions: [Point; 15],
     lists: [Candidates; 15],
+    pub(super) possible: u16,
+}
+
+// A hit requires all three barycentric coordinates on the target
+// to be nonnegative. For parallel rays their unnormalized numerators
+// are affine in the origin, hence attain their maxima at the source
+// vertices. Keep grazing cases for the exact per-sample test.
+fn overlaps(origins: Triangle, dir: Point, [a, b, c]: Triangle) -> bool {
+    let (u, v) = (sub(b, a), sub(c, a));
+    let p = cross(dir, v);
+    let det = dot(u, p);
+    if det.abs() < super::PARALLEL {
+        return false;
+    }
+    let q = cross(u, dir);
+    let sign = det.signum();
+    let mut max_s = f64::NEG_INFINITY;
+    let mut max_t = f64::NEG_INFINITY;
+    let mut min_sum = f64::INFINITY;
+    for origin in origins {
+        let r = sub(origin, a);
+        let s = sign * dot(r, p);
+        let t = sign * dot(r, q);
+        max_s = max_s.max(s);
+        max_t = max_t.max(t);
+        min_sum = min_sum.min(s + t);
+    }
+    // Numerators are in square millimeters. Scale the positional
+    // tolerance by an upper bound on the two edge lengths.
+    let margin =
+        MARGIN * (u[0].abs() + u[1].abs() + u[2].abs() + v[0].abs() + v[1].abs() + v[2].abs());
+    max_s >= -margin && max_t >= -margin && min_sum <= det.abs() + margin
 }
 
 impl Blockers {
@@ -43,6 +79,7 @@ impl Blockers {
 
     pub(super) fn new(scene: &Scene, face: usize, n: Point, directions: [Point; 15]) -> Self {
         let source = scene.faces[face];
+        let origins = source.map(|p| along(p, n, OFFSET));
         let dirs = directions.map(|d| Ray::new([0.; 3], d));
         let mut lists: [Candidates; 15] = std::array::from_fn(|_| Candidates::default());
         let bounds = |[a, b, c]: Triangle| {
@@ -55,30 +92,39 @@ impl Blockers {
         let hi = along(hi, n, OFFSET);
         // Include roundoff at grazing angles and the actual projection
         // spread of skinny source triangles with imprecise normals.
-        let margin = 1e-5;
         let [a, b, c] = source.map(|p| dot(p, n) + OFFSET);
-        let lower = a.min(b).min(c) - margin;
-        let upper = a.max(b).max(c) + margin;
-        let mut in_front = 0;
+        let lower = a.min(b).min(c) - MARGIN;
+        let upper = a.max(b).max(c) + MARGIN;
+        // Avoid building 15 incomplete lists when a deeply recessed
+        // face will require the full tree anyway.
+        if scene.faces.len() > MAX_TARGETS
+            && scene
+                .faces
+                .iter()
+                .filter(|t| t.iter().any(|&v| dot(v, n) >= lower))
+                .nth(MAX_TARGETS)
+                .is_some()
+        {
+            for list in &mut lists {
+                list.count = MAX_TESTS + 1;
+            }
+            return Self {
+                lists,
+                directions,
+                possible: ALL_RAYS,
+            };
+        }
+        let mut possible = 0;
         for (id, &target) in scene.faces.iter().enumerate() {
             let [a, b, c] = target.map(|p| dot(p, n));
             let max_h = a.max(b).max(c) - lower;
             if max_h < 0. {
                 continue;
             }
-            // Bound setup on deeply concave meshes. If too many
-            // faces are in front, use the BVH for every direction.
-            in_front += 1;
-            if in_front > 384 {
-                for list in &mut lists {
-                    list.count = MAX_TESTS + 1;
-                }
-                break;
-            }
             let min_h = (a.min(b).min(c) - upper).max(0.);
             let (low, high) = bounds(target);
-            let low = sub(low, hi).map(|x| x - margin);
-            let high = sub(high, lo).map(|x| x + margin);
+            let low = sub(low, hi).map(|x| x - MARGIN);
+            let high = sub(high, lo).map(|x| x + MARGIN);
             for (i, ray) in dirs.iter().enumerate() {
                 let height = elevation(i);
                 if height == 0. && min_h > 0. {
@@ -91,22 +137,41 @@ impl Blockers {
                 };
                 // One extra count marks an overflowing list. Such
                 // directions use the normal BVH instead of a linear scan.
-                if lists[i].count <= MAX_TESTS && ray.crosses(low, high, start, end) {
+                if lists[i].count <= MAX_TESTS
+                    && ray.crosses(low, high, start, end)
+                    && overlaps(origins, ray.direction, target)
+                {
                     lists[i].push(id);
+                    possible |= 1 << i;
                 }
             }
         }
-        Self { lists, directions }
+        Self {
+            lists,
+            directions,
+            possible,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Field, cross, unit};
+    use super::super::{Field, unit};
     use super::*;
 
     fn surface() -> Triangle {
         [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]
+    }
+
+    #[test]
+    fn triangular_shadows_reject_empty_box_corners_but_keep_tangencies() {
+        let target = surface();
+        let outside = target.map(|p| along(p, [0.65, 0.65, 1.], 1.));
+        let tangent = target.map(|p| along(p, [0.5, 0.5, 1.], 1.));
+        for face in [target, [target[0], target[2], target[1]]] {
+            assert!(!overlaps(outside, [0., 0., -1.], face));
+            assert!(overlaps(tangent, [0., 0., -1.], face));
+        }
     }
 
     #[test]
@@ -137,6 +202,7 @@ mod tests {
                     for (i, &dir) in rays.directions.iter().enumerate() {
                         let ray = Ray::new(along(p, n, OFFSET), dir);
                         let list = rays.candidates(i).unwrap();
+                        assert_eq!(rays.possible & (1 << i) == 0, list.is_empty());
                         omitted += triangles.len() - list.len();
                         for (target, &triangle) in triangles.iter().enumerate() {
                             if ray.hit(triangle).is_some() {
@@ -168,6 +234,7 @@ mod tests {
             let rays = Blockers::new(&scene, 0, n, field.oriented(n));
             assert_eq!(rays.candidates(14).is_some(), count == MAX_TESTS);
             if count == 385 {
+                assert_eq!(rays.possible, ALL_RAYS);
                 assert!(rays.candidates(0).is_none());
             } else {
                 assert!(rays.candidates(0).unwrap().is_empty());

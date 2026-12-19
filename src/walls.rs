@@ -131,6 +131,15 @@ impl Default for WallSettings {
     }
 }
 impl WallSettings {
+    /// Largest single nozzle in the OrcaSlicer 2.5.4 vendor catalogs.
+    pub const MAX_NOZZLE: f64 = 8.;
+
+    /// Orca's MAX_LINE_WIDTH_MULTIPLIER applies to non-bridge roles.
+    /// Use the same bounds for the editor and slice validation.
+    pub fn line_width_range(nozzle: f64) -> std::ops::RangeInclusive<f64> {
+        0.15..=5. * nozzle
+    }
+
     pub fn classic() -> Self {
         Self {
             generator: Generator::Classic,
@@ -160,7 +169,7 @@ impl WallSettings {
         };
         if !(0.0..=max_threshold).contains(&self.reverse_threshold.value)
             || !(0.0..=1e6).contains(&self.small_perimeter_threshold)
-            || !(0.1..=2.).contains(&self.nozzle)
+            || !(0.1..=Self::MAX_NOZZLE).contains(&self.nozzle)
             || !(0.0..=100.).contains(&self.min_feature_size)
             || ![self.min_bead_width, self.initial_layer_min_bead_width]
                 .iter()
@@ -253,7 +262,7 @@ pub(crate) fn separate(region: &Region, r: f64) -> (Region, Region) {
     // Boolean clipping can leave nearly coincident vertices at the ends
     // of facets. A miter on the next inset magnifies them into spurs.
     let mut clipped = wide.intersection(region);
-    clean_holes(&mut clipped);
+    crate::dimensions::clean_offset(&mut clipped);
     (clipped, loss)
 }
 

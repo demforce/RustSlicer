@@ -11,11 +11,24 @@ use crate::{
     walls::WallSettings,
 };
 use serde_json::{Map, Value};
+mod assignments;
+mod conflicts;
+pub use conflicts::ConflictChoice;
+pub(crate) mod details;
+pub mod heads;
+pub mod integrations;
+mod legacy;
+mod limits;
+pub mod presets;
+pub mod resin;
+pub use details::Details;
+pub use presets::{PresetLibrary, Tool};
 
 pub const CATALOG: &str = include_str!("orca_options.tsv");
 
 #[derive(Debug, Clone)]
 pub struct Motion {
+    pub belt: crate::belt::Belt,
     /// Initial STL geometry rotation in degrees. Applied by the importer only.
     pub preferred_orientation: f64,
     pub bed: crate::bed::Bed,
@@ -28,13 +41,18 @@ pub struct Motion {
     pub pressure: crate::flow::Pressure,
     pub dynamics: crate::dynamics::Dynamics,
     pub vase: crate::vase::Vase,
+    pub export: crate::job::gcode::Export,
     pub gcode: crate::job::gcode::Gcode,
+    pub layer_changes: crate::job::gcode::LayerChanges,
     pub dimensions: crate::dimensions::Dimensions,
     pub adhesion: crate::adhesion::Adhesion,
     pub support: crate::support::Support,
     pub surface: Surface,
     pub extra_solid: crate::solid_layers::SolidLayers,
     pub rotations: crate::rotation::Templates,
+    pub details: Details,
+    pub color: crate::job::color::Settings,
+    pub filament_vendor: std::sync::Arc<str>,
     pub filament_diameter: f64,
     pub max_flow: f64,
     pub volumetric: crate::rates::Volumetric,
@@ -70,16 +88,22 @@ impl Default for Motion {
             cooling: Default::default(),
             temperature: Default::default(),
             small_area: Default::default(),
+            belt: Default::default(),
             pressure: Default::default(),
             dynamics: Default::default(),
             vase: Default::default(),
+            export: Default::default(),
             gcode: Default::default(),
+            layer_changes: Default::default(),
             dimensions: Default::default(),
             adhesion: Default::default(),
             support: Default::default(),
             surface: Surface::default(),
             extra_solid: Default::default(),
             rotations: Default::default(),
+            details: Details::default(),
+            color: Default::default(),
+            filament_vendor: "(Undefined)".into(),
             filament_diameter: 1.75,
             max_flow: 0.,
             volumetric: Default::default(),
@@ -116,6 +140,10 @@ impl Default for Motion {
 }
 impl Motion {
     pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.filament_vendor.chars().any(char::is_control) {
+            return Err("Carattere di controllo in filament_vendor.".into());
+        }
+        self.belt.validate()?;
         self.retraction.validate()?;
         self.cooling.validate()?;
         self.temperature.validate()?;
@@ -129,6 +157,9 @@ impl Motion {
         }
         self.material.validate()?;
         self.dynamics.validate()?;
+        if self.layer_changes.resets_e() && !self.gcode.relative {
+            return Err("G92 E0 al cambio strato richiede l’estrusione relativa.".into());
+        }
         self.pressure.validate()?;
         self.vase.validate()?;
         if self.vase.enabled
@@ -153,12 +184,13 @@ impl Motion {
         self.dimensions.validate()?;
         self.adhesion.validate()?;
         self.heights.validate()?;
+        self.color.validate()?;
         self.surface.validate()?;
         self.support.validate()?;
         if self.travel_z != 0. && !(0.01..=5000.).contains(&self.travel_z)
             || self.initial_travel.value < 1.
             || !self.gcode.z_offset.is_finite()
-            || !(0.5..=5.).contains(&self.filament_diameter)
+            || !(0.5..=crate::material::MAX_FEED_DIAMETER).contains(&self.filament_diameter)
             || !(0.0..=1000.).contains(&self.max_flow)
             || !(0.0..=5000.).contains(&self.small_perimeter_speed.value)
             || self
@@ -354,25 +386,31 @@ impl Motion {
     }
 }
 
-#[derive(Default, Clone, Debug)]
-pub struct Profile(Map<String, Value>);
+impl std::fmt::Debug for Profile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Profile")
+            .field("keys", &self.0.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+#[derive(Default, Clone)]
+// Selection notices belong to the resolution step. The exported JSON
+// already records the actual process ID and the printer's preference.
+pub struct Profile(Map<String, Value>, Option<String>);
 impl Profile {
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let mut values: Map<String, Value> =
-            serde_json::from_str(text).map_err(|e| e.to_string())?;
-        // Orca's previous names refer to the same options. Prefer
-        // a current key if the file happens to contain both spellings.
-        for (old, current) in [
-            ("counterbole_hole_bridging", "counterbore_hole_bridging"),
-            ("tpms_adaptive", "adaptive_infill_mode"),
-            ("tpms_interior_density", "adaptive_infill_interior_density"),
-            ("tpms_adaptive_gradient", "adaptive_infill_gradient"),
-        ] {
-            if let Some(value) = values.remove(old) {
-                values.entry(current).or_insert(value);
-            }
-        }
-        Ok(Self(values))
+        let values = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))
+            .map_err(|e| e.to_string())?;
+        Ok(Self::canonical(values))
+    }
+    fn canonical(mut values: Map<String, Value>) -> Self {
+        legacy::migrate(&mut values);
+        Self(values, None)
+    }
+    /// Analyse this material draft against an existing single-tool job
+    /// without applying the draft to its geometry or export settings.
+    pub fn material_plan(&self, job: &crate::job::Job) -> Result<Value, String> {
+        job.material_plan(&Value::Object(self.0.clone()))
     }
     pub fn json(&self) -> String {
         serde_json::to_string_pretty(&self.0).unwrap()
@@ -380,18 +418,41 @@ impl Profile {
     pub fn value(&self, key: &str) -> Option<String> {
         self.0.get(key).map(|v| v.to_string())
     }
+    /// Temporary notice from resolving implicit defaults. Never persisted in project JSON.
+    pub fn selection_warning(&self) -> Option<&str> {
+        self.1.as_deref()
+    }
+    fn invalidate_selection(&mut self, key: &str) {
+        if matches!(
+            key,
+            "printer_settings_id"
+                | "print_settings_id"
+                | "default_print_profile"
+                | "filament_settings_id"
+                | "filament_ids"
+                | "default_filament_profile"
+        ) {
+            self.1 = None;
+        }
+    }
     pub fn edit(&mut self, key: &str, json: &str) -> Result<(), String> {
         if json.trim().is_empty() {
-            self.0.remove(key);
+            self.0.remove(legacy::current(key));
         } else {
             let v =
                 serde_json::from_str(json).map_err(|e| format!("Valore JSON non valido: {e}"))?;
-            self.0.insert(key.to_owned(), v);
+            if let Some((key, v)) = legacy::entry(key, v) {
+                self.0.insert(key.to_owned(), v);
+            }
         }
+        self.invalidate_selection(key);
         Ok(())
     }
     pub fn put(&mut self, key: &str, v: &str) {
-        self.0.insert(key.to_owned(), Value::String(v.to_owned()));
+        if let Some((key, value)) = legacy::entry(key, Value::String(v.to_owned())) {
+            self.invalidate_selection(key);
+            self.0.insert(key.to_owned(), value);
+        }
     }
     pub fn apply(
         &self,
@@ -399,14 +460,45 @@ impl Profile {
         process: &mut Process,
         options: &mut WallSettings,
     ) -> Result<(Motion, Vec<String>), String> {
+        let heads = self
+            .0
+            .keys()
+            .any(|k| heads::supports(k))
+            .then(|| self.head_plan(settings.volume))
+            .transpose()?;
+        let (projected, tool) = if let Some(h) = heads.as_ref().filter(|h| h.enabled) {
+            (Some(self.project_primary(h.primary)?), None)
+        } else if let Some((profile, tool)) = self.project_tool()? {
+            (Some(profile), Some(tool))
+        } else {
+            (None, None)
+        };
+        let source = projected.as_ref().unwrap_or(self);
+        let selected = source.select_variants()?;
+        selected
+            .as_ref()
+            .unwrap_or(source)
+            .apply_selected(settings, process, options, heads, tool)
+    }
+
+    fn apply_selected(
+        &self,
+        settings: &mut Settings,
+        process: &mut Process,
+        options: &mut WallSettings,
+        heads: Option<heads::Plan>,
+        tool: Option<Tool>,
+    ) -> Result<(Motion, Vec<String>), String> {
         let (mut s, mut p, mut w) = (*settings, *process, *options);
         let mut motion = Motion::default();
+        motion.details.tool = tool;
         let (mut mode, mut shared, mut nozzle) = ("shared", String::new(), String::new());
         let mut inactive = Vec::new();
         // Resolve the nozzle before interpreting percentages.
         let mut keys: Vec<_> = self.0.keys().collect();
         keys.sort_by_key(|k| match k.as_str() {
-            "nozzle_diameter" | "support_type" => 0,
+            "belt_printer" | "nozzle_diameter" | "support_type" | "thumbnails_format" => 0,
+            "retraction_distances_when_cut" => 2,
             name if name.starts_with("filament_ironing_")
                 || (name.starts_with("filament_") && Retraction::supports(name)) =>
             {
@@ -415,20 +507,92 @@ impl Profile {
             _ => 1,
         });
         for key in keys {
-            if motion.dynamics.apply(key, &self.0[key])? {
+            if integrations::supports(key)
+                || heads::supports(key)
+                || motion.dynamics.apply(key, &self.0[key])?
+            {
                 continue;
             }
-            if !supported(key) {
+            if resin::supports(key) || !supported(key) {
                 inactive.push(key.clone());
                 continue;
             }
             let mut value = &self.0[key];
+            if crate::job::gcode::Export::supports(key) {
+                motion.export.set(key, value)?;
+                continue;
+            }
+            if matches!(key.as_str(), "pause_layers" | "custom_gcode_layers") {
+                motion.layer_changes.schedule(key, value)?;
+                continue;
+            }
+            if matches!(
+                key.as_str(),
+                "machine_pause_gcode"
+                    | "template_custom_gcode"
+                    | "before_layer_change_gcode"
+                    | "layer_change_gcode"
+            ) || crate::job::gcode::LayerChanges::is_role_key(key)
+                || crate::job::gcode::LayerChanges::is_job_key(key)
+            {
+                // Some vendors wrap scalar machine and layer scripts in
+                // a one-element array. Never concatenate multiple scripts.
+                if (crate::job::gcode::LayerChanges::is_job_key(key)
+                    || matches!(
+                        key.as_str(),
+                        "layer_change_gcode"
+                            | "before_layer_change_gcode"
+                            | "filament_change_extrusion_role_gcode"
+                    ))
+                    && let Some(array) = value.as_array()
+                {
+                    let [single] = array.as_slice() else {
+                        if key == "filament_change_extrusion_role_gcode" {
+                            return Err(format!("{key}: serve un solo estrusore."));
+                        }
+                        inactive.push(key.clone());
+                        continue;
+                    };
+                    value = single;
+                }
+                // A script with unsupported syntax stays inactive as a whole.
+                if !value
+                    .as_str()
+                    .is_some_and(|s| motion.layer_changes.set(key, s))
+                {
+                    inactive.push(key.clone());
+                }
+                continue;
+            }
+            if tool.is_some() && matches!(key.as_str(), "physical_extruder_map" | "filament_map") {
+                continue;
+            }
+            if key == "physical_extruder_map" && heads.as_ref().is_some_and(|h| h.enabled) {
+                // Already validated as logical-to-physical slots in the head plan.
+                continue;
+            }
+            if let Some(item) = details::field(key) {
+                item.set(&mut motion.details, value)?;
+                continue;
+            }
+            if presets::supports(key) {
+                continue;
+            }
+            if key == "head_wrap_detect_zone" {
+                motion.bed.set_head_zone(value)?;
+                continue;
+            }
             if key == "extruder_printable_area" {
                 // Clip only after the physical bed has been resolved.
                 continue;
             }
-            if matches!(key.as_str(), "printable_area" | "bed_exclude_area") {
-                motion.bed.set(key, value, &mut s.volume)?;
+            if matches!(
+                key.as_str(),
+                "printable_area" | "bed_exclude_area" | "wrapping_exclude_area"
+            ) {
+                motion
+                    .bed
+                    .set(key, value, &mut s.volume, motion.belt.enabled)?;
                 continue;
             }
             if key == "small_area_infill_flow_compensation_model" {
@@ -452,6 +616,21 @@ impl Profile {
             }
             let scalar = value.to_string();
             let v = value.as_str().unwrap_or(&scalar);
+            // PrintConfig::handle_legacy. Preserve the spelling in the draft.
+            let v = match (key.as_str(), v) {
+                (
+                    "sparse_infill_pattern"
+                    | "top_surface_pattern"
+                    | "bottom_surface_pattern"
+                    | "internal_solid_infill_pattern"
+                    | "ironing_pattern"
+                    | "support_ironing_pattern",
+                    "zig-zag",
+                ) => "rectilinear",
+                ("wall_direction", "auto") => "ccw",
+                ("draft_shield", "limited") => "disabled",
+                _ => v,
+            };
             if Retraction::supports(key) {
                 motion.retraction.set(key, v)?;
                 continue;
@@ -492,7 +671,52 @@ impl Profile {
                 motion.cooling.set(key, v)?;
                 continue;
             }
+            let count = || {
+                v.parse::<i32>()
+                    .ok()
+                    .and_then(|n| n.try_into().ok())
+                    .ok_or_else(invalid)
+            };
             match key.as_str() {
+                "top_color_penetration_layers" => motion.color.top = count()?,
+                "bottom_color_penetration_layers" => motion.color.bottom = count()?,
+                "interlocking_beam_width" => motion.color.beam_width = parse()?,
+                "interlocking_orientation" => motion.color.orientation = parse()?,
+                "interlocking_beam_layer_count" => motion.color.layers = count()?,
+                "interlocking_depth" => motion.color.cells = count()?,
+                "interlocking_boundary_avoidance" => motion.color.avoid = count()?,
+                "mmu_segmented_region_max_width" => motion.color.width = parse()?,
+                "mmu_segmented_region_interlocking_depth" => motion.color.depth = parse()?,
+                "belt_purge_tower_width" => motion.belt.purge_width = parse()?,
+                "leading_brim_length" => motion.belt.leading_brim = parse()?,
+                "extra_brim_width" => motion.belt.extra_brim = parse()?,
+                "belt_support_floor_offset" => motion.belt.support_offset = parse()?,
+                "brim_type" if motion.belt.enabled && v == "painted" => {
+                    motion.adhesion.brim = crate::adhesion::Brim::Outer
+                }
+                "brim_type" if motion.belt.enabled && v == "leading_edge_only" => {
+                    motion.adhesion.brim = crate::adhesion::Brim::Leading
+                }
+                "belt_slice_rotation" => {
+                    use crate::belt::Axis;
+                    motion.belt.axis = match v {
+                        "none" => Axis::None,
+                        "x" => Axis::X,
+                        "y" => Axis::Y,
+                        "z" => Axis::Z,
+                        _ => return Err(invalid()),
+                    }
+                }
+                "belt_slice_rotation_angle" => motion.belt.angle = parse()?,
+                "belt_frame_tilt_angle" => motion.belt.tilt = parse()?,
+                "gcode_remap_x" | "gcode_remap_y" | "gcode_remap_z" => {
+                    let index = match key.as_str() {
+                        "gcode_remap_x" => 0,
+                        "gcode_remap_y" => 1,
+                        _ => 2,
+                    };
+                    motion.belt.remap[index] = crate::belt::Remap::parse(v).ok_or_else(invalid)?;
+                }
                 "pressure_advance" => motion.pressure.value = parse()?,
                 "adaptive_pressure_advance_bridges" => motion.pressure.bridges = parse()?,
                 "adaptive_pressure_advance_model" => motion.pressure.model = v.parse()?,
@@ -549,9 +773,17 @@ impl Profile {
                 | "use_relative_e_distances"
                 | "gcode_label_objects"
                 | "exclude_object"
+                | "gcode_add_line_number"
                 | "gcode_comments"
                 | "make_overhang_printable"
                 | "hole_to_polyhole"
+                | "belt_printer"
+                | "enable_belt_purge_tower"
+                | "belt_purge_tower_object"
+                | "belt_printer_infinite_y"
+                | "belt_frame_tilt_decouple"
+                | "interlocking_beam"
+                | "interface_shells"
                 | "hole_to_polyhole_twisted" => {
                     let flag = match v {
                         "0" | "false" => false,
@@ -559,6 +791,13 @@ impl Profile {
                         _ => return Err(invalid()),
                     };
                     match key.as_str() {
+                        "belt_printer" => motion.belt.enabled = flag,
+                        "enable_belt_purge_tower" => motion.belt.purge = flag,
+                        "belt_purge_tower_object" => motion.belt.purge_object = flag,
+                        "belt_printer_infinite_y" => motion.belt.infinite_y = flag,
+                        "belt_frame_tilt_decouple" => motion.belt.decouple = flag,
+                        "interlocking_beam" => motion.color.beams = flag,
+                        "interface_shells" => motion.color.shells = flag,
                         "filament_adaptive_volumetric_speed" => motion.volumetric.adaptive = flag,
                         "small_area_infill_flow_compensation" => motion.small_area.enabled = flag,
                         "enable_pressure_advance" => motion.pressure.enabled = flag,
@@ -571,6 +810,7 @@ impl Profile {
                         "use_relative_e_distances" => motion.gcode.relative = flag,
                         "gcode_label_objects" => motion.gcode.label_objects = flag,
                         "exclude_object" => motion.gcode.exclude_object = flag,
+                        "gcode_add_line_number" => motion.gcode.line_numbers = flag,
                         "gcode_comments" => motion.gcode.comments = flag,
                         "make_overhang_printable" => motion.dimensions.overhang.enabled = flag,
                         "hole_to_polyhole" => motion.dimensions.polyholes.enabled = flag,
@@ -1005,7 +1245,7 @@ impl Profile {
                 "ironing_speed" | "filament_ironing_speed" => motion.surface.speed = parse()?,
                 "ironing_spacing" | "filament_ironing_spacing" => motion.surface.spacing = parse()?,
                 "ironing_inset" | "filament_ironing_inset" => motion.surface.inset = parse()?,
-                "ironing_angle" => motion.surface.angle = parse()?,
+                "ironing_angle" => motion.surface.angle = parse()?.max(0.),
                 "ironing_angle_fixed" => {
                     motion.surface.fixed = match v {
                         "0" | "false" => false,
@@ -1083,6 +1323,9 @@ impl Profile {
                         motion.material.z = retained;
                     }
                 }
+                "filament_vendor" => {
+                    motion.filament_vendor = value.as_str().ok_or_else(invalid)?.into();
+                }
                 "filament_density" => motion.material.density = parse()?,
                 "filament_cost" => motion.material.price = parse()?,
                 "pellet_flow_coefficient" => motion.material.coefficient = parse()?,
@@ -1094,7 +1337,10 @@ impl Profile {
                     }
                 }
                 "filament_diameter" => motion.filament_diameter = parse()?,
-                "filament_max_volumetric_speed" => motion.max_flow = parse()?,
+                "filament_max_volumetric_speed" => {
+                    motion.max_flow = parse()?;
+                    motion.details.has_max_flow = true;
+                }
                 "volumetric_speed_coefficients" => motion
                     .volumetric
                     .load(value.as_str().ok_or_else(invalid)?)?,
@@ -1153,7 +1399,24 @@ impl Profile {
         {
             motion.max_flow = 2.;
         }
+        if let Some(plan) = heads {
+            plan.configure(&mut motion, s.volume)?;
+        }
         motion.bed.configure(mode, &shared, &nozzle, s.volume.z)?;
+        if let Some(tool) = tool {
+            motion.bed.translate_collisions(tool.translation);
+        }
+        // Validate standalone reset commands even inside scripts that the
+        // simulator must otherwise keep inactive.
+        if self.has_reset_conflict() {
+            return Err(if motion.gcode.relative {
+                "Usa G92 E0 con G ed E maiuscole al cambio strato."
+            } else {
+                "G92 E0 al cambio strato richiede l’estrusione relativa."
+            }
+            .into());
+        }
+        self.check_presets(&mut motion, w.nozzle, s.height, &mut inactive)?;
         crate::job::validate_config(s, p, w, &motion)?;
         (*settings, *process, *options) = (s, p, w);
         Ok((motion, inactive))
@@ -1161,14 +1424,61 @@ impl Profile {
 }
 
 pub fn supported(key: &str) -> bool {
-    Retraction::supports(key)
+    resin::supports(key)
+        || crate::job::gcode::Export::supports(key)
+        || matches!(
+            key,
+            "belt_purge_tower_width"
+                | "leading_brim_length"
+                | "extra_brim_width"
+                | "belt_support_floor_offset"
+                | "belt_slice_rotation"
+                | "belt_slice_rotation_angle"
+                | "belt_frame_tilt_angle"
+                | "gcode_remap_x"
+                | "gcode_remap_y"
+                | "gcode_remap_z"
+                | "machine_pause_gcode"
+                | "template_custom_gcode"
+                | "pause_layers"
+                | "custom_gcode_layers"
+        )
+        || presets::supports(key)
+        || integrations::supports(key)
+        || matches!(
+            key,
+            "top_color_penetration_layers"
+                | "bottom_color_penetration_layers"
+                | "belt_printer"
+                | "enable_belt_purge_tower"
+                | "belt_purge_tower_object"
+                | "belt_printer_infinite_y"
+                | "belt_frame_tilt_decouple"
+                | "interlocking_beam"
+                | "interface_shells"
+                | "interlocking_beam_width"
+                | "interlocking_orientation"
+                | "interlocking_beam_layer_count"
+                | "interlocking_depth"
+                | "interlocking_boundary_avoidance"
+                | "mmu_segmented_region_max_width"
+                | "mmu_segmented_region_interlocking_depth"
+        )
+        || heads::supports(key)
+        || Details::supports(key)
+        || matches!(key, "head_wrap_detect_zone" | "wrapping_exclude_area")
+        || crate::job::gcode::LayerChanges::is_job_key(key)
+        || crate::job::gcode::LayerChanges::is_role_key(key)
+        || Retraction::supports(key)
         || crate::cooling::Cooling::KEYS.contains(&key)
         || crate::temperature::Temperature::supports(key)
         || crate::bed::Probing::KEYS.contains(&key)
         || crate::dynamics::Dynamics::supports(key)
         || matches!(
             key,
-            "bed_exclude_volumes"
+            "before_layer_change_gcode"
+                | "layer_change_gcode"
+                | "bed_exclude_volumes"
                 | "bed_exclude_volume_mode"
                 | "extruder_bed_exclude_volumes"
                 | "printable_height"
@@ -1193,6 +1503,7 @@ pub fn supported(key: &str) -> bool {
                 | "use_relative_e_distances"
                 | "gcode_label_objects"
                 | "exclude_object"
+                | "gcode_add_line_number"
                 | "gcode_comments"
                 | "slicing_mode"
                 | "slice_closing_radius"
@@ -1391,6 +1702,7 @@ pub fn supported(key: &str) -> bool {
                 | "filament_shrink"
                 | "filament_shrinkage_compensation_z"
                 | "filament_cost"
+                | "filament_vendor"
                 | "filament_density"
                 | "pellet_flow_coefficient"
                 | "pellet_modded_printer"

@@ -18,35 +18,12 @@ pub(super) struct Extra {
     width: f64,
 }
 
-// Minimize the total projection of floating edges onto the normal to
-// a candidate bridge. With undirected edges sorted by angle, the cross
-// products have one sign change. Prefix sums avoid a quadratic search.
 fn unsupported_ends(lines: &MultiLineString) -> f64 {
-    let mut edges = Vec::new();
-    let mut total = [0., 0.];
-    for edge in lines.iter().flat_map(|ring| ring.lines()) {
-        let d = edge.delta();
-        let (x, y) = if d.y < 0. || d.y == 0. && d.x < 0. {
-            (-d.x, -d.y)
-        } else {
-            (d.x, d.y)
-        };
-        let len = x.hypot(y);
-        if len <= EPS {
-            continue;
-        }
-        edges.push((y.atan2(x), x, y, len));
-        total[0] += x;
-        total[1] += y;
-    }
-    edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-    let mut best = f64::INFINITY;
-    for (_, x, y, len) in edges {
-        best = best.min((x * total[1] - y * total[0]).abs() / len);
-        total[0] -= 2. * x;
-        total[1] -= 2. * y;
-    }
-    if best.is_finite() { best } else { 0. }
+    let edges = lines
+        .iter()
+        .flat_map(|r| r.lines())
+        .map(|edge| edge.delta());
+    crate::bridge::free_axis(edges).map_or(0., |(_, cost)| cost)
 }
 
 fn bridgeable(span: &Region, land: &Region, supported: &Region) -> bool {
@@ -258,6 +235,9 @@ impl Paths {
             return Ok(None);
         }
         let mut fill = s.fill.difference(&claimed);
+        // A coincident outer edge can leave a numerical strip. Do not
+        // let the bridge planner recover it as a new, full-width line.
+        super::discard_roundoff(&mut fill);
         clean_offset(&mut fill);
         Ok(Some(Extra {
             paths,

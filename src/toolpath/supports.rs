@@ -5,6 +5,9 @@ mod bridges;
 mod clusters;
 mod critical;
 mod finish;
+mod lightning;
+mod paint;
+pub(crate) use paint::Annotations;
 mod raft;
 mod segments;
 mod shells;
@@ -14,7 +17,7 @@ mod trees;
 use super::{Band, EPS, LIMIT, Paths, Region, Surface, walls};
 use crate::{
     job::{Role, Settings, bead_pitch},
-    support::{Interface, Support, TreeStyle},
+    support::{BasePattern, Interface, Support, TreeStyle},
 };
 use geo::{
     Area, BooleanOps, BoundingRect, Buffer, CoordsIter, Intersects, Point, Polygon, Rect, Rotate,
@@ -36,6 +39,13 @@ pub(crate) struct Layer {
     support_index: usize,
     floor: Region,
     solid_base: Region,
+    lightning: Vec<geo::LineString>,
+}
+
+impl Layer {
+    fn column_only(&self) -> bool {
+        !self.solid_base.0.is_empty() && self.solid_base == self.footprint
+    }
 }
 
 fn combine(dest: &mut Region, add: &Region) {
@@ -65,7 +75,14 @@ fn grid(region: &Region, center: Point, pitch: f64, angle: f64) -> Result<Region
                 } else {
                     (edge.end, edge.start)
                 };
-                let mut y = center.y() + ((a.y - center.y()) / pitch).floor() * pitch;
+                let row = (a.y - center.y()) / pitch;
+                // A horizontal edge exactly on a grid line crosses no
+                // cell interior. Snapping it to the row above would add
+                // a full strip outside a paint mask ending on that line.
+                if b.y - a.y < EPS && (row - row.round()).abs() * pitch < EPS {
+                    continue;
+                }
+                let mut y = center.y() + row.floor() * pitch;
                 let x_at = |h: f64| a.x + (b.x - a.x) * ((h - a.y) / (b.y - a.y)).clamp(0., 1.);
                 loop {
                     let (u, v) = if b.y - a.y < EPS {
@@ -225,17 +242,36 @@ pub(crate) fn plan(
     bands: &VecDeque<Band>,
     s: Settings,
     opt: Support,
-    surface: Surface,
-    bottom: bool,
-    plate: &crate::bed::Bed,
-    lift: f64,
+    (surface, bottom): (Surface, bool),
+    annotations: Annotations,
+    (plate, lift): (&crate::bed::Bed, f64),
+    floor: Option<crate::belt::Floor>,
 ) -> Result<Vec<Layer>, String> {
-    let mut layers = project(bands, s, opt, surface, bottom, plate, lift)?;
+    let mut layers = project(bands, s, opt, (surface, bottom), &annotations, plate, lift)?;
     if !opt.tree.enabled && surface.external.thick && opt.top_gap > EPS {
         bridges::trim_thick(bands, &mut layers, opt, surface, s.width, bottom)?;
     }
+    // Normal, hybrid and tree footprints all reach this stage. Trim
+    // before contact finishing and lightning so no fill spans the belt.
+    if let Some(belt) = floor {
+        for (layer, band) in layers.iter_mut().zip(bands) {
+            for area in [
+                &mut layer.footprint,
+                &mut layer.contact,
+                &mut layer.roof,
+                &mut layer.roof_base,
+                &mut layer.floor,
+                &mut layer.solid_base,
+            ] {
+                *area = belt.clip(area, f64::NEG_INFINITY, band.top + lift);
+            }
+        }
+    }
     if opt.ironing || opt.interface_loop {
         finish::exposed_contacts(&mut layers);
+    }
+    if opt.effective_base() == BasePattern::Lightning {
+        lightning::plan(&mut layers, s, opt, surface)?;
     }
     Ok(layers)
 }
@@ -286,8 +322,8 @@ fn project(
     bands: &VecDeque<Band>,
     s: Settings,
     opt: Support,
-    surface: Surface,
-    bottom: bool,
+    (surface, bottom): (Surface, bool),
+    annotations: &Annotations,
     plate: &crate::bed::Bed,
     lift: f64,
 ) -> Result<Vec<Layer>, String> {
@@ -310,6 +346,7 @@ fn project(
             contact: Region::empty(),
             support_index: 0,
             solid_base: Region::empty(),
+            lightning: vec![],
             floor: Region::empty()
         };
         bands.len()
@@ -336,12 +373,14 @@ fn project(
     let pitch = bead_pitch(opt.width.unwrap_or(s.width), s.height);
     let mut patches = vec![Region::empty(); bands.len()];
     let mut budget = 2_000_000usize;
-    let mut tips = opt.tree.enabled.then(|| critical::Tips::new(&bands[0]));
+    let mut tips = (opt.tree.enabled && !opt.manual).then(|| critical::Tips::new(&bands[0]));
     let mut sharp_patches = Vec::new();
     for (i, patch) in patches.iter_mut().enumerate().skip(1) {
         let current = &bands[i];
         let previous = &bands[i - 1];
-        if previous.section.outline() != current.section.outline() {
+        if (!opt.manual || i < usize::from(opt.enforce_layers))
+            && previous.section.outline() != current.section.outline()
+        {
             let width = current.section.options.outer_width.unwrap_or(s.width);
             let mut region = contacts(current, previous, width, opt);
             let skip = if opt.tree.enabled {
@@ -363,7 +402,8 @@ fn project(
             if let Some(tips) = &mut tips {
                 // Floating tips need contact even if the bridge filter or
                 // the threshold angle removed their overhang.
-                let sharp = tips.advance(previous, current, width)?;
+                let mut sharp = tips.advance(previous, current, width)?;
+                annotations.block(i, &mut sharp);
                 if opt.tree.style == TreeStyle::Organic {
                     if !sharp.0.is_empty() {
                         combine(&mut region, &sharp.buffer(0.2));
@@ -378,6 +418,7 @@ fn project(
                     if !sharp.0.is_empty() {
                         combine(&mut tip, &sharp.difference(&region));
                     }
+                    annotations.block(i, &mut tip);
                     if !tip.0.is_empty() {
                         budget = budget.checked_sub(tip.coords_count()).ok_or(LIMIT)?;
                         sharp_patches.push((i, tip));
@@ -405,11 +446,12 @@ fn project(
             if opt.snug && !opt.tree.enabled && opt.expansion.abs() > EPS {
                 region = square_offset(&region, opt.expansion);
             }
+            annotations.block(i, &mut region);
             budget = budget.checked_sub(region.coords_count()).ok_or(LIMIT)?;
             *patch = region;
         }
     }
-    if opt.remove_small && !opt.tree.enabled {
+    if opt.remove_small && !opt.tree.enabled && !opt.manual {
         clusters::filter(&mut patches, bands, s.width)?;
     }
     let mut sharp_patches = sharp_patches.into_iter().peekable();
@@ -417,6 +459,24 @@ fn project(
     let mut j = 0;
     for (i, mut patch) in patches.into_iter().enumerate().skip(1) {
         let prev = &bands[i - 1];
+        // Add explicit contacts after the automatic angle, bridge and
+        // small-island filters. They still obey gaps and collision clipping.
+        if let Some(mut forced) = annotations.enforced(&bands[i], prev) {
+            if opt.tree.enabled {
+                // TreeSupport3D uses the configured tip diameter, whereas
+                // TreeSupport uses a fixed 0.8 mm for a painted contact.
+                let expansion = if opt.tree.style == TreeStyle::Organic {
+                    opt.tree.tip
+                } else {
+                    0.8
+                };
+                forced = forced.buffer(expansion).difference(prev.section.outline());
+            } else if opt.snug && opt.expansion.abs() > EPS {
+                forced = square_offset(&forced, opt.expansion);
+            }
+            budget = budget.checked_sub(forced.coords_count()).ok_or(LIMIT)?;
+            combine(&mut patch, &forced);
+        }
         while j < i && bands[j].top <= prev.top - opt.top_gap + EPS {
             j += 1;
         }
@@ -484,15 +544,37 @@ fn project(
         for (columns, tips) in contacts_at.iter_mut().zip(&mut branches) {
             columns.0.retain(|p| p.unsigned_area() > 100.);
             tips.0.retain(|p| p.unsigned_area() <= 100.);
+            // Hybrid polygon nodes expand by the XY clearance before
+            // collision clipping. Complex contours retain the source mask.
+            if opt.xy > 0. && !columns.0.is_empty() {
+                let mut expanded = Vec::new();
+                for poly in std::mem::take(&mut columns.0) {
+                    if poly.exterior().0.len() <= 101 && poly.interiors().len() <= 1 {
+                        expanded.extend(walls::inset(&Region::from(poly), -opt.xy).0);
+                    } else {
+                        expanded.push(poly);
+                    }
+                }
+                *columns = if expanded.len() > 1 {
+                    unary_union(&expanded)
+                } else {
+                    Region::new(expanded)
+                };
+            }
         }
         let mut trees = trees::plan(bands, s, opt, bed, branches, direct, layers.clone())?;
         let columns = columns(bands, opt, bed, contacts_at, layers, s)?;
+        let mut previous_roof = Region::empty();
         for (tree, column) in trees.iter_mut().zip(columns) {
+            if !column.roof.0.is_empty() {
+                combine(&mut tree.roof_base, &column.roof.difference(&previous_roof));
+            }
             combine(&mut tree.footprint, &column.footprint);
             combine(&mut tree.roof, &column.roof);
             combine(&mut tree.contact, &column.contact);
             combine(&mut tree.floor, &column.floor);
             tree.solid_base = column.footprint;
+            previous_roof = column.roof;
         }
         return Ok(trees);
     }
@@ -862,7 +944,9 @@ impl Paths {
                         self.solid_support(&mask, angle, bead, role)?;
                         continue;
                     }
-                    let anchored = !opt.tree.enabled || opt.tree.style == TreeStyle::Organic;
+                    let anchored = !opt.tree.enabled
+                        || opt.tree.style == TreeStyle::Organic
+                        || layer.column_only();
                     let region = walls::inset(
                         &mask,
                         if anchored && (!grid || gap > 0.) {
@@ -928,19 +1012,67 @@ impl Paths {
         bead: f64,
     ) -> Result<(), String> {
         let first = band.index == 0 && opt.raft_layers == 0;
-        let normal = !opt.tree.enabled;
+        let pattern = if opt.base == BasePattern::Default && layer.column_only() {
+            BasePattern::Rectilinear
+        } else {
+            opt.effective_base()
+        };
+        let organic_fill = opt.tree.enabled
+            && opt.tree.style == TreeStyle::Organic
+            && !first
+            && !matches!(pattern, BasePattern::Default | BasePattern::Hollow);
+        let normal = !opt.tree.enabled || organic_fill;
+        let filled_tree = !first
+            && !normal
+            && matches!(
+                pattern,
+                BasePattern::Rectilinear | BasePattern::Grid | BasePattern::Honeycomb
+            );
         let mut region = walls::inset(
             body,
-            if normal && !first {
+            if !first && (!opt.tree.enabled || filled_tree) {
                 bead * 0.5
             } else {
                 self.nominal * 0.5
             },
         );
-        if opt.tree.enabled && !first {
-            if !opt.tree.infill && layer.solid_base.0.is_empty() {
+        if pattern == BasePattern::Lightning && !first {
+            self.hollow_branches(&region, opt.tree.walls, bead)?;
+            for line in &layer.lightning {
+                for (i, p) in line.0.iter().enumerate() {
+                    self.push(
+                        (*p).into(),
+                        if i == 0 { Role::Travel } else { Role::Support },
+                    )?;
+                }
+            }
+            return Ok(());
+        }
+        if filled_tree {
+            // Slim, strong and hybrid trees need a wall only where a full
+            // infill cell cannot fit. Decide independently for each island.
+            let mut inside = Region::empty();
+            for poly in region {
+                let mut part = Region::from(poly);
+                let count = if opt.tree.walls == 0 {
+                    u8::from(walls::inset(&part, bead + 1.5 * opt.spacing).0.is_empty())
+                } else {
+                    opt.tree.walls
+                };
+                for _ in 0..count {
+                    self.support_rings(&part, Role::Support)?;
+                    part = walls::inset(&part, bead);
+                }
+                inside.0.extend(part.0);
+            }
+            region = inside;
+        } else if !normal && !first {
+            if !opt.filled_branches()
+                && (layer.solid_base.0.is_empty() || pattern == BasePattern::Hollow)
+            {
                 return self.hollow_branches(&region, opt.tree.walls, bead);
             }
+            // Default hybrid columns and the legacy infill switch.
             self.support_rings(&region, Role::Support)?;
             let mut doubled = region.clone();
             doubled.0.retain(|poly| {
@@ -951,12 +1083,16 @@ impl Paths {
             if !doubled.0.is_empty() {
                 self.support_rings(&walls::inset(&doubled, bead), Role::Support)?;
             }
-            if !opt.tree.infill {
+            if !opt.filled_branches() {
                 region = region.intersection(&layer.solid_base);
                 doubled = doubled.intersection(&layer.solid_base);
             }
             region = walls::inset(&region, bead).difference(&doubled);
             combine(&mut region, &walls::inset(&doubled, 2. * bead));
+        }
+        if organic_fill {
+            self.support_rings(&region, Role::Support)?;
+            region = walls::inset(&region, bead * 0.9);
         }
         let spacing = if first {
             self.support_rings(&region, Role::Support)?;
@@ -966,12 +1102,15 @@ impl Paths {
         } else {
             bead + opt.spacing
         };
-        let angle = if (first && normal) || opt.alternate && band.index % 2 == 1 {
+        if !first && pattern == BasePattern::Honeycomb {
+            return self.support_hexagons(&region, layer.origin, opt.angle, bead, spacing);
+        }
+        let angle = if (first && normal) || pattern == BasePattern::Grid && band.index % 2 == 1 {
             opt.angle + 90.
         } else {
             opt.angle
         };
-        if normal {
+        if normal || filled_tree {
             self.support_grid(
                 &region,
                 Role::Support,
@@ -1055,6 +1194,18 @@ mod tests {
     use super::*;
     use crate::{slice::Volume, toolpath::Section, walls::WallSettings};
 
+    #[test]
+    fn paint_ending_on_a_grid_line_does_not_add_a_row_across_it() {
+        for (y, lo, hi) in [(-1.5, -2., 0.), (1.5, 0., 2.)] {
+            let paint = Region::from(Rect::new((0.2, 0.), (1.7, y)).to_polygon());
+            let bounds = grid(&paint, Point::new(0., 0.), 2., 0.)
+                .unwrap()
+                .bounding_rect()
+                .unwrap();
+            assert_eq!(bounds, Rect::new((0., lo), (2., hi)));
+        }
+    }
+
     fn settings() -> Settings {
         Settings {
             volume: Volume {
@@ -1101,10 +1252,10 @@ mod tests {
             &bands,
             settings(),
             opt,
-            Surface::default(),
-            true,
-            &Default::default(),
-            0.,
+            (Surface::default(), true),
+            Annotations::default(),
+            (&Default::default(), 0.),
+            None,
         )
         .unwrap();
         for (i, l) in layers.iter().enumerate() {
@@ -1118,10 +1269,10 @@ mod tests {
                 &bands,
                 settings(),
                 opt,
-                Surface::default(),
-                true,
-                &Default::default(),
-                0.
+                (Surface::default(), true),
+                Annotations::default(),
+                (&Default::default(), 0.),
+                None
             )
             .unwrap()
             .iter()
@@ -1153,10 +1304,10 @@ mod tests {
             &bands,
             settings(),
             opt,
-            Surface::default(),
-            true,
-            &Default::default(),
-            0.,
+            (Surface::default(), true),
+            Annotations::default(),
+            (&Default::default(), 0.),
+            None,
         )
         .unwrap();
         for (i, l) in layers.iter().enumerate() {
@@ -1226,10 +1377,10 @@ mod tests {
             &bands,
             settings(),
             opt,
-            Surface::default(),
-            true,
-            &Default::default(),
-            0.,
+            (Surface::default(), true),
+            Annotations::default(),
+            (&Default::default(), 0.),
+            None,
         )
         .unwrap();
         assert!(layers.iter().all(|l| l.footprint.0.is_empty()));
@@ -1251,10 +1402,10 @@ mod tests {
                 &bands,
                 settings(),
                 opt,
-                Surface::default(),
-                true,
-                &Default::default(),
-                0.,
+                (Surface::default(), true),
+                Annotations::default(),
+                (&Default::default(), 0.),
+                None,
             )
             .unwrap();
             assert!(!layers[1].footprint.0.is_empty());
@@ -1278,10 +1429,10 @@ mod tests {
             &bands,
             settings(),
             opt,
-            Surface::default(),
-            true,
-            &Default::default(),
-            0.,
+            (Surface::default(), true),
+            Annotations::default(),
+            (&Default::default(), 0.),
+            None,
         )
         .unwrap();
         assert!(layers[..3].iter().all(|l| l.footprint.0.is_empty()));
@@ -1292,10 +1443,10 @@ mod tests {
                 &bands,
                 settings(),
                 opt,
-                Surface::default(),
-                true,
-                &Default::default(),
-                0.
+                (Surface::default(), true),
+                Annotations::default(),
+                (&Default::default(), 0.),
+                None
             )
             .unwrap()
             .iter()
@@ -1319,10 +1470,10 @@ mod tests {
             &bands,
             s,
             opt,
-            Surface::default(),
-            true,
-            &Default::default(),
-            0.,
+            (Surface::default(), true),
+            Annotations::default(),
+            (&Default::default(), 0.),
+            None,
         )
         .unwrap();
         for layer in &layers[..7] {

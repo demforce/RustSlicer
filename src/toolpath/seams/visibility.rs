@@ -28,6 +28,8 @@ fn unit(v: Point) -> Point {
     v.map(|x| x / len)
 }
 
+const PARALLEL: f64 = 1e-14;
+
 struct Ray {
     origin: Point,
     direction: Point,
@@ -76,7 +78,7 @@ impl Ray {
         let (u, v) = (sub(b, a), sub(c, a));
         let p = cross(self.direction, v);
         let det = dot(u, p);
-        if det.abs() < 1e-14 {
+        if det.abs() < PARALLEL {
             return None;
         }
         let from = sub(self.origin, a);
@@ -174,6 +176,30 @@ impl<'a> Scene<'a> {
             let [x, y, z] = cross(sub(b, a), sub(c, a));
             z != 0. && (x != 0. || y != 0.)
         })
+    }
+
+    // A plane with the whole mesh on its inner side cannot be
+    // shadowed. The corner farthest along n bounds every vertex in
+    // a node, so only boxes straddling the plane need refinement.
+    fn supporting(&self, node: &Node, p: Point, n: Point) -> bool {
+        let corner = std::array::from_fn(|i| {
+            if n[i] >= 0. {
+                node.high[i]
+            } else {
+                node.low[i]
+            }
+        });
+        let behind = |q| dot(sub(q, p), n) <= 1e-9;
+        if behind(corner) {
+            return true;
+        }
+        if let Some(children) = &node.children {
+            children.iter().all(|child| self.supporting(child, p, n))
+        } else {
+            self.ids[node.first..node.end]
+                .iter()
+                .all(|&id| self.faces[id].into_iter().all(behind))
+        }
     }
 
     fn trace(&self, node: &Node, ray: &Ray, hit: &mut (f64, usize), any: bool) -> bool {
@@ -396,19 +422,19 @@ impl Field {
         } else {
             Vec::new()
         };
-        // Cheap supporting-plane proof on small meshes, including
+        // Supporting-plane proof on bounded meshes, including
         // disconnected shells where nearest-hit orientation matters.
-        let planes = (scene.faces.len() <= 128).then(|| {
+        let planes = (scene.faces.len() <= MAX_FACES).then(|| {
             scene
                 .faces
                 .iter()
                 .map(|&[a, b, c]| {
                     let n = unit(cross(sub(b, a), sub(c, a)));
-                    let exposed = scene
-                        .faces
-                        .iter()
-                        .flatten()
-                        .all(|&p| dot(sub(p, a), n) <= 1e-9);
+                    // Include the full extent of even a skinny triangle
+                    // whose computed normal has lost precision.
+                    let exposed = dot(sub(b, a), n).abs() <= 1e-9
+                        && dot(sub(c, a), n).abs() <= 1e-9
+                        && scene.supporting(&scene.root, a, n);
                     (n, exposed)
                 })
                 .collect::<Vec<_>>()
@@ -527,8 +553,14 @@ impl Field {
             direct = self.oriented(normal);
             &direct
         };
-        let mut visible = 0;
-        for (i, &direction) in directions.iter().enumerate() {
+        // Empty shortlists prove visibility for the whole source
+        // triangle. Visit only directions that could still lose light.
+        let mut visible = 25;
+        let mut pending = blockers.map_or(blockers::ALL_RAYS, |b| b.possible);
+        while pending != 0 {
+            let i = pending.trailing_zeros() as usize;
+            pending &= pending - 1;
+            let direction = directions[i];
             let candidates = blockers.and_then(|b| b.candidates(i));
             let mut first = (f64::INFINITY, 0);
             let ray = Ray::new(origin, direction);
@@ -540,13 +572,13 @@ impl Field {
             };
             // Overlapping shells can put the start inside another volume.
             // A ray leaving that volume through a back face is unobstructed.
-            if !hit
-                || (scene.multipart && {
+            if hit
+                && !(scene.multipart && {
                     let [a, b, c] = scene.faces[first.1];
                     dot(direction, cross(sub(b, a), sub(c, a))) > 0.
                 })
             {
-                visible += if i < 5 { 1 } else { 2 };
+                visible -= if i < 5 { 1 } else { 2 };
             }
         }
         f64::from(visible) / 25. + rear_bias(self.rear, normal)
@@ -698,5 +730,71 @@ mod tests {
                 .blockers
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn supporting_plane_query_matches_vertex_scan_on_many_facets() {
+        let faces: Vec<_> = (0..256)
+            .map(|i| {
+                let at = |j| {
+                    let (s, c) = (j as f64 * PI / 128.).sin_cos();
+                    [c, s, 0.]
+                };
+                let [x, y, _] = at(i);
+                [at(i), at(i + 1), [x, y, 1.]]
+            })
+            .collect();
+        let scene = Scene::from_faces(&faces, false);
+        for &[a, b, c] in &faces {
+            let outward = unit(cross(sub(b, a), sub(c, a)));
+            for n in [outward, outward.map(|x| -x), [0., 0., 1.], [0., 0., -1.]] {
+                for shift in [-1e-8, 0., 1e-8] {
+                    let p = along(a, n, shift);
+                    let expected = faces.iter().flatten().all(|&q| dot(sub(q, p), n) <= 1e-9);
+                    assert_eq!(scene.supporting(&scene.root, p, n), expected);
+                }
+            }
+        }
+        let p = [1., 0., 0.5];
+        let field = Field::new(&scene, false, [p].into_iter());
+        assert!(field.samples.buckets.is_empty());
+        assert_eq!(field.exposure(&scene, p), 1.);
+    }
+
+    #[test]
+    fn curved_bore_matches_rays_without_plane_or_candidate_shortcuts() {
+        let mut faces = Vec::new();
+        // Outer wall and recessed bore with opposite normals.
+        for i in 0..96 {
+            for radius in [1., 2.] {
+                let at = |j, z| {
+                    let (s, c) = (j as f64 * PI / 48.).sin_cos();
+                    [radius * c, radius * s, z]
+                };
+                let (a, b, c, d) = (at(i, 0.), at(i + 1, 0.), at(i + 1, 2.), at(i, 2.));
+                if radius == 2. {
+                    faces.extend([[a, b, c], [c, d, a]]);
+                } else {
+                    faces.extend([[a, d, c], [c, b, a]]);
+                }
+            }
+        }
+        let scene = Scene::from_faces(&faces, false);
+        let probes = [[1., 0., 1.], [2., 0., 1.], [0., 1., 0.15], [0., -2., 1.9]];
+        for rear in [false, true] {
+            let reduced = Field::new(&scene, rear, probes.into_iter());
+            let mut reference = Field::new(
+                &scene,
+                rear,
+                probes.into_iter().chain(std::iter::from_fn(|| None)),
+            );
+            reference.blockers.clear();
+            for s in reference.samples.buckets.iter_mut().flatten() {
+                s.value = OnceLock::new();
+            }
+            for p in probes {
+                assert_eq!(reduced.exposure(&scene, p), reference.exposure(&scene, p));
+            }
+        }
     }
 }

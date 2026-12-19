@@ -2,7 +2,7 @@
 
 Prototipo indipendente in Rust con interfaccia egui/wgpu. Nessuna affiliazione con OrcaSlicer, SolidCraft o Bambu Lab. Funziona senza installare OrcaSlicer.
 
-**G-code solo per simulazione. Non inviarlo a una stampante.** Mancano preset hardware completi, avvio, homing e collaudo fisico. I profili con temperature possono generare comandi di riscaldamento.
+**G-code solo per simulazione. Non inviarlo a una stampante.** Mancano preset hardware completi, avvio completo, homing e collaudo fisico. I profili con temperature possono generare comandi di riscaldamento.
 
 ## Prova locale
 
@@ -28,6 +28,37 @@ target/release/examples/inspect fixtures/process.stl \
   --walls 2 --density 20 --pattern grid --angle 30 --top 3 --bottom 2 > process.simulation.gcode
 ```
 
+## Più oggetti sullo stesso piatto
+
+Per provare due cubi e una staffa, genera gli STL e compila gli esempi come sopra. Il [file di esempio](examples/planning/plate.json) contiene il profilo comune e la lista ordinata degli oggetti.
+
+```sh
+target/release/examples/plate examples/planning/plate.json --report
+target/release/examples/plate examples/planning/plate.json > plate.simulation.gcode
+```
+
+- Ogni voce di `objects` indica un `file` STL o 3MF locale, una traslazione `position` in millimetri [X,Y] e facoltativamente `rotate` in gradi attorno a Z. I percorsi relativi partono dalla cartella del JSON. Le coordinate del modello contano già nella posizione finale. Ad esempio il cubo di prova parte da (10,10) e la traslazione [10,10] lo porta a (20,20). La traslazione sostituisce quella del 3MF.
+- Con `print_sequence` impostato a `"by layer"` gli oggetti condividono gli strati. Con `combine_brims` a 1 si uniscono i brim. Con valore 0 gli oggetti si dividono le zone in comune nell’ordine della lista. Uno skirt individuale attivo mantiene separati i brim.
+- Con `"by object"` ogni oggetto viene completato prima di iniziare il successivo. Tra i due l’ugello simulato sale, si sposta verso la nuova partenza e poi ridiscende. Per un messaggio al cambio imposta `printing_by_object_gcode` a `"M117 Oggetto {current_object_idx}"`. Il primo cambio ha indice 1. I comandi di movimento personalizzati restano esclusi.
+- Sul desktop apri **Piatto con più copie** nell’editor dei profili. Scegli quantità e passo XY, poi **Verifica** o **Salva simulazione** in un nuovo file `.gcode`. L’operazione usa la bozza, lascia intatta l’anteprima del modello singolo e mantiene la posizione della prima copia.
+
+Si possono simulare da 1 a 64 istanze, fino a 500.000 triangoli totali, con un solo utensile. La verifica fra inviluppi convessi è prudenziale, quindi può respingere oggetti incastrati che in realtà non si toccano. Le distanze non certificano la sicurezza della macchina. Il [confronto con OrcaSlicer](docs/verification.md#piatti-con-più-oggetti) descrive altri limiti.
+
+## Teste indipendenti e parallele
+
+Carica [heads.json](examples/planning/heads.json) e apri **Teste indipendenti e parallele** nell’editor dei profili. Scegli la modalità e i colori, applica il profilo e centra il modello. In `iq-mirror` la testa T0 usa la parte posteriore sinistra del piatto da 320 × 300 mm. La fascia di rispetto di 30 mm riduce l’area disponibile a 160 × 120 mm. Il margine aggiuntivo di 8 mm è solo indicativo. Le altre tre zone mostrano una copia e due riflessioni. Per le macchine che definiscono aree escluse secondo il numero di teste parallele, modifica **Teste attive** per selezionare l’area corrispondente.
+
+Per leggere le zone, le assegnazioni dei filamenti e gli avvisi di un profilo JSON, usa `--heads` con il nome facoltativo della modalità. Per simulare il modello, usa `--profile` con `--center-on-bed`.
+
+```sh
+cargo build --release --example inspect --locked
+target/release/examples/inspect --heads examples/planning/heads.json
+target/release/examples/inspect --heads examples/planning/heads.json mc-mirror
+target/release/examples/inspect fixtures/cube.stl --center-on-bed --profile examples/planning/heads.json > example.gcode
+```
+
+**Solo simulazione.** Le copie sono proiezioni grafiche. Percorsi, tempi e consumi si riferiscono alla testa principale. Non è stata verificata la sicurezza dei movimenti simultanei. Con `imex_firmware_managed_zones` il G-code usa l’origine locale della zona. Le coordinate possono diventare negative e [OrcaSlicer può respingere il file](docs/verification.md#teste-indipendenti-e-parallele).
+
 ## Aprire un modello 3MF
 
 In **Prepara** trascina un file 3MF sul piatto oppure inserisci il percorso e scegli **Apri STL o 3MF**. Per provare l’importazione usa [seams.3mf](examples/seams.3mf) con [seams.json](examples/seams.json). Il cubo è ruotato di 30° e centrato in X = 100 mm, Y = 100 mm. Nei primi cinque strati la giunzione segue la diagonale verde sul lato anteriore. Dal sesto strato il volume preciso sul retro impone il punto centrale. Controlla il risultato in **Giunzioni** dopo aver affettato.
@@ -38,15 +69,191 @@ target/release/examples/paint examples/seams.3mf > seams-paint.json
 ```
 
 - Il lettore riconosce una sola istanza stampabile con una o più parti, anche in documenti interni separati. Conserva la posizione XY e la rotazione sul piatto. Come per lo STL, la base torna a Z = 0. Se il modello è fuori dal piatto locale, puoi spostarlo con i controlli X e Y.
-- **Dipingi giunzioni** mostra le annotazioni importate, incluse le porzioni di triangolo. **Giunzione precisa** permette di modificare i volumi rettangolari allineati agli assi del modello. In `inspect` gli eventuali volumi indicati sulla riga di comando precedono quelli del file. `--seam-paint` sostituisce la pittura incorporata.
+- **Dipingi giunzioni, supporti o filamenti** → **Giunzioni** mostra le annotazioni importate, incluse le porzioni di triangolo. **Giunzione precisa** permette di modificare i volumi rettangolari allineati agli assi del modello. In `inspect` gli eventuali volumi indicati sulla riga di comando precedono quelli del file. `--seam-paint` sostituisce la pittura incorporata.
 - La simulazione mantiene il profilo attivo. I profili di macchina, materiale e processo, il G-code e le anteprime del progetto non vengono caricati. Non sono gestiti progetti con più istanze stampabili, sottrazioni, modificatori di processo o volumi di giunzione di forma arbitraria.
-- Le modifiche nell’app non riscrivono il 3MF. **Salva nuovo JSON** conserva la pittura per successive aperture dello stesso modello. Il secondo comando sopra estrae la pittura senza modificarla. Il file JSON non comprende i volumi.
+- Le modifiche nell’app non riscrivono il 3MF. **Salva nuovo JSON** conserva la pittura delle giunzioni per successive aperture dello stesso modello. Il secondo comando sopra estrae la pittura senza modificarla. Il file JSON non comprende i volumi.
 
 Vedi [come sono letti i componenti](docs/parity.md#importazione-3mf) e [i confronti con OrcaSlicer](docs/verification.md#importazione-3mf).
 
+## Dipingere i filamenti
+
+In **Prepara** apri **Dipingi giunzioni, supporti o filamenti** → **Filamenti**. Scegli un numero da 1 a 32 e trascina sulle facce visibili. Il tasto destro ripristina il materiale assegnato alla funzione. **Annulla** conserva fino a 16 tratti per modalità. Il selettore colora facce intere e mostra anche le suddivisioni importate. **Salva nuovo 3MF** mantiene sia i colori sia le giunzioni. Affetta di nuovo per vedere i percorsi colorati. Le tinte identificano i numeri dei filamenti e sono indicative.
+
+Per riprodurre il caso delle due superfici usa il cubo generato con `python3 scripts/fixtures.py fixtures`. Scegli un nuovo nome se il file 3MF esiste già.
+
+```sh
+cargo build --release --examples --locked
+target/release/examples/inspect fixtures/cube.stl --paint-color examples/planning/paint-faces.json --export-3mf colorato.3mf
+target/release/examples/inspect colorato.3mf --profile examples/planning/paint.json --material-plan examples/planning/paint-materials.json > materiali.json
+```
+
+Nel [file delle facce](examples/planning/paint-faces.json) le chiavi partono da zero. Un numero da 1 a 32 assegna il filamento, 0 cancella, una stringa indica il codice esadecimale 3MF originale. Le facce omesse restano invariate. Nel [profilo](examples/planning/paint.json) cerca queste opzioni anche nell’editor.
+
+| Opzione | Effetto | Valore 0 |
+|---|---|---|
+| `top_color_penetration_layers` | Numero di strati colorati dall’alto | Usa `top_shell_layers` |
+| `bottom_color_penetration_layers` | Numero di strati colorati dal basso | Usa `bottom_shell_layers` |
+| `mmu_segmented_region_max_width` | Spessore laterale in mm | Nessun limite |
+| `mmu_segmented_region_interlocking_depth` | Sostituisce lo spessore sugli indici pari, a partire da 0 | Mantiene lo spessore normale |
+
+Il [piano dei materiali](examples/planning/paint-materials.json) deve comprendere tutti i filamenti utilizzati. In `materiali.json`, `painted_mm3_by_slot` misura i volumi dipinti prima di risolvere le miscele e `layers[].model_mm3_by_slot` contiene i volumi fisici di tutto il modello. Entrambi usano gli indici a partire da zero. Il filamento 2 corrisponde quindi a T1.
+
+**Solo simulazione.** La [proiezione dei colori](docs/verification.md#pittura-dei-filamenti) alimenta l’anteprima e il piano materiali. Il G-code resta a utensile singolo.
+
+### Gusci e incastri fra materiali
+
+In **Prepara** dipingi due lati adiacenti del cubo con il filamento 2. Carica [joints.json](examples/planning/joints.json) nell’editor dei profili e applica la bozza. Puoi cercare le opzioni per nome e confrontare più strati dopo ogni modifica. Il modello di esempio usa travi da 0,8 mm, una rotazione di 30° e un cambio di direzione a ogni strato.
+
+| Opzione | Predefinito | Effetto |
+|---|---:|---|
+| `interface_shells` | `false` | Genera superfici solide a contatto fra materiali su strati adiacenti |
+| `interlocking_beam` | `false` | Crea travi alternate al contatto e disattiva i due limiti laterali della pittura |
+| `interlocking_beam_width` | 0,8 mm | Larghezza della singola trave, minimo 0,01 mm |
+| `interlocking_beam_layer_count` | 2 | Strati per direzione, minimo 1 |
+| `interlocking_orientation` | 22,5° | Rotazione della griglia da 0 a 360° |
+| `interlocking_depth` | 2 | Profondità della zona di contatto in celle, minimo 1 |
+| `interlocking_boundary_avoidance` | 2 | Distanza in celle dalle superfici esposte. Con 0 le travi possono raggiungere l’esterno |
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --paint-color examples/planning/joints-faces.json --export-3mf incastri.3mf
+target/release/examples/inspect incastri.3mf --profile examples/planning/joints.json --material-plan examples/planning/paint-materials.json > incastri.json
+```
+
+Con un modello dipinto, i gusci, le travi o una profondità di pittura esplicita positiva attivano la generazione delle pareti per regione. In questa modalità il riempimento viene calcolato a ogni strato senza accorparlo in altezza. La modalità spirale conserva il percorso continuo. Per la quota di materiale e i limiti residui vedi il [confronto su 320 strati](docs/verification.md#gusci-e-incastri-fra-materiali). Il G-code di simulazione resta a utensile singolo.
+
+### Stampanti a nastro
+
+Carica [belt.json](examples/planning/belt.json) nell’editor dei profili oppure simula il cubo da terminale. Le impostazioni riprendono la geometria dei profili base di Custom, IdeaFormer e Printcepts.
+
+```sh
+cargo build --locked --release --example inspect
+target/release/examples/inspect fixtures/cube.stl --profile examples/planning/belt.json > nastro.gcode
+```
+
+| Chiave | Valore iniziale | Uso |
+|---|---|---|
+| `belt_printer` | `false` | Attiva il taglio sul nastro e la conversione negli assi della macchina |
+| `belt_printer_infinite_y` | `true` | Apre il piatto rettangolare lungo Y in entrambe le direzioni per la verifica di contenimento. La griglia disegnata rimane finita |
+| `belt_slice_rotation` | `x` | Asse `x`, `y`, `z` o `none`. Solo X e Y inclinano il piano |
+| `belt_slice_rotation_angle` | 45° | Rotazione della mesh da −180° a 180° |
+| `belt_frame_tilt_decouple` | `false` | Rende l’angolo del telaio indipendente dalla rotazione della mesh |
+| `belt_frame_tilt_angle` | 45° | Angolo indipendente da −89,9° a 89,9° |
+| `gcode_remap_x`, `gcode_remap_y`, `gcode_remap_z` | `pos_x`, `pos_y`, `pos_z` | Ogni uscita seleziona un asse. Il prefisso `pos_` conserva la coordinata, `neg_` cambia il segno e `rev_` la sottrae al massimo dell’asse scelto |
+| `leading_brim_length` | 0 mm | Allunga il bordo anteriore a contatto col nastro, da 0 a 100 mm |
+| `extra_brim_width` | 0 mm | Estende ciascun lato del bordo, da 0 a 100 mm |
+| `belt_support_floor_offset` | 0 mm | Alza o abbassa il piano che taglia i supporti, da −500 a 500 mm |
+| `enable_belt_purge_tower` | `false` | Stima la torre nel piano dei materiali quando si usano almeno due filamenti fisici |
+| `belt_purge_tower_width` | 35 mm | Larghezza richiesta, minimo 1 mm. La stima riserva almeno 1 mm per isola e 1 mm tra isole |
+| `belt_purge_tower_object` | `false` | Marcatore interno del prisma. Esclude il brim e la generazione di un’altra torre |
+
+L’anteprima mostra il piano di taglio. Il G-code di **sola simulazione** riporta XYZ macchina per ogni spostamento, con segmenti lineari e sollevamenti normali. L’esempio usa `rev_x`, `pos_z`, `pos_y`. L’estrusione resta calcolata sui percorsi nel piano di taglio.
+
+Per aggiungere un bordo solo davanti e ai lati usa [belt-floor.json](examples/planning/belt-floor.json). Il profilo imposta `brim_type` su `outer_only` e `brim_width` a zero. Con `leading_edge_only` il bordo termina al primo contatto. Il brim sul nastro richiede una rotazione su X o Y con valore assoluto tra 1° e 85°. Un offset positivo riduce i supporti lasciando fermo il modello. Con valori negativi possono comparire percorsi fuori dal volume.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --center-on-bed --profile examples/planning/belt-floor.json > bordo.gcode
+target/release/examples/inspect fixtures/cube.stl --center-on-bed --profile examples/planning/belt-floor.json --material-plan examples/planning/belt-purge.json > torre.json
+```
+
+Nel secondo esempio controlla `belt_purge_tower` per dimensioni, conflitti, volume assorbito e residuo. Il piano [belt-purge.json](examples/planning/belt-purge.json) usa tre filamenti. La torre è una stima, il G-code rimane a utensile singolo senza cambi o percorsi del prisma. Per più oggetti usa la sequenza per strato. I volumi anticollisione 3D e la sequenza per oggetto sono esclusi in questa modalità. Vedi [confronto e limiti](docs/verification.md#brim-supporti-e-torre-sul-nastro).
+
+## Anteprima per resina SLA
+
+Apri un modello, carica [resin.json](examples/planning/resin.json) nella finestra **Profilo JSON** e apri **Resina SLA**. Scegli uno strato a partire da 1 e premi **Calcola piano e maschera**. Dopo una modifica aggiorna la bozza e ripeti il calcolo. L’anteprima considera il solido orientato e lo centra sullo schermo. La simulazione FFF rimane separata.
+
+```sh
+cargo build --locked --release --example inspect
+target/release/examples/inspect fixtures/cube.stl --profile examples/planning/resin.json --sla-plan > piano.json
+target/release/examples/inspect fixtures/cube.stl --profile examples/planning/resin.json --sla-mask-layer 4 > strato-4.png
+```
+
+Il piano JSON riporta area, spessore, tempo di esposizione e di inclinazione per strato. Il profilo di esempio sul cubo da 8 × 8 × 2 mm produce 39 strati per un totale di 405 s, 0,128 ml di resina e 0,1408 g. Il costo è 0,004608 nella valuta del flacone. Per provare un'altra esposizione aggiungi ad esempio `--exposure-time 3`. La maschera è un PNG a 8 bit in scala di grigi alla risoluzione dello schermo.
+
+| Impostazioni | Effetto |
+|---|---|
+| `initial_layer_height`, `layer_height` | Spessori in mm per il primo strato e i successivi. La griglia scarta la frazione finale incompleta |
+| `initial_exposure_time`, `exposure_time`, `faded_layers` | Secondi iniziali per i primi tre strati, poi passaggio all’esposizione normale. Ogni tempo deve rientrare nei rispettivi limiti `min_` e `max_` |
+| `area_fill`, `fast_tilt_time`, `slow_tilt_time` | Fino alla percentuale di schermo indicata si usa il tempo rapido, sopra si usa il tempo lento |
+| `relative_correction`, `material_correction` | Fattori di scala di macchina e resina moltiplicati tra loro. Nelle liste storiche il primo valore vale per XY e il secondo per Z. I suffissi `_x`, `_y` e `_z` hanno precedenza sul rispettivo asse |
+| `absolute_correction`, `elefant_foot_compensation`, `elefant_foot_min_width` | Offset in mm, poi riduzione progressiva della base con protezione dei dettagli sottili |
+| `display_width`, `display_height`, `display_pixels_x`, `display_pixels_y` | Dimensioni in mm e in pixel. `display_orientation` accetta `portrait` o `landscape`. `display_mirror_x` e `display_mirror_y` specchiano la proiezione |
+| `gamma_correction` | Da 0 a 1. Zero crea una maschera binaria, 1 conserva la copertura dei pixel |
+| `bottle_volume`, `bottle_weight`, `material_density`, `bottle_cost` | Volume in ml, massa in kg, densità in g/ml e prezzo del flacone. Il piano segnala la differenza tra massa dichiarata e calcolata in grammi |
+| Identificatori e dati del materiale | I nomi predefiniti valgono in assenza di identificatori. Il tipo, il colore, il produttore e `material_print_speed` descrivono il profilo. La velocità `slow` o `fast` determina `expUserProfile` |
+
+Usa un profilo JSON piatto con `printer_technology` uguale a `SLA` oppure omessa. Il piano elenca le chiavi ignorate. L’archivio macchina è escluso. L’esportazione di una maschera serve per l’ispezione. Vedi [confronto e limiti](docs/verification.md#piano-sla-e-maschere).
+
+### Base SLA
+
+Il piano resina abilita la base per impostazione predefinita. Il profilo `resin.json` disattiva sia la base sia i supporti per isolare il modello. Con [resin-pad.json](examples/planning/resin-pad.json) si può esaminare la base sotto il pezzo e poi confrontarla con una cornice attorno al pezzo.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --sla-plan --profile examples/planning/resin-pad.json > base.json
+target/release/examples/inspect fixtures/cube.stl --sla-mask-layer 1 --profile examples/planning/resin-pad.json --pad-around-object 1 --pad-around-object-everywhere 1 > cornice.png
+```
+
+| Chiave | Valore iniziale | Uso |
+|---|---:|---|
+| `pad_enable` | `true` | Attiva la base |
+| `pad_wall_thickness` | 2 mm | Spessore del fondo e della parete. Determina il sollevamento del modello con base sottostante |
+| `pad_wall_height` | 0 mm | Altezza aggiuntiva del bordo rialzato |
+| `pad_wall_slope` | 90° | Inclinazione delle pareti tra 45° e 90° |
+| `pad_brim_size` | 1,6 mm | Bordo esterno di almeno 0,1 mm, sufficiente per la pendenza scelta |
+| `pad_max_merge_distance` | 50 mm | Distanza aggiuntiva usata per collegare più impronte |
+| `pad_around_object` | `false` | Mantiene il pezzo a quota zero e ricava un’apertura nella base |
+| `pad_around_object_everywhere` | `false` | Mantiene la cornice anche nelle zone prive di supporti |
+| `pad_object_gap` | 1 mm | Spazio fra modello e cornice |
+| `pad_object_connector_stride` | 10 mm | Passo dei connettori lungo il contorno |
+| `pad_object_connector_width` | 0,5 mm | Larghezza di ciascun connettore |
+| `pad_object_connector_penetration` | 0,3 mm | Penetrazione dei connettori nel pezzo |
+
+Per ottenere una cornice senza supporti attiva entrambi i controlli `pad_around_object` e `pad_around_object_everywhere`. Con il solo primo controllo restano le zone unite ai piedi dei supporti. Una distanza, un passo o una larghezza dei connettori pari a zero disattivano i collegamenti. Nel JSON `model_mm3` e `pad_mm3` separano i volumi del pezzo e della base. Le intersezioni contano una volta sola. Per ciascuno strato `area_mm2` comprende entrambi e determina il tempo di inclinazione. Vedi [confronto e limiti](docs/verification.md#base-sla).
+
+### Supporti SLA
+
+Con [resin-support.json](examples/planning/resin-support.json) il cubo poggia su quattro pilastri collegati. I supporti sono attivi per impostazione predefinita. I profili di esempio del solido e della sola base li disattivano esplicitamente.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --sla-plan --profile examples/planning/resin-support.json > supporti.json
+target/release/examples/inspect fixtures/cube.stl --sla-mask-layer 119 --profile examples/planning/resin-support.json > supporti.png
+```
+
+| Opzioni | Comportamento iniziale |
+|---|---|
+| `supports_enable`, `support_object_elevation` | Sollevamento di 5 mm sopra il piatto o la base. Con base attorno al pezzo il sollevamento è zero |
+| `support_points_density_relative`, `support_points_minimal_distance` | Densità 100% e distanza minima di 1 mm tra i punti |
+| `support_head_front_diameter`, `support_head_width`, `support_head_penetration` | Diametro della punta di 0,4 mm, tratto intermedio di 1 mm e penetrazione di 0,2 mm |
+| `support_pillar_diameter`, `support_small_pillar_diameter_percent`, `support_pillar_widening_factor` | Pilastro da 1 mm, ridotto al 50% quando manca spazio. Il fattore di allargamento alla base è zero |
+| `support_buildplate_only`, `support_base_safety_distance` | Appoggio consentito anche sul modello. Distanza del piede dal pezzo di 1 mm, con il valore speciale zero si usano 0,5 mm |
+| `support_base_diameter`, `support_base_height` | Piede conico di diametro 4 mm e altezza 1 mm |
+| `support_pillar_connection_mode`, `support_critical_angle` | Collegamenti a 45°. La modalità `dynamic` sceglie fra `zigzag` e `cross` in base alla distanza |
+| `support_max_bridge_length`, `support_max_pillar_link_distance`, `support_max_bridges_on_pillar` | Limiti dell’anteprima di 15 mm per il tratto inclinato, 10 mm tra gli assi e tre pilastri vicini |
+
+Il piano separa `support_mm2` per strato e `support_mm3` complessivi, al netto delle intersezioni con pezzo e base. Controlla in `supports` il numero di contatti, i pilastri appoggiati a terra, i diametri ridotti, i collegamenti e i candidati scartati. La disposizione è una stima deterministica. Un’isola può restare priva di sostegno. Vedi [prove e limiti](docs/verification.md#supporti-sla).
+
+### Svuotamento SLA
+
+[resin-hollow.json](examples/planning/resin-hollow.json) attiva la cavità e disattiva supporti e base per esaminare la sola parete. In questa prova la correzione verticale porta il cubo da 8 × 8 × 2 mm a 8 × 8 × 8 mm. Senza questa correzione il modello è troppo basso per la cavità.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --sla-plan --profile examples/planning/resin-hollow.json --relative-correction-z 4 > cavita.json
+target/release/examples/inspect fixtures/cube.stl --sla-mask-layer 40 --profile examples/planning/resin-hollow.json --relative-correction-z 4 > cavita.png
+```
+
+| Opzione | Predefinito | Effetto |
+|---|---:|---|
+| `hollowing_enable` | `false` | Attiva la cavità prima del calcolo dei supporti |
+| `hollowing_min_thickness` | 3 mm | Parete richiesta da 1 a 10 mm, compresi fondo e tetto |
+| `hollowing_quality` | 0,5 | Da 0 a 1. Aumenta il campionamento delle pareti variabili e la precisione degli archi |
+| `hollowing_closing_distance` | 2 mm | Da 0 a 10 mm. Esclude le zone strette e arrotonda gli spigoli interni |
+
+Se manca spazio, il pezzo resta pieno e il piano mostra `hollowing.generated` uguale a `false`. `cavity_mm2` e `cavity_mm3` indicano l’area e il volume rimossi dal modello prima di aggiungere supporti e base. Un supporto interno occupa parte della cavità. Attivando `support_buildplate_only` si escludono gli appoggi sul pezzo.
+
+**L’anteprima non aggiunge fori di drenaggio.** Le cavità chiuse possono intrappolare resina liquida. La stima del consumo copre la resina esposta. Vedi [confronto con OpenVDB e limiti](docs/verification.md#svuotamento-sla).
+
 ## Salvare un modello 3MF
 
-Dopo aver dipinto le giunzioni o modificato la posa, in **Esporta** indica un nuovo percorso con estensione `.3mf` e premi **Salva nuovo 3MF**. Puoi salvare anche prima dello slicing. Se ci sono modifiche in sospeso ai volumi, premi prima **Applica e mostra sul modello** in **Giunzione precisa**. Il salvataggio conserva l’anteprima corrente e non sovrascrive i file esistenti.
+Dopo aver dipinto le giunzioni o i filamenti, oppure modificato la posa, in **Esporta** indica un nuovo percorso con estensione `.3mf` e premi **Salva nuovo 3MF**. Puoi salvare anche prima dello slicing. Se ci sono modifiche in sospeso ai volumi, premi prima **Applica e mostra sul modello** in **Giunzione precisa**. Il salvataggio conserva l’anteprima corrente e non sovrascrive i file esistenti.
 
 Da riga di comando puoi dipingere un tratto diagonale sul lato anteriore del cubo, aggiungere una giunzione sul retro per la metà superiore e ruotare il pezzo di −40° sul piatto.
 
@@ -56,7 +263,7 @@ target/release/examples/inspect cube-painted.3mf --instance-rotation=-40 --posit
 target/release/examples/inspect seams-export.3mf --profile examples/seams.json > seams-export.simulation.gcode
 ```
 
-Con `--export-3mf` il comando scrive soltanto il modello e termina. Il 3MF contiene la mesh di origine, la posa, le giunzioni dipinte e i volumi applicati in ordine di priorità. Per ottenere gli stessi percorsi dopo la riapertura, carica separatamente lo stesso profilo. Le compensazioni dimensionali e il ritiro del materiale si applicano allo slicing.
+Con `--export-3mf` il comando scrive soltanto il modello e termina. Il 3MF contiene la mesh di origine, la posa, i colori, le giunzioni dipinte e i volumi applicati in ordine di priorità. Per ottenere gli stessi percorsi dopo la riapertura, carica separatamente lo stesso profilo. Le compensazioni dimensionali e il ritiro del materiale si applicano allo slicing.
 
 L’esportazione crea un nuovo archivio. Profili, comandi macchina, anteprime e altri dati del progetto di origine restano esclusi. Un lettore che ignora i ruoli delle parti di OrcaSlicer può mostrare i volumi di giunzione come solidi. Controlla la geometria nell’anteprima dello slicer di destinazione.
 
@@ -74,11 +281,39 @@ target/release/examples/inspect fixtures/cube.stl --profile examples/bed.json --
 
 Con X = −89 mm il cubo entra nella zona esclusa e lo slicing si interrompe. Gli spostamenti senza estrusione possono attraversare la zona rossa. Il simulatore non verifica l’ingombro fisico della testa.
 
-Nel profilo JSON puoi scrivere i vertici come elenco di stringhe, per esempio `["-50x-50","50x-50","50x50","-50x50"]`, oppure come stringa separata da virgole. Usa un poligono semplice per ciascuna area. Il primo punto può essere ripetuto in chiusura. Sono ammessi fino a 1024 vertici, coordinate comprese tra −1000 e 1000 mm e un ingombro del piatto fino a 1000 mm per asse XY. Per togliere la zona esclusa usa `["0x0"]` o un elenco vuoto. Vedi [verifica delle posizioni](docs/verification.md#piatto-e-zone-escluse).
+Nel profilo JSON puoi scrivere i vertici come elenco di stringhe, per esempio `["-50x-50","50x-50","50x50","-50x50"]`, oppure come stringa separata da virgole. Usa un poligono semplice per il piatto. Per `bed_exclude_area` puoi anche collegare più contorni con un tratto percorso nei due sensi. Per lasciare libera la parte centrale di una cornice percorri il contorno interno in senso opposto a quello esterno. Il primo punto può essere ripetuto in chiusura. Sono ammessi fino a 1024 vertici, coordinate comprese tra −1000 e 1000 mm e un ingombro del piatto fino a 1000 mm per asse XY. Per il solo contorno di un piatto a nastro il limite su Y sale a 2000 mm. Per togliere la zona esclusa usa `["0x0"]` o un elenco vuoto. Vedi [verifica delle posizioni](docs/verification.md#piatto-e-zone-escluse).
+
+### Rilevamento degli avvolgimenti e ingombro della torre
+
+Con `enable_wrapping_detection` attivo, il contorno azzurro di `wrapping_exclude_area` riserva spazio alla testina. L’inviluppo convesso del modello può toccare il contorno. Se entra all’interno della zona, la simulazione si interrompe anche con una posizione manuale. `head_wrap_detect_zone` rimane il campo che determina il valore di `in_head_wrap_detect_zone` negli script.
+
+Per provare **Disponi con margine** e visualizzare la torre, inserisci questi valori nel profilo JSON e prepara il cubo.
+
+```json
+{
+  "enable_wrapping_detection": true,
+  "wrapping_exclude_area": ["95x95","125x95","125x125","95x125"],
+  "enable_prime_tower": true,
+  "wipe_tower_wall_type": "rectangle",
+  "wipe_tower_x": [30],
+  "wipe_tower_y": [40],
+  "prime_tower_width": 35,
+  "prime_tower_brim_width": 3,
+  "wipe_tower_rotation_angle": 15
+}
+```
+
+Per eseguire lo stesso controllo da terminale salva il JSON in `torre.json` e usa
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --profile torre.json --arrange 1 > torre.simulation.gcode
+```
+
+In anteprima apri **Ingombro stimato della torre**. In viola vedi il primo strato stimato, in rosso il bordo quando è segnalato un conflitto. Le coordinate indicano l’angolo anteriore sinistro prima della rotazione. `prime_tower_brim_width` a −1 calcola il bordo dall’altezza del modello. Con un solo filamento la torre abilitata compare per il rilevamento degli avvolgimenti o per `timelapse_type` a 1. La stima del dislivello mostra quanto potrebbe scendere la testa verso una torre più bassa. La simulazione non genera percorsi di spurgo. Vedi [verifiche e limiti](docs/verification.md#aree-del-piatto-e-ingombro-della-torre).
 
 ### Area dell’estrusore e disposizione
 
-Carica [reach.json](examples/reach.json) e applica il profilo **prima** di aprire un STL. Il contorno verde indica l’area dell’estrusore. In questo esempio il centro utile è (80, 90) mm. **Centra sul piatto** usa il centro del rettangolo che racchiude il pezzo. **Disponi con margine** considera anche lo spazio per i supporti. Su un pezzo asimmetrico la posizione può cambiare leggermente. Nessuna delle due azioni cerca una posizione libera fra gli ostacoli.
+Carica [reach.json](examples/reach.json) e applica il profilo **prima** di aprire un STL. Il contorno verde indica l’area dell’estrusore. In questo esempio il centro utile è (80, 90) mm. **Centra sul piatto** usa il centro del rettangolo che racchiude il pezzo. **Disponi con margine** considera anche lo spazio per i supporti. Su un pezzo asimmetrico la posizione può cambiare leggermente. Se la posizione richiesta occupa la zona di rilevamento attiva, **Disponi con margine** cerca una posizione vicina lungo i lati o agli angoli della zona. Il controllo finale avviene durante lo slicing.
 
 ```sh
 target/release/examples/inspect fixtures/bracket.stl --profile examples/reach.json --arrange=1 > reach.simulation.gcode
@@ -93,6 +328,16 @@ target/release/examples/inspect fixtures/bracket.stl --profile examples/reach.js
 | `preferred_orientation` | Rotazione Z iniziale della geometria STL da −360 a 360 gradi, modificabile con **Rotazione Z dei prossimi STL**. Il modello già aperto e le rotazioni salvate nei progetti 3MF restano invariati. |
 
 Con un solo estrusore, una deposizione fuori dal contorno verde o oltre l’altezza dell’estrusore genera un avviso e permette di esaminare la simulazione. Restano vincolanti il piatto, la sua altezza, la zona esclusa e i volumi di collisione. Se una spirale di sollevamento esce dall’area utile, il movimento passa al sollevamento verticale.
+
+### Aspetto del piatto
+
+1. Apri **Profilo JSON**, inserisci il percorso di [desk.json](examples/plates/desk.json) e scegli **Carica**. Lascia il file nella stessa cartella di `desk.stl` e `desk.svg`.
+2. Scegli **Applica bozza alla simulazione**. In **Piatto → Aspetto del piatto** controlla i percorsi passando sui nomi e scegli **Carica risorse**.
+3. Usa **Nascondi** o **Mostra** per confrontare la vista con la griglia. Dopo una modifica ai file usa **Ricarica**. Questi comandi mantengono lo slicing già calcolato.
+
+In **Modifica percorsi nel profilo** puoi impostare `bed_custom_model` su uno STL e `bed_custom_texture` su un PNG o SVG. Inserisci il percorso come stringa JSON, aggiorna e applica la bozza. I percorsi relativi partono dalla cartella del profilo caricato o dalla cartella di lavoro per una nuova bozza. Una stringa vuota ripristina la risorsa corrispondente del modello della stampante se il catalogo locale la specifica. Le risorse del produttore devono stare nella sua cartella accanto al catalogo, come nella distribuzione OrcaSlicer.
+
+L’origine dello STL corrisponde al centro del piatto, con una correzione per i modelli `bbl-3dp-`. Il lato superiore della texture corrisponde a Y massimo. Se una risorsa manca, la griglia e l’altra risorsa restano disponibili. Il modello decorativo è escluso dal taglio e dalle collisioni. I percorsi personalizzati possono comparire nel blocco di configurazione esportato. Per ometterlo usa `gcode_skip_config_block`. Vedi [verifiche e limiti](docs/verification.md#risorse-del-piatto).
 
 ### Sondaggio adattivo del piatto
 
@@ -136,7 +381,7 @@ Il motore elabora una mesh chiusa e orientata da uno STL ASCII o binario oppure 
 | `--extruder-bed-exclude-volumes` | Volumi usati in `per_extruder`. Nel JSON anche un elenco con una sola stringa | Stringa vuota |
 | `--position-x`, `--position-y` | Traslazione in mm dopo le rotazioni e la compensazione del materiale | Posizione 3MF o 0 mm |
 | `--center-on-bed` | Centra il pezzo nell’area utile. Incompatibile con la posizione esplicita e con `--arrange=1` | Disattivato |
-| `--arrange` | 1 centra il pezzo con il margine di disposizione, senza cambiare orientamento. 0 conserva la posizione | 0 |
+| `--arrange` | 1 dispone il pezzo con margine intorno a `best_object_pos`, al centro per impostazione predefinita, senza cambiare orientamento. 0 conserva la posizione | 0 |
 | `--rotate-x`, `--rotate-y`, `--rotate` | Rotazione della geometria sugli assi X, Y, Z in gradi. Un valore esplicito di `--rotate` sostituisce `preferred_orientation` | Per STL 0° o valore del profilo su Z |
 | `--instance-rotation` | Rotazione della parte sul piatto, in gradi intorno a Z | Angolo 3MF o 0° |
 | `--align-infill-direction-to-model` | 0 o 1, segue la rotazione sul piatto | 0 |
@@ -151,7 +396,8 @@ Il motore elabora una mesh chiusa e orientata da uno STL ASCII o binario oppure 
 | `--seam-position` | `aligned`, `aligned_back`, `nearest`, `back`, `random` | `aligned` |
 | `--seam-left`, `--seam-center`, `--seam-right` | Volume in coordinate del modello, `xmin,ymin,zmin,xmax,ymax,zmax` in mm. Ripetibili | Nessun volume |
 | `--seam-enforced`, `--seam-blocked`, `--seam-neutral` | Zone di preferenza in coordinate del modello, stesso formato dei volumi precisi | Nessuna zona |
-| `--export-3mf` | Percorso di un nuovo 3MF con geometria e giunzioni | Nessuna esportazione 3MF |
+| `--paint-color` | JSON delle facce da aggiornare, con indice da zero e numero del filamento da 1 a 32 | Conserva i colori del modello |
+| `--export-3mf` | Percorso di un nuovo 3MF con geometria, colori e giunzioni | Nessuna esportazione 3MF |
 | `--seam-paint` | File JSON di pittura associato al modello di origine | Pittura 3MF se presente |
 | `--seam-gap` | mm o % dell'ugello | 10% |
 | `--gap-fill` | 0 o 1, interruttore locale | 1 |
@@ -159,7 +405,9 @@ Il motore elabora una mesh chiusa e orientata da uno STL ASCII o binario oppure 
 | `--density` | 0–100 % | 100 |
 | `--pattern` | `rectilinear`, `alignedrectilinear`, `crosshatch`, `zigzag`, `crosszag`, `lockedzag`, `line`, `grid`, `triangles`, `tri-hexagon`, `cubic`, `quartercubic`, `adaptivecubic`, `supportcubic`, `lightning`, `honeycomb`, `3dhoneycomb`, `lateral-honeycomb`, `lateral-lattice`, `gyroid`, `tpmsd`, `tpmsfk`, `concentric`, `hilbertcurve`, `archimedeanchords`, `octagramspiral` | `rectilinear` |
 | `--angle` | 0–180° | 0° |
-| `--top`, `--bottom` | 0–20 per lato | 3 per lato |
+| `--top`, `--bottom` | 0–2.147.483.647 per lato | 3 per lato |
+
+Puoi impostare separatamente il numero di strati solidi superiori e inferiori anche nell’app. Per riempire dal basso un modello fino a 999 strati, come nei profili HueForge, usa `--bottom 999 --top 0 --density 0`. Il motore considera solo gli strati presenti nel modello, fino al limite di 5.000 strati fisici. Le due superfici possono sovrapporsi senza raddoppiare il riempimento. Vedi [confronto con OrcaSlicer](docs/verification.md#strati-solidi-profondi-e-limiti-dei-preset).
 
 Il generatore adattivo recupera le nervature sottili con un percorso mediano. Su `slot.stl` assorbe lo spazio residuo in due passate da 0,55 mm. Classic mantiene la larghezza nominale e, con densità positiva, aggiunge una passata centrale fino alle due estremità dell’interstizio. Il filtro `--filter-out-gap-fill` esclude i percorsi più corti della soglia in mm negli interstizi Classic e sulle superfici solide. Gli interstizi fra pareti sono indipendenti dalla selezione delle superfici con `--gap-fill-target`. Per individuare gli interstizi nelle superfici, il motore sottrae l'impronta di ogni passata con la larghezza effettiva del cordone. Elimina i frammenti di interstizio con spostamento inferiore a 0,001 mm su entrambi gli assi. Con densità zero rimangono pareti e superfici richieste. Al 100% tutti gli strati sono pieni.
 
@@ -563,6 +811,8 @@ Il primo strato del modello rimane piano anche sopra un raft. La modalità vaso 
 
 Per osservare un ponte di 12 mm fra due pilastri usa [examples/bridges.json](examples/bridges.json) con `arch-0.stl`, `arch-30.stl` o `arch-90.stl`. Il profilo genera il ponte all'undicesimo strato e una seconda passata al dodicesimo. Nel desktop apri **Ponti esterni e sbalzi** e **Ordine e giunzioni**. I tratti di parete interamente sospesi hanno un colore distinto dai ponti.
 
+Con `bridge_angle=0` il motore cerca di ridurre il numero di inversioni in aria. Su una mensola obliqua può quindi seguire i bordi liberi anche se il pilastro è diritto. Sopra una cavità chiusa segue l’asse corto. Il [confronto con OrcaSlicer](docs/verification.md#direzione-dei-ponti-esterni) comprende anche angoli assoluti e relativi.
+
 Per provare **Perimetri extra sugli sbalzi**, carica [overhangs.json](examples/overhangs.json) e confronta l'undicesimo strato di `cantilever.stl` con quello di `arch-0.stl`. Sulla mensola le linee partono dal pilastro e seguono il bordo libero. Fra i due pilastri rimangono le linee rettilinee del ponte. In modalità di giunzione allineata il motore cerca un vertice con appoggio se quello scelto cade nel vuoto.
 
 ```sh
@@ -574,7 +824,7 @@ target/release/examples/inspect fixtures/shelf.stl --walls 2 --unsupported-wall-
 
 | Chiavi del profilo | Effetto |
 |---|---|
-| `bridge_angle`, `relative_bridge_angle` | 0° sceglie la direzione dai contatti con lo strato sottostante. 180° forza l'asse X. L'opzione relativa aggiunge l'angolo alla direzione automatica e riguarda anche i ponti interni |
+| `bridge_angle`, `relative_bridge_angle` | 0° attiva il calcolo automatico. 180° forza l'asse X. L'opzione relativa aggiunge l'angolo alla direzione automatica e riguarda anche i ponti interni |
 | `thick_bridges`, `bridge_density`, `bridge_flow` | Sezione esterna circolare o appiattita, densità esterna dal 10% al 125%, fattore di flusso comune ai due tipi di ponte. Il fattore modifica la sezione del cordone prima del calcolo di E |
 | `enable_extra_bridge_layer` | `disabled`, `external_bridge_only`, `internal_bridge_only`, `apply_to_all`. La seconda passata esterna mantiene la direzione, quella interna la ruota di 90° |
 | `detect_overhang_wall`, `enable_overhang_speed` | Rilevamento dei tratti senza appoggio e rallentamento degli sbalzi parziali. La velocità del ponte limita i tratti di parete completamente sospesi |
@@ -663,6 +913,7 @@ Il pannello **G-code di simulazione** regola solo il file esportato. L'anteprima
 |---|---|
 | `use_relative_e_distances` | 1 usa incrementi di filamento con M83, impostazione locale iniziale. Con 0 il file imposta M82, azzera E e scrive valori cumulativi fino al successivo azzeramento dopo una retrazione |
 | `enable_arc_fitting` | `disabled` (predefinito), `enabled` per i percorsi compatibili o `sparse_infill` per il solo riempimento sparso. Sono accettati anche i valori booleani precedenti |
+| `gcode_add_line_number` | Con 1 aggiunge `N1 `, `N2 ` e così via a ogni riga del G-code simulato, inclusi commenti e righe vuote. Disattivato di default |
 | `high_precision_gcode` | 0 scrive XYZ con 3 decimali ed E con 5. Con 1 usa 4 e 6 decimali e riporta l'errore di arrotondamento di E relativo sul movimento successivo ad alta precisione. Struttura e interfaccia dei supporti mantengono la precisione standard per XY ed E |
 | `z_offset` | Somma un valore in mm a tutte le quote Z esportate, comprese le rampe delle giunzioni a sciarpa |
 | `gcode_comments` | Aggiunge una descrizione a ogni comando. Con 0 restano l'avviso di simulazione e i marcatori per strato, ruolo, altezza e larghezza |
@@ -670,7 +921,187 @@ Il pannello **G-code di simulazione** regola solo il file esportato. L'anteprima
 | `exclude_object` | Aggiunge comandi di esclusione per Klipper, Marlin, Marlin 2 e RepRapFirmware. Repetier mantiene solo gli eventuali commenti |
 | `exclude_object_tolerance` | Tolleranza di semplificazione del contorno Klipper da 0 a 5 mm. Il valore iniziale è 0,1 mm. Con 0 conserva tutti i vertici dell'inviluppo convesso |
 
+Nel desktop attiva **Numera le righe del G-code** oppure usa `--gcode-add-line-number 1` con `inspect`. Il [confronto con il postprocessore di OrcaSlicer](docs/verification.md#numerazione-delle-righe-del-g-code) include anche comandi al cambio di ruolo e archi.
+
 Omettendo `high_precision_gcode` si mantiene il formato locale a 6 decimali per XYZ e 7 per E. Il simulatore non interpreta comandi personalizzati del profilo.
+
+### Tempi di cambio e trasporto del filamento
+
+Nel simulatore puoi usare il comando letterale `T0` negli script di avvio macchina o filamento e negli script prima o dopo il cambio strato. Il primo `T0` aggiunge `machine_load_filament_time` alla durata dello strato, alla stima complessiva e al calcolo del costo. Le ripetizioni non richiedono un altro caricamento. Gli altri utensili restano esclusi dalla generazione di percorsi.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --machine-start-gcode T0 \
+  --machine-load-filament-time 5 --time-cost 12 > cubo.simulation.gcode
+```
+
+Per analizzare un **G-code di riferimento** senza numerazione, con XYZ assolute in mm, usa `estimate --transitions`. L'esempio imposta due filamenti sullo stesso estrusore e mostra il rapporto JSON per una sequenza breve.
+
+```sh
+cat > scambio.json <<'JSON'
+{
+  "filament_map": [1, 1],
+  "single_extruder_multi_material": true,
+  "enable_prime_tower": true,
+  "machine_load_filament_time": 5,
+  "machine_unload_filament_time": 7,
+  "filament_cooling_moves": [2, 4],
+  "filament_toolchange_delay": [1.5, 0]
+}
+JSON
+printf 'T0\nG1 X20 F600\nT1\nT1\nT0\n' | target/release/examples/estimate --transitions scambio.json
+```
+
+Si ottengono tre caricamenti, due scaricamenti e 29 s di transizioni. I filamenti `T0`, `T1` sono numerati da zero, gli estrusori in `filament_map` da uno. La mappa può avere fino a 64 voci. I valori per filamento accettano uno scalare o un vettore della stessa lunghezza della mappa. Le velocità di riscaldamento e raffreddamento sono per estrusore.
+
+- `selections` riporta la riga, l'istante, il costo temporale e gli eventuali suggerimenti termici. Per due teste usa `"filament_map":[1,2]`, `"single_extruder_multi_material":false` e `"ooze_prevention":true`. Il programma ricorda il filamento caricato su ciascuna testa. `machine_tool_change_time` vale solo per un cambio fisico.
+- `exchanges` descrive per ogni coppia il volume di compressione (*ramming*) e le fasi di trasporto previste con torre `type2` attiva. Le distanze sono in mm di filamento. Le durate teoriche restano separate dal totale perché nel file reale si trovano già i movimenti e le attese.
+- Il rapporto legge le opzioni pertinenti da un JSON piatto. Non esegue script, non produce comandi e non genera percorsi multimateriale. Vedi [confronto, temperature e limiti](docs/verification.md#tempi-e-trasporto-del-filamento).
+
+### Matrice di spurgo
+
+Con due filamenti e un ugello condiviso puoi calcolare i volumi di spurgo in mm³ prima di applicare i moltiplicatori.
+
+```sh
+cat > colori.json <<'JSON'
+{"filament_map":[1,1],"filament_colour":["#000000","#FFFFFF"],
+ "nozzle_flush_dataset":0,"enable_prime_tower":true,"flush_multiplier":0.5}
+JSON
+target/release/examples/estimate --flush-matrix colori.json
+printf 'T0\nT1\nT0\n' | target/release/examples/estimate --transitions colori.json
+```
+
+La matrice `[0,560,80,0]` si legge per righe. Dal nero al bianco occorrono 560 mm³, nella direzione inversa 80. Nel rapporto `selections[].change` i volumi dopo il moltiplicatore sono 280 e 40 mm³. `flush_length` è la lunghezza in mm del filamento in ingresso. `flush_lengths` contiene le quattro porzioni per gli script. Il rapporto distingue il filamento precedente da quello rimasto nell'ugello scelto (`resident`).
+
+- `flush_volumes_matrix` prevale sulle altre fonti. Usa un quadrato per tutti gli estrusori oppure un blocco per ciascuno, in ordine di estrusore. Le liste di volumi accettano array o stringhe separate da virgole.
+- In alternativa, `flush_volumes_vector` specifica una coppia uscita e ingresso per filamento. La prima coppia completa le voci mancanti. Senza liste esplicite, il calcolo usa `filament_colour` e la tabella `nozzle_flush_dataset` (0 standard, 1 doppio standard, 2 doppio ad alto flusso). Senza colori usa 140 + 140 mm³ per il cambio.
+- `filament_nozzle_map` identifica gli ugelli a partire da zero all’interno di ogni testa. Gli slot misti restano virtuali. Il rapporto include `type1_preparation` per i cambi fisici con torre di tipo 1. `tower_mm3` indica il volume previsto prima delle eventuali assegnazioni ad altri percorsi. `tower_preview_mm3` è una stima per la torre con ugello condiviso.
+- Il calcolo è destinato all’analisi offline. Il simulatore continua a produrre percorsi per un solo utensile. Vedi [confronti e limiti](docs/verification.md#spurgo-e-retrazione-al-cambio).
+
+### Piano della torre per più filamenti
+
+Il comando `estimate --transitions` analizza anche gli strati della torre se `enable_prime_tower` è attivo. Questo esempio alterna due filamenti e accorpa gli strati intermedi.
+
+```sh
+cat > torre.json <<'JSON'
+{"filament_map":[1,1],"enable_prime_tower":true,"wipe_tower_wall_type":"rectangle",
+ "filament_colour":["#000000","#ffffff"],"wipe_tower_extra_flow":"125%",
+ "wipe_tower_extra_spacing":"150%","wipe_tower_sparse_layers_combination":true,
+ "max_layer_height":0.4,"enable_tower_interface_features":1,
+ "filament_tower_interface_print_temp":[-1,245],"filament_tower_interface_pre_extrusion_length":0.8}
+JSON
+printf 'T0\n;LAYER_CHANGE\nT1\n;LAYER_CHANGE\n;LAYER_CHANGE\n;LAYER_CHANGE\nT0\n' |
+  target/release/examples/estimate --transitions torre.json
+```
+
+Con un ugello da 0,4 mm la linea di spurgo del tipo 2 è larga 0,625 mm. Il passo è 0,625 mm al primo strato e 0,9375 mm in seguito. I due strati intermedi da 0,2 mm diventano una sola passata da 0,4 mm sul terzo strato.
+
+- `tower_plan` stima larghezza e profondità prima della rotazione e riporta il brim separatamente. `wall_candidates` usa gli indici T da zero. Nel profilo `wipe_tower_filament` vale zero per la scelta automatica, uno per il primo filamento.
+- `tower_plan.layers` distingue cambio, riempimento intermedio, salto e accorpamento. Legge `;LAYER_CHANGE` o `;LAYER:n` e la prima indicazione `;HEIGHT:` dello strato. In assenza di altezze usa il profilo. Le selezioni senza marcatori appartengono al primo strato.
+- `selections[].change.tower_change` riporta il volume aggiuntivo, la pre-estrusione e le condizioni termiche. Per il tipo 1 sono parametri da usare in caso di contatto fra materiali. La sola sequenza T non identifica i punti di contatto.
+- Le indicazioni di velocità, corrente e temperatura sono stime offline. Il programma non invia comandi alla macchina e non aggiunge tempi al G-code già analizzato. Vedi [verifiche e limiti](docs/verification.md#piano-della-torre-per-più-filamenti).
+
+### Ordine dei filamenti e destinazione dello spurgo
+
+Il comando `inspect --material-plan` genera un rapporto JSON usando i percorsi dello slicing. Il file dei materiali è separato dall’eventuale `--profile` che definisce la geometria. Il calcolo mantiene la portata del lavoro di partenza. Per confrontare solo le sequenze, `estimate --order` legge da stdin i filamenti richiesti da ciascuno strato.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --density 100 --bottom 3 --top 3 \
+  --material-plan examples/planning/materials.json > piano.json
+printf '[[1,0],[0,1],[0,1]]\n' | target/release/examples/estimate --order examples/planning/materials.json
+```
+
+- L’esempio assegna le pareti esterne al secondo filamento e le superfici al primo. Sul cubo di dieci strati si ottengono dieci cambi dopo la selezione iniziale. Il profilo usa numeri da uno. Gli indici T nell’input per strato e nel rapporto partono da zero e devono essere distinti nello strato. I filamenti virtuali richiedono una ricetta di miscelazione.
+- Con `toolchange_ordering=cyclic`, la stringa `toolchange_cyclic_order` può indicare ad esempio `2,1`. I filamenti omessi seguono in ordine crescente. Per applicare il ciclo anche al primo strato usa `toolchange_cyclic_first_layer=1`. Il cubo ha un solo materiale di parete esterna. Il riordino fra più materiali di adesione con `first_layer_print_sequence` si può provare su liste esplicite con `--order`.
+- `other_layers_print_sequence_nums=1` e `other_layers_print_sequence=[3,7,2,1]` impongono il secondo filamento prima del primo dal terzo al settimo strato inclusi. Più intervalli vanno concatenati in gruppi di uguale lunghezza. Prevale l’ultimo applicabile. Ogni elemento delle sequenze numeriche è compreso fra 0 e 16, estremi di strato inclusi, come nella CLI 2.5.4.
+- `flush_into_infill`, `flush_into_support` e `flush_into_objects` consentono di usare rispettivamente riempimento sparso, supporti automatici e l’intero oggetto. In `layers[].selections[]`, `assigned_mm3` conta i percorsi interi e `credited_mm3` la quota che riduce lo spurgo. `model_mm3_by_slot` ripartisce il volume estruso nello strato, inclusi supporti e adesione.
+- La simulazione riguarda una sola regione. Il rapporto non modifica il G-code, non comanda gli utensili e non genera i movimenti XY della torre. Vedi [confronti e limiti](docs/verification.md#ordine-dei-filamenti-e-destinazione-dello-spurgo).
+
+### Miscele e gradienti
+
+Prepara il modello, carica [gradient.json](examples/planning/gradient.json) come bozza nell’editor dei profili e apri **Miscele e gradienti**. Seleziona lo strato e premi **Calcola miscela**. La bozza è un piano materiali separato dalle impostazioni geometriche. I pulsanti del pannello portano alle colonne da modificare in JSON.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --material-plan examples/planning/gradient.json > gradient-report.json
+target/release/examples/plate examples/planning/gradient-plate.json --report > gradient-plate-report.json
+printf '[[2],[2],[2],[0],[2],[2]]\n' | target/release/examples/estimate --order examples/planning/gradient.json
+```
+
+Nell’esempio il terzo filamento è virtuale. `filament_map` e `filament_is_mixed` includono anche questo slot. `filament_mixed_components` indica i filamenti fisici con numeri a partire da 1. I componenti devono essere distinti e dello stesso tipo. `filament_mixed_sublayer_ratios` accetta pesi positivi come `3,2` o la stringa vuota per parti uguali. Usa una voce per ogni slot, comprese quelle vuote.
+
+- Con `enable_mixed_color_sublayer` disattivato si alternano strati interi tenendo conto dello spessore. Con la suddivisione attiva il primo strato resta intero.
+- Con due componenti, `filament_mixed_gradient` attiva il gradiente. `filament_mixed_gradient_range` indica le proporzioni iniziale e finale del primo componente. Una curva in `filament_mixed_gradient_curve` ha precedenza sull’intervallo per i sottostrati. Separa i punti con `|` e usa il formato `x,y` oppure `x,y,pendenza_entrante,pendenza_uscente`. Una pendenza vuota o `nan` lascia il calcolo automatico.
+- `filament_mixed_gradient_per_part` fa progredire il gradiente separatamente per ogni istanza del piatto. Nel [piatto di esempio](examples/planning/gradient-plate.json) i due pezzi terminano agli strati 10 e 20. Il campo `materials` del manifesto si usa con `--report` e restituisce un piano per passata.
+- Nel rapporto `layers[].mixtures` mostra lo slot virtuale, la parte e gli spessori dei componenti. Gli indici del rapporto partono da zero. `model_mm3_by_slot` contiene solo volumi assegnati a filamenti fisici. Il piano non genera G-code multicolore. Vedi [confronto e limiti](docs/verification.md#miscele-e-gradienti).
+
+### Assegnazione per due estrusori
+
+Prepara il modello con le impostazioni geometriche abituali. Nell’editor del profilo carica [grouping.json](examples/planning/grouping.json) come bozza e apri **Assegnazione dei filamenti · due estrusori**. **Confronta assegnazioni** misura i percorsi già preparati. Le due caselle aggiornano la bozza. Puoi salvare i parametri e ripetere il confronto. Il piano non cambia la simulazione in corso.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --density 100 --bottom 3 --top 3 \
+  --material-plan examples/planning/grouping.json > piano.json
+printf '[[0,1],[1,0],[1,2],[0,2]]\n' | target/release/examples/estimate --order examples/planning/grouping.json
+```
+
+- In `grouping` confronta `input_cost` con `suggested_cost`. Un punteggio inferiore favorisce la proposta. Il punteggio pesa spurgo e tempi di trasporto. La durata reale della stampa dipende anche dalle traiettorie e dalla macchina.
+- `enable_filament_dynamic_map` ricalcola l’assegnazione quando cambia l’insieme dei filamenti necessari. Richiede `Auto For Flush` e due diametri configurati. `ranges` riporta intervalli inclusivi di strati, ordine e mappa per intervallo. Gli strati nel JSON partono da 0, nell’editor da 1. Ogni voce di `filament_map` indica un estrusore a partire da 1, in ordine T0, T1, ecc.
+- Per una sola mappa statica disattiva `enable_filament_dynamic_map`. Con `group_algo_with_time` puoi specificare nel file dei materiali anche `"group_print_seconds": [[120,2],[4,100],[20,20]]`. È un campo locale per misure o stime esplicite, una riga per filamento e una colonna per testa. I valori sono i secondi di stampa per l’intero lavoro, esclusi i cambi. Senza tabella il contributo è zero. La scelta dinamica ignora questi tempi globali.
+- La ricerca considera due estrusori distinti con un ugello ciascuno dello stesso diametro. `filament_printable` usa le maschere 1 per la prima testa, 2 per la seconda e 3 per entrambe. Il rapporto principale, inclusi gli script, continua a usare la mappa in ingresso. Per provare una proposta statica copia la mappa da `grouping.ranges[0].filament_map` in un profilo dei materiali separato. [Prove e limiti](docs/verification.md#assegnazione-per-due-estrusori).
+
+### Ugelli, caricatori e adescamento
+
+Il [profilo di esempio](examples/planning/priming.json) usa due filamenti PLA, una testa con un ugello standard e uno ad alta portata e un caricatore da quattro posti.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --density 100 --bottom 3 --top 3 \
+  --material-plan examples/planning/priming.json > piano.json
+printf 'T0\nT1\nT0\n' | target/release/examples/estimate --transitions examples/planning/priming.json
+```
+
+- In entrambi i rapporti, `hardware.heads` descrive gli estrusori fisici. `extruder_ams_count` usa il formato `posti#caricatori`. Per esempio `4#1|2#2` offre otto posti. Con `has_filament_switcher` il limite per il raggruppamento sale almeno al numero di filamenti. Il piano mantiene le assegnazioni statiche richieste.
+- `extruder_nozzle_stats` elenca le quantità per tipo di ugello. Per un estrusore `Hybrid`, `Standard#1|High Flow#1` genera due gruppi. Senza statistiche si usa `extruder_max_nozzle_count`. Il rapporto ricostruisce `hardware.filament_map_2` dagli indici di estrusore e dalle varianti del processo. Il valore salvato da un vecchio progetto viene ignorato.
+- Con la torre di tipo 2 e `single_extruder_multi_material_priming`, il piano avvia l’adescamento con T0 e lascia T1 caricato per la prima parete del cubo. `startup.sections` contiene le posizioni iniziali in mm e i volumi di pulizia richiesti in mm³. `changes` conta i dieci cambi durante la stampa. `startup.total_changes` include anche il cambio durante l’adescamento.
+- Il piatto indicato nel file dei materiali prevale sul piatto della geometria per questa stima. Con `--order` il piatto predefinito è 200 × 200 mm. I punti di partenza sono indicativi e non includono il controllo delle collisioni. Vedi [verifiche e limiti](docs/verification.md#ugelli-caricatori-e-adescamento).
+
+### Anteprima del cambio filamento
+
+Il [profilo di esempio](examples/planning/change.json) usa due PLA e una torre di tipo 1. Il cubo si trova al centro di un piatto da 200 mm. Il piano descrive la selezione iniziale e dieci cambi.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --density 100 --bottom 3 --top 3 \
+  --position-x 86 --position-y 86 --material-plan examples/planning/change.json > cambio.json
+```
+
+- `travel_points_mm` contiene tre punti XY. Nell’esempio la posizione di scarico a X97 cadrebbe nel modello. Il passaggio si sposta a X94, a 2 mm dal bordo sinistro. `estimate --order` non dispone della geometria e considera libero l’intervallo da 0 a 255 mm.
+- `change_scripts` contiene il testo espanso di `change_filament_gcode` per ogni selezione su un piano con più filamenti. Gli indici partono da zero. Prima del primo strato `layer` vale −1 e alla prima selezione `from` vale `null`. Con `manual_filament_change` la prima chiamata viene omessa. `selects_tool` verifica l’ultimo comando numerico T a inizio riga.
+- Lo script e `start_end_points` possono provenire da `--profile`. I valori del file dei materiali prevalgono. Inserire qui anche i dati delle teste, le retrazioni e i valori per filamento. Sono disponibili condizioni, aritmetica, riferimenti come `{nozzle_temperature[next_extruder]}` e la forma `[next_extruder]`. Un’espressione non supportata nel ramo eseguito interrompe l’anteprima.
+- Il testo generato rimane nel rapporto JSON. Il G-code di simulazione contiene al massimo lo script sorgente come commento di configurazione. Il piano non controlla le collisioni e non fornisce comandi convalidati per una stampante. Vedi [confronto e limiti](docs/verification.md#anteprima-del-cambio-filamento).
+
+### Dati stampante e filamento
+
+Applica [identity.json](examples/identity.json) nell’editor dei profili e apri **Dati stampante e filamento**. Il campione mostra il colore del PETG. L’ugello in acciaio temprato vale 55 HRC. Passando a `brass` compare un avviso perché il materiale richiede almeno 45 HRC. Impostando `nozzle_temperature` a 210 °C compare un secondo avviso per gli strati successivi al primo. Il simulatore lascia invariate le temperature richieste.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --profile examples/identity.json > petg.simulation.gcode
+target/release/examples/inspect fixtures/cube.stl --profile examples/identity.json --gcode-skip-config-block 1 > breve.simulation.gcode
+target/release/examples/inspect --list-options > opzioni.tsv
+```
+
+Entrambi i file contengono il messaggio `M117 Core One PETG #287FC6`. Il primo riporta anche i dati espliciti del gruppo tra `; CONFIG_BLOCK_START` e `; CONFIG_BLOCK_END`, **incluse eventuali note**. Prima di condividere il file puoi omettere il blocco con `gcode_skip_config_block=1`. I messaggi richiesti dagli script rimangono nel file. In assenza di dati del gruppo il blocco resta vuoto e viene omesso.
+
+Il TSV elenca nome, tipo, tecnologia e stato. `profile` indica i 193 campi del gruppo dati, compresi quelli usati solo per [analizzare i cambi di filamento](#tempi-di-cambio-e-trasporto-del-filamento), `preset` le 54 chiavi della [libreria locale](#libreria-di-preset-locali), `active` le altre chiavi riconosciute e `inactive` le [chiavi in attesa di implementazione](docs/options.md). Il supporto può essere parziale. Per esempio `print_sequence` si può usare nelle condizioni, ma il simulatore prepara un solo oggetto. I valori di essiccazione sono consultabili anche per più modalità dello stesso filamento, ad esempio `{filament_dev_ams_drying_temperature[2]}` per il terzo valore. Il programma non controlla il dispositivo.
+
+### Dispositivi ed estensioni
+
+Nell’editor del profilo apri **Dispositivi ed estensioni · verifica offline** oppure esegui il controllo da terminale, anche senza un modello 3D.
+
+```sh
+cargo run --locked --release --example inspect -- --integrations examples/planning/integrations.json
+```
+
+[Il profilo di esempio](examples/planning/integrations.json) usa PrusaLink con autenticazione utente, senza credenziali. Il rapporto conferma le impostazioni per l’agente e per la prima estensione. La seconda ha `reference=false` perché manca nel manifest `plugins`. La presenza di un riferimento non garantisce che l’estensione sia installata. RustSlicer rimane offline e non esegue script o plugin. [Dettagli e confronto con OrcaSlicer](docs/verification.md#dispositivi-ed-estensioni).
+
+**Salva copia** conserva in chiaro nel JSON gli indirizzi, le credenziali e gli script del profilo. Il pulsante **Salva senza dispositivi ed estensioni** crea un nuovo file senza le 19 opzioni di questo gruppo. Prima di condividerlo controlla anche le note, i percorsi, le macro e gli altri campi liberi. La verifica CLI mostra solo i tipi predefiniti, i conteggi e gli indicatori di presenza. Per i parametri del dispositivo usa il file di profilo ed evita di passare segreti sulla riga di comando.
 
 ### Etichette ed esclusione dell'oggetto
 
@@ -712,6 +1143,12 @@ Per personalizzare `small_area_infill_flow_compensation_model` premi **Modifica 
 
 Marlin e Marlin 2 usano M900, Klipper usa SET_PRESSURE_ADVANCE, RepRapFirmware usa M572 e Repetier usa M233. Il calcolo usa la velocità di estrusione dopo il limite volumetrico e il rallentamento per raffreddamento, se attivo. Vedi [confronti e limiti](docs/verification.md#compensazione-del-flusso-e-pressure-advance).
 
+### Ugelli di grande diametro
+
+In **Larghezza e interstizi** puoi impostare un ugello da 0,1 a 8 mm. La larghezza di linea, le pareti, i riempimenti, i supporti e il primo strato accettano da 0,15 mm a cinque volte il diametro. I ponti con larghezza esplicita hanno come massimo il diametro stesso. Le percentuali fanno riferimento all’ugello. Per esempio, con un ugello da 4 mm, `120%` corrisponde a 4,8 mm. Imposta l’altezza dello strato e quella iniziale entro il diametro dell’ugello. Il limite di 8 mm copre gli ugelli singoli osservati nei cataloghi 2.5.4.
+
+Usa un modello abbastanza grande per la larghezza scelta. Con ugelli da 5 o 8 mm il cubo di prova da 8 mm può risultare troppo sottile. Il [confronto delle pareti](docs/verification.md#ugelli-di-grande-diametro-e-abbinamenti) include provini a dimensione variabile.
+
 ### Materiale e ritiro
 
 Nell’app apri **Materiale e ritiro**. Se un provino da 100 mm si raffredda fino a 98 mm, imposta 98% sull’asse interessato. Il motore moltiplica le coordinate per 100/98 prima del taglio. Dopo la simulazione la sezione **Materiale depositato** mostra la stima per il lavoro completo.
@@ -726,7 +1163,7 @@ target/release/examples/inspect fixtures/cube.stl --profile examples/material.js
 |---|---|
 | `filament_shrink` | Percentuale XY residua, da 50% a 150%, inizialmente 100%. La scala ha origine nello zero XY del file. La traslazione sul piatto rimane invariata |
 | `filament_shrinkage_compensation_z` | Percentuale Z residua con gli stessi limiti. La base resta sul piatto. Con un valore diverso da 100% il motore seleziona l’ultimo strato in base alla quota mediana. Con `precise_z_height=1` prova a raggiungere la quota finale distribuendo la correzione sugli ultimi cinque strati |
-| `filament_diameter` | Diametro del filamento in mm da 0,5 a 5, inizialmente 1,75 |
+| `filament_diameter` | Diametro del filamento o del pistone in mm da 0,5 a 100, inizialmente 1,75. Per una siringa si usa il diametro interno del cilindro |
 | `pellet_modded_printer`, `pellet_flow_coefficient` | Attivando i pellet, il coefficiente di avanzamento per mm³ prevale sul diametro. Il valore iniziale è 0,4157. Il diametro equivalente √(4/(π × coefficiente)) deve rientrare negli stessi limiti del filamento |
 | `filament_density`, `filament_cost` | Densità in g/cm³ e prezzo al kg nella valuta scelta. Zero indica un dato mancante. Per mostrare il costo nell’app servono entrambi i valori |
 
@@ -772,7 +1209,7 @@ Le rampe modificano la suddivisione dei movimenti esportati. L'anteprima conserv
 
 ### Temperature di stampa
 
-Apri **Temperature di stampa** e attiva **Includi nel G-code di simulazione** oppure importa [temperature.json](examples/temperature.json). Ogni chiave termica descritta qui attiva i comandi per un estrusore. In assenza di tali chiavi i profili mantengono l'esportazione precedente. I valori sono interi in °C. I limiti dei campi seguono il formato del profilo e non indicano le temperature sicure per una macchina reale.
+Apri **Temperature di stampa** e attiva **Riscaldamento automatico nel G-code simulato** oppure importa [temperature.json](examples/temperature.json). Ogni chiave termica descritta qui attiva i comandi per un estrusore. In assenza di tali chiavi i profili mantengono l'esportazione precedente. I valori sono interi in °C. I limiti dei campi seguono il formato del profilo e non indicano le temperature sicure per una macchina reale.
 
 ```sh
 target/release/examples/inspect fixtures/cube.stl --profile examples/temperature.json > temperature.simulation.gcode
@@ -789,15 +1226,15 @@ Per l'ugello usa `nozzle_temperature_initial_layer` e `nozzle_temperature` (200 
 | Textured PEI Plate | `textured_plate_temp` | 45 °C |
 | Supertack Plate | `supertack_plate_temp` | 35 °C |
 
-- All'inizio la simulazione emette M190 per il piatto e M104 per l'ugello (G10 con RepRapFirmware). Klipper delega questi valori iniziali al codice di avvio, escluso dalla simulazione.
+- All'inizio la simulazione emette M190 per il piatto e M104 per l'ugello (G10 con RepRapFirmware). Klipper delega questi valori iniziali al codice di avvio. Con gli [script personalizzati](#avvio-fine-e-fotografie) il simulatore omette i comandi automatici già gestiti dalla macchina.
 - Al secondo strato stampato, anche su raft, cambiano solo i valori necessari. Il valore zero omette il comando per l'ugello. Per il piatto un passaggio da una temperatura positiva a zero genera M140 S0.
-- Con `support_chamber_temp_control` e `activate_chamber_temp_control` attivi e `chamber_temperature` positiva, M191 richiede l'attesa della camera. Se attiva, la ventola ausiliaria gira al massimo durante l'attesa. Il filtro parte dopo l'attesa. La sequenza finale include M104 S0 e, se si è riscaldata la camera, M141 S0.
+- Con `support_chamber_temp_control` e `activate_chamber_temp_control` attivi e `chamber_temperature` positiva, M191 richiede l'attesa della camera. Se attiva, la ventola ausiliaria gira al massimo durante l'attesa. Il filtro parte dopo l'attesa. La sequenza finale predefinita include M104 S0 e, se si è riscaldata la camera, M141 S0.
 
 I comandi rappresentano valori richiesti. La simulazione non stima il tempo necessario al riscaldamento. Vedi [confronto con OrcaSlicer](docs/verification.md#temperature-di-stampa).
 
 ### Raffreddamento e ventilazione
 
-Attiva **Applica al G-code simulato** nel pannello **Raffreddamento e ventilazione** oppure importa [cooling.json](examples/cooling.json). Ogni chiave della tabella attiva la simulazione delle ventole. I profili senza queste chiavi conservano le velocità programmate e omettono i comandi M106.
+Attiva **Raffreddamento automatico nel G-code simulato** nel pannello **Raffreddamento e ventilazione** oppure importa [cooling.json](examples/cooling.json). Ogni chiave della tabella attiva la simulazione delle ventole. In assenza di queste chiavi il controllo automatico conserva le velocità programmate. Gli [script di cambio strato](#ventole-al-cambio-strato) possono emettere comandi M106 indipendentemente.
 
 ```sh
 target/release/examples/inspect fixtures/cube.stl --profile examples/cooling.json > cooling.simulation.gcode
@@ -839,12 +1276,138 @@ target/release/examples/inspect fixtures/cube.stl --profile examples/dynamics.js
 | Pareti, superfici e riempimenti | L'accelerazione dei ponti in percentuale si riferisce alla parete esterna. Il solido interno e lo sparso usano quella generale. Il jerk del riempimento vale anche per i ponti interni |
 | `travel_acceleration`, `travel_jerk` | Le percentuali dei primi spostamenti si riferiscono a questi valori. Dopo il primo strato i viaggi brevi verso la parete esterna usano i valori della parete. La soglia è `retraction_minimum_travel` |
 | `emit_machine_limits_to_gcode` | Attiva il blocco iniziale sui firmware compatibili. Disattivarlo lascia in vigore i massimi applicabili alle variazioni durante la stampa |
-| `machine_max_speed_*`, `machine_max_acceleration_*`, `machine_max_jerk_*` | Limiti sugli assi X, Y, Z ed E. I limiti vettoriali accettano anche coppie JSON come `[500, 300]`. La simulazione usa il primo valore e il profilo conserva entrambi |
+| `machine_max_speed_*`, `machine_max_acceleration_*`, `machine_max_jerk_*` | Limiti sugli assi X, Y, Z ed E. I limiti vettoriali accettano anche coppie JSON come `[500, 300]`. Il blocco iniziale usa il primo valore. Il calcolo del carico sull’asse Y considera entrambi |
 | `input_shaping_emit` | Nel blocco iniziale Marlin 2 usa frequenza e smorzamento separati per X e Y. RepRapFirmware usa quelli di X per entrambi e accetta il tipo di filtro. `Disable` azzera frequenza e smorzamento |
 
 Per `gcode_flavor` scegli `marlin`, `marlin2`, `reprapfirmware`, `klipper` o `repetier`. Marlin 2 applica anche `default_junction_deviation` entro `machine_max_junction_deviation` in mm. Klipper condivide un limite di accelerazione tra stampa e viaggio. Con `accel_to_decel_enable` attivo il fattore `accel_to_decel_factor` regola anche la frazione minima a velocità costante.
 
 Queste opzioni controllano i comandi di movimento. Le velocità F, la geometria e il consumo di filamento restano invariati. Il simulatore non calcola la risposta meccanica o la durata reale e non prepara il file per una stampante.
+
+### Carico del piatto e cambio strato
+
+In **Materiale e ritiro** imposta la densità del filamento in g/cm³. In **Carico del piatto mobile** inserisci la forza massima Y in newton (`machine_max_force_Y`) e la massa del piatto vuoto in grammi (`machine_bed_mass_Y`). In anteprima, seleziona uno strato per leggere la massa già depositata, il contributo dello strato precedente e il limite Y in mm/s². Il [profilo di esempio](examples/bed_load.json) aggiunge un messaggio di avanzamento e un comando M201 al cambio strato.
+
+```sh
+cargo build --release --example inspect --locked
+python3 -B scripts/fixtures.py fixtures
+target/release/examples/inspect fixtures/cube.stl --profile examples/bed_load.json > load.simulation.gcode
+```
+
+Al primo strato il limite è il minimo dei valori di `machine_max_acceleration_y`. Dopo la prima deposizione il motore calcola anche `forza × 1.000.000 / (massa piatto + massa stampata)` e sceglie il minore dei due limiti. Nell’esempio il limite iniziale è 1.800 mm/s², poi scende a circa 1.500 mm/s². La sola configurazione del carico non modifica le velocità. Per emettere il comando nella simulazione usa `M201 Y{round(curr_y_acceleration_limit)}` in `layer_change_gcode`.
+
+`machine_max_printed_mass` imposta separatamente il peso massimo stampabile in grammi. Il controllo include l’ultimo strato, skirt, brim, raft e supporti. Esclude il peso del piatto e le retrazioni. Un eccesso impedisce la preparazione del lavoro. Zero disattiva il limite. Con densità zero la massa rimane sconosciuta e il programma mostra un avviso se il controllo è attivo.
+
+I due campi di testo del profilo JSON accettano fino a 4.096 byte ciascuno. `before_layer_change_gcode` precede l’eventuale azzeramento automatico dell’estrusore e `layer_change_gcode` lo segue. Entrambi compaiono prima dei movimenti dello strato.
+
+| Dove | Variabili e sintassi |
+|---|---|
+| Entrambi | `[layer_num]` parte da zero, `{layer_num+1}` parte da uno, `[total_layer_count]` comprende il raft. `[layer_z]` e `[max_layer_z]` indicano le quote del modello senza offset macchina. `[extruded_weight_total]` e `[extruded_volume_total]` sono i totali già depositati in g e mm³ |
+| Dopo il cambio | `[curr_accumulated_mass]`, `[previous_layer_mass]` con alias `[curr_layer_mass]`, `[curr_y_acceleration_limit]`. Gli identificativi `current_nozzle_id`, `current_filament_id` e `most_used_physical_extruder_id` valgono zero |
+| Tabelle | `{interpolate_table(layer_z, (0,4000), (2,2000))}` interpola linearmente. Sono ammessi anche `extruded_weight_total` come ingresso e coppie numeriche non negative ordinate per ascissa. L’intervallo deve coprire gli strati in cui la tabella viene usata |
+
+Il simulatore accetta commenti, messaggi M117/M118, azzeramento G92 E0 incondizionato in modalità relativa e alcuni formati di M201, M73 L, M991 S0 P e SET_PRINT_STATS_INFO. Se incontra una riga o una variabile non supportata conserva l’intero campo nel JSON e lo segnala fra quelli inattivi. Il linguaggio completo delle macro, le chiamate esterne e i percorsi personalizzati restano esclusi. Vedi [verifica sul carico](docs/verification.md#carico-del-piatto-mobile).
+
+Prima e dopo il cambio strato sono disponibili anche `_BEFORE_LAYER_CHANGE`, `_AFTER_LAYER_CHANGE Z={layer_z}`, `_ON_LAYER_CHANGE LAYER={layer_num + 1}`, `TIMELAPSE_TAKE_FRAME` e `DEFECT_DETECTION_DETECT`. Per riportare insieme il numero totale e quello corrente usa `SET_PRINT_STATS_INFO TOTAL_LAYER={total_layer_count} CURRENT_LAYER={layer_num+1}`. Il primo strato ha indice zero.
+
+### Avvio, fine e fotografie
+
+Carica [lifecycle.json](examples/lifecycle.json) nel pannello **Profilo JSON**. L’esempio mostra il tempo e il materiale nell’intestazione, il controllo dei primi tre strati e un messaggio per foto. Per vedere solo i comandi della simulazione che interessano l’esempio esegui
+
+```sh
+cargo build --locked --release --example inspect
+python3 -B scripts/fixtures.py fixtures
+target/release/examples/inspect fixtures/cube.stl --profile examples/lifecycle.json | grep -E '^([;] (Durata|Filamento)|M1[0149][0479] )'
+```
+
+| Campo | Comportamento |
+|---|---|
+| `file_start_gcode` | Commenti e messaggi dopo l’avviso di simulazione. `{print_time_total_sec}` usa la stima del movimento. Sono disponibili anche le componenti `print_time_day`, `print_time_hour`, `print_time_minute`, `print_time_sec`, la lunghezza in metri `used_filament_length`, il peso in grammi `total_weight` e il costo `total_cost` |
+| `machine_start_gcode` | Inizio del lavoro. Un comando M104/M109, M140/M190 o M141/M191 nel ramo effettivamente emesso sostituisce la richiesta automatica iniziale per l’ugello, il piatto o la camera. Con RepRapFirmware vale anche G10 S per l’ugello |
+| `filament_start_gcode`, `filament_end_gcode` | Una stringa o una lista con una sola stringa. All’avvio del filamento `layer_num` vale −1 e `layer_z` vale 0. Alla fine valgono l’ultimo indice e la quota stampata |
+| `machine_end_gcode` | Segue la fine del filamento. Se specificato, anche vuoto, sostituisce lo spegnimento predefinito dell’ugello |
+| `time_lapse_gcode`, `timelapse_type`, `farthest_point_timelapse` | In modalità tradizionale (`0`, anche `2` per i vecchi profili) su CoreXY si può inserire una foto nel percorso in prossimità del punto più lontano dall’origine. Su una macchina generica resta anche la chiamata ordinaria. Per distinguere le due usa `{if timelapse_inline_photo}`. Il tipo `1` disabilita la scelta del punto più lontano. Su i3 la chiamata avviene prima del riempimento o alla fine delle estrusioni |
+| `enable_wrapping_detection`, `wrapping_detection_gcode`, `wrapping_detection_layers`, `head_wrap_detect_zone` | Senza torre il controllo attivo richiama lo script a ogni strato. Per limitarlo usa `{if layer_num < wrapping_detection_layers}`. La variabile `in_head_wrap_detect_zone` segnala se il poligono di controllo interseca il contorno stimato dell’ingombro |
+
+Sono ammessi commenti, M117/M118, condizioni `if`, `elsif`, `else`, `endif`, comandi termici e alcune forme di controllo delle ventole e di pressure advance. Per le foto sono ammessi anche `TIMELAPSE_TAKE_FRAME`, `M240` e `M971 S11 C11 O0`. I movimenti, l’homing o una macro sconosciuta, anche in un ramo inattivo, disattivano tutto il campo. Un’espressione attiva con valore fuori intervallo blocca la preparazione. Il limite è 16 KiB per script e per singola espansione, 16 MiB complessivi per questi eventi. Nessun dispositivo viene azionato. Vedi [confronto e limiti](docs/verification.md#script-di-avvio-e-acquisizione).
+
+Il simulatore può scrivere una chiamata Klipper di avvio e una di fine con parametri controllati. Ecco un esempio di profilo da importare.
+
+```json
+{
+  "gcode_flavor": "klipper",
+  "machine_start_gcode": "START_PRINT BED=[first_layer_bed_temperature] EXTRUDER={first_layer_temperature[0]} PROBE_COUNT_X={bed_mesh_probe_count[0]} PROBE_COUNT_Y={bed_mesh_probe_count[1]}",
+  "layer_change_gcode": "SET_PRINT_STATS_INFO TOTAL_LAYER={total_layer_count} CURRENT_LAYER={layer_num+1}",
+  "machine_end_gcode": "END_PRINT T_BED=[bed_temperature] COOLDOWN_TIME=120"
+}
+```
+
+Sono riconosciuti anche i nomi `PRINT_START` e `PRINT_END`. Gli [argomenti ammessi](src/job/gcode/layer_change/lifecycle/klipper.rs) comprendono temperature, utensile iniziale, ingombro del primo strato e griglia adattiva. Il raffreddamento accetta secondi interi da 0 a 3.600. La simulazione scrive solo il testo della chiamata. Non esegue le macro, il sondaggio, la stampa a specchio o la duplicazione. Un argomento sconosciuto o ripetuto disattiva lo script intero. Vedi [confronto con OrcaSlicer](docs/verification.md#notifiche-di-cambio-strato-e-macro-di-stampa).
+
+### Condizioni di pressure advance nei preset
+
+Gli script di avvio e fine e quelli di cambio strato possono essere stringhe o liste di una sola stringa. Il simulatore conserva la forma originale anche quando risolve un conflitto fra estrusione assoluta e G92 E0. Ecco un esempio da inserire nel campo `filament_start_gcode` per selezionare il comando in base alle note della macchina e al diametro dell’ugello.
+
+```gcode
+{if printer_notes=~/.*(MK4IS|XLIS|MK4S|COREONE).*/ and nozzle_diameter[filament_extruder_id]==0.4}
+M572 S0.05
+{else}
+M900 K0.07
+{endif}
+```
+
+I confronti `=~` e `!~` verificano l’intero testo di `printer_notes`, `printer_model` o `filament_type` negli script di avvio e fine. Per cercare un frammento usa `.*` ai due lati. Sono disponibili `and` e `or` anche al cambio strato. Le espressioni regolari sono limitate al sottoinsieme di `regex-lite`, con un massimo di 512 byte per espressione. Un modello non valido rende inattivo l’intero campo.
+
+Per i vecchi profili Prusa, solo una riga di avvio filamento `M900 K` contrassegnata da `; Filament gcode LA 1.0` ammette un intero da 0 a 200. I comandi moderni mantengono il limite da 0 a 2. La forma Klipper `SET_PRESSURE_ADVANCE EXTRUDER=extruder SMOOTH_TIME=0.04` accetta da 0 a 1 secondo. Questi parametri vengono riportati nel G-code simulato. Non cambiano il calcolo del flusso.
+
+Al cambio strato sono ammessi anche M104, M109, M140, M190, M141 e M191 con parametro S e le forme M104 T0 e M109 T0. Ogni temperatura attiva viene verificata prima dell’esportazione. Il simulatore continua a produrre i normali comandi automatici per il secondo strato. Per esempi e limiti vedi il [confronto degli script dei produttori](docs/verification.md#pressure-advance-e-temperature-negli-script).
+
+### Cambio di ruolo di estrusione
+
+Importa [roles.json](examples/roles.json) e prepara il cubo. Nel G-code simulato cerca `; ROLE`. Prima di una parete esterna il profilo riduce il parametro di pressure advance da 0,04 a 0,03. Quando il percorso passa a un altro ruolo lo riporta a 0,04.
+
+```sh
+cargo build --locked --release --example inspect
+python3 -B scripts/fixtures.py fixtures
+target/release/examples/inspect fixtures/cube.stl --profile examples/roles.json > roles.simulation.gcode
+```
+
+Nell’editor dei profili si possono modificare tre campi. A ogni transizione il simulatore inserisce le istruzioni attive prima dell’etichetta `;TYPE:`, in questo ordine.
+
+| Ordine | Profilo | Chiave JSON |
+|---|---|---|
+| 1 | Macchina | `change_extrusion_role_gcode` |
+| 2 | Filamento | `filament_change_extrusion_role_gcode`, stringa o lista con una sola stringa |
+| 3 | Processo | `process_change_extrusion_role_gcode` |
+
+`[extrusion_role]` indica il nuovo ruolo e `[last_extrusion_role]` quello precedente. All’inizio il precedente vale `Mixed`. Gli spostamenti, le retrazioni e il passaggio a un nuovo strato conservano l’ultimo ruolo di deposizione. In questi campi `[layer_num]` parte da **1**. Negli script di cambio strato parte da 0. La quota `[layer_z]` esclude l’offset Z della macchina.
+
+Per limitare un comando a un ruolo, usa ad esempio `{if extrusion_role == "ExternalPerimeter"}`, poi il comando e `{endif}` su righe separate. Il [catalogo dei ruoli](src/job/gcode/layer_change/roles.rs) distingue `Perimeter` per la parete interna, `GapFill` per il riempimento degli spazi e `InternalInfill` per quello rado. I ponti esterni e interni espongono entrambi `BridgeInfill`. Il passaggio diretto tra i due resta una transizione.
+
+Oltre ai messaggi e alle ventole, il simulatore accetta `M900 K`, `M572 D0 S` e `SET_PRESSURE_ADVANCE ADVANCE=` con parametro numerico da 0 a 2 o con una formula come `{pressure_advance[0]*0.75}`. L’eventuale regolazione adattiva automatica può emettere un comando successivo. Restano esclusi azzeramenti E, movimenti, variabili di massa e codice arbitrario. Ogni campo ammette 4.096 byte. La somma dei blocchi di cambio ruolo generati è limitata a 16 MiB per lavoro. Un campo con sintassi incompatibile viene conservato inattivo senza disabilitare gli altri. Un errore di calcolo in un ramo attivo interrompe la preparazione e indica campo, strato e transizione.
+
+Per osservare la giunzione su una mensola, prepara il modello seguente e cerca `; ROLE 11` nel G-code simulato.
+
+```sh
+target/release/examples/inspect fixtures/cantilever.stl --profile examples/roles.json --detect-overhang-wall 0 --sparse-infill-density 100% --seam-gap 0% > cantilever.simulation.gcode
+```
+
+All’undicesimo strato la parete parte sopra il pilastro anche con il riconoscimento delle pareti a sbalzo disattivato. Gli anelli del pilastro precedono il ponte. La transizione corrispondente è `SolidInfill BridgeInfill`. Ruotando il pezzo di 180° con giunzione allineata, il ponte precede gli anelli. In questo caso il motore considera anche il viaggio verso la giunzione successiva. Vedi i confronti con OrcaSlicer sui [cambi di ruolo](docs/verification.md#cambio-di-ruolo-di-estrusione) e sulle [mensole ruotate](docs/verification.md#giunzione-e-ordine-di-stampa-sulle-mensole).
+
+### Ventole al cambio strato
+
+Importa [auxiliary.json](examples/auxiliary.json) e prepara il cubo. Nei primi due strati la ventola P2 resta al 12,5%. Dal terzo strato la velocità aumenta fino al 75% al sesto. Nel G-code simulato la sequenza dei valori S è `31.875`, `31.875`, `71.7188`, `111.562`, `151.406`, `191.25`. Se la temperatura impostata della camera è inferiore al minimo, lo script dell’esempio salta i comandi P2.
+
+| Pannello | Valori letti dallo script |
+|---|---|
+| Raffreddamento e ventilazione → Ventola ausiliaria al cambio strato | `close_additional_fan_first_x_layers` e `additional_fan_full_speed_layer` da 0 a 1.000 strati, `first_x_layer_fan_speed` da 0 a 100% anche frazionario. La velocità finale usa `additional_cooling_fan_speed` |
+| Temperature di stampa → Temperature per gli script di cambio strato | `chamber_minimal_temperature` tra 0 e 1.500 °C, `temperature_vitrification` in °C interi. Lo script può consultare anche `chamber_temperature` |
+| Materiale e ritiro | `filament_vendor` indica il produttore. `is_all_bbl_filament` vale vero quando il nome è esattamente `Bambu Lab` |
+
+La rampa dipende dalle istruzioni del profilo. Le tre opzioni iniziali della ventola, il minimo della camera, la temperatura di transizione vetrosa e il produttore da soli non attivano comandi automatici. Il raffreddamento automatico conserva la propria regola per P2 e può emettere altri comandi dopo lo script.
+
+Usa una direttiva per riga, ad esempio `{if layer_num == 2}`, poi `M106 P3 S{during_print_exhaust_fan_speed[0]*255/100.0}` e infine `{endif}`. Sono ammessi `elsif`, `else` e fino a 16 livelli annidati. Le espressioni numeriche hanno un limite di 96 operandi, funzioni e gruppi complessivi. Comprendono confronti, logica booleana, aritmetica, `min`, `max` e `round`. Dividendo due interi si ottiene un intero. I vettori hanno un unico elemento, accessibile con `[0]` o, dopo il cambio, con `[current_filament_id]` o `[current_nozzle_id]`. I nomi disponibili sono elencati [nel lettore di espressioni](src/job/gcode/layer_change/expr.rs).
+
+Il simulatore controlla solo i rami selezionati per ciascuno strato. Una divisione per zero o un valore S fuori da 0–255 impedisce la preparazione e indica campo e strato. Sono supportati M106 su P2, P3 e P10 e le forme di M142, M622.1, M1002, M622 e M623 usate dai [profili verificati](docs/verification.md#ventole-al-cambio-strato). I comandi specifici del produttore compaiono nel testo della simulazione. Il programma non esegue la logica interna del firmware.
 
 ### Archi G2/G3
 
@@ -1046,16 +1609,58 @@ Sul cubo alto 2 mm, con il primo strato da 0,25 mm e i successivi da 0,2 mm, il 
 
 Apri `fixtures/sloping-wall.stl` e carica [tilt.json](examples/tilt.json). In **Supporti → Inclinazione del piatto** cambia l’angolo attorno a Y da −30° a 0° e affetta di nuovo. Il fianco si allarga lungo X di 0,28 mm ogni 0,2 mm di altezza. A −30° lo stile aderente aggiunge appoggi sui primi 22 strati. A 0° il fianco rientra nella soglia di 30° e gli appoggi scompaiono.
 
-`build_plate_tilt_x` e `build_plate_tilt_y` ammettono valori da −89° a 89°, con valore iniziale 0°. L’angolo attorno a X sposta la proiezione della sezione precedente lungo Y, quello attorno a Y lungo X. La modifica riguarda la ricerca degli sbalzi per supporti normali e ad albero. Le coordinate del pezzo e i limiti del volume restano invariati. La cinematica delle stampanti a nastro resta esclusa dalla simulazione.
+`build_plate_tilt_x` e `build_plate_tilt_y` ammettono valori da −89° a 89°, con valore iniziale 0°. L’angolo attorno a X sposta la proiezione della sezione precedente lungo Y, quello attorno a Y lungo X. La modifica riguarda la ricerca degli sbalzi per supporti normali e ad albero. Le coordinate del pezzo e i limiti del volume restano invariati. La [cinematica del nastro](#stampanti-a-nastro) usa impostazioni separate.
 
 ```sh
 target/release/examples/inspect fixtures/sloping-wall.stl --profile examples/tilt.json > tilt.simulation.gcode
 target/release/examples/inspect fixtures/sloping-wall.stl --profile examples/tilt.json --build-plate-tilt-y 0 > flat.simulation.gcode
 ```
 
+## Supporti manuali e dipinti
+
+1. Apri `fixtures/arch-0.stl` e carica [supports.json](examples/supports.json). In **Supporti** attiva **Genera supporti** e scegli **Manuali**.
+2. In **Prepara** apri **Dipingi giunzioni, supporti o filamenti** e seleziona **Supporti**. Ruota la vista dal basso. Con **Forza** dipingi in verde la superficie inferiore del ponte, scegliendo **Faccia intera** oppure **Cerchio**. Puoi anche aprire [support-paint.json](examples/paint/support-paint.json) con **Apri pittura**.
+3. Scegli **Fine**, affetta e controlla la base e l’interfaccia in anteprima. Con **Automatici**, usa **Blocca** in rosso per togliere i contatti indesiderati. Il tasto destro cancella il tratto. Ogni modalità conserva fino a 16 operazioni da annullare.
+4. Salva un nuovo 3MF per conservare la pittura dei supporti insieme a giunzioni e filamenti. **Salva nuovo JSON** conserva la sola pittura selezionata e verifica alla riapertura la geometria e l’ordine delle facce. Il profilo di stampa va caricato separatamente.
+
+Con **Manuali**, senza zone verdi e con `enforce_support_layers` a zero, lo sbalzo rimane libero. Il raft si configura separatamente. Le zone verdi aggiungono contatti anche con il filtro dei ponti attivo. Le zone rosse agiscono sui contatti automatici. Un ramo che raggiunge un’altra zona può passare sotto una faccia rossa. La proiezione usa solo le facce rivolte verso il basso. Mantieni i distacchi dal pezzo e verifica l’anteprima, in particolare per gli alberi.
+
+```sh
+target/release/examples/inspect fixtures/arch-0.stl --profile examples/supports.json \
+  --support-type 'normal(manual)' --support-paint examples/paint/support-paint.json > arch.simulation.gcode
+
+target/release/examples/paint fixtures/arch-0.stl --target=supports --plane=xy \
+  --enforce=37,34,43,34,2,23,24 > supporti.json
+target/release/examples/paint fixtures/arch-0.stl --support-paint=supporti.json --export-3mf=arco.3mf
+```
+
+Il tratto va da (37, 34) a (43, 34) mm con raggio di 2 mm sulle facce 23 e 24, numerate da 1. `paint` usa le giunzioni di default. `--target=supports` e `--target=seam` scelgono la destinazione dei tratti successivi e del JSON. Anche il caricamento di un JSON seleziona la modalità corrispondente. In `inspect` usa `--support-paint` per sostituire la sola pittura dei supporti del modello. Vedi [confronto con OrcaSlicer](docs/verification.md#supporti-manuali-e-dipinti).
+
 ## Supporti normali
 
-Nel desktop apri **Supporti**, attiva **Genera supporti automatici** e scegli **Normali**. Il profilo [supports.json](examples/supports.json) applica lo stile **Aderente**. Sul modello `arch-0` mostra la base dal primo al sesto strato e l'interfaccia dal settimo al nono. Il decimo lascia spazio sotto il ponte. Il modello `window` ha anche una base solida. Con **Solo dal piatto** la finestra rimane libera.
+Nel desktop apri **Supporti**, attiva **Genera supporti** e scegli **Normali**. Il profilo [supports.json](examples/supports.json) applica lo stile **Aderente**. Sul modello `arch-0` mostra la base dal primo al sesto strato e l'interfaccia dal settimo al nono. Il decimo lascia spazio sotto il ponte. Il modello `window` ha anche una base solida. Con **Solo dal piatto** la finestra rimane libera.
+
+In **Supporti → Struttura e primo strato → Motivo della base** puoi scegliere fra i sei valori di OrcaSlicer. Il primo strato sul piatto conserva il tratteggio fitto. Il motivo della base riguarda i successivi strati di sostegno. Le interfacce hanno un selettore separato.
+
+| Motivo | Supporti normali | Alberi organici | Alberi snelli, robusti e ibridi |
+|---|---|---|---|
+| Predefinito | Rettilineo | Rami cavi | Rami cavi, colonne ibride riempite |
+| Rettilineo | Linee parallele | Parete e linee parallele | Linee parallele con pareti secondo la sezione |
+| Rettilineo alternato | Rotazione di 90° a strati alterni | Parete e linee alternate | Linee alternate |
+| Nido d’ape | Celle esagonali | Parete e celle | Celle con pareti secondo la sezione |
+| Lightning | Rettilineo con avviso | Rettilineo con avviso | Ramificazioni interne sotto i contatti |
+| Cavo | Rettilineo con avviso | Guscio | Guscio, anche nelle colonne ibride |
+
+Per confrontare i motivi prova [il nido d’ape sull’arco](examples/support-honeycomb.json) e [Lightning sulla mensola](examples/support-lightning.json). Seleziona un singolo strato dopo il primo e prima dell’interfaccia. Distanza e angolo del motivo sono indipendenti dai parametri del riempimento del modello.
+
+```sh
+cargo build --locked --release --example inspect
+python3 -B scripts/fixtures.py fixtures
+target/release/examples/inspect fixtures/arch-0.stl --profile examples/support-honeycomb.json > hex.simulation.gcode
+target/release/examples/inspect fixtures/shelf.stl --profile examples/support-lightning.json > lightning.simulation.gcode
+```
+
+Per le differenze residue fra i due motori vedi [misure delle basi e delle interfacce](docs/verification.md#motivi-della-base-dei-supporti).
 
 Con **Escludi i ponti dai supporti** il riempimento del ponte rimane libero. Il programma controlla separatamente le pareti. Con [bridge_supports.json](examples/bridge_supports.json) osserva la differenza tra un arco con due appoggi e uno sbalzo laterale. Su `arch-0` non servono colonne. Su `cantilever` restano due piccoli appoggi sotto gli angoli liberi.
 
@@ -1083,13 +1688,13 @@ target/release/examples/inspect fixtures/shelf.stl --profile examples/supports.j
 
 | Chiavi del profilo | Effetto |
 |---|---|
-| `enable_support`, `support_type`, `support_style` | Disattivati di default. Tipo `normal(auto)`, stile `default` o `grid` per la griglia, `snug` per seguire lo sbalzo |
+| `enable_support`, `support_type`, `support_style` | Disattivati di default. Tipo `normal(auto)` o `normal(manual)`, stile `default` o `grid` per la griglia, `snug` per seguire lo sbalzo |
 | `support_threshold_angle`, `support_threshold_overlap`, `enforce_support_layers` | Soglia rispetto all'orizzontale. A 0° conta la sovrapposizione in mm o % della larghezza esterna. È possibile forzare i primi strati |
 | `support_on_build_plate_only`, `bridge_no_support`, `support_remove_small_overhang` | Limita l'origine al piatto, esclude il riempimento dei ponti e le pareti ancorate a entrambe le estremità o filtra le aree piccole |
 | `support_expansion`, `support_object_xy_distance`, `support_object_first_layer_gap` | Espansione orizzontale per i supporti normali e distanze dal modello in mm per tutti gli stili, con distanza separata sul piatto |
 | `support_top_z_distance`, `support_bottom_z_distance` | Distanze verticali in mm. Si lasciano liberi strati interi fino a raggiungere almeno la distanza richiesta |
 | `support_interface_top_layers`, `support_interface_bottom_layers` | Numero di strati per lato da 0 a 100. −1 in basso riprende il valore superiore |
-| `support_base_pattern`, `support_base_pattern_spacing`, `support_angle` | `default` e `rectilinear` a direzione fissa, `rectilinear-grid` a direzioni alterne. Spazio libero fra cordoni in mm e angolo in gradi |
+| `support_base_pattern`, `support_base_pattern_spacing`, `support_angle` | `default`, `rectilinear`, `rectilinear-grid`, `honeycomb`, `lightning`, `hollow` (anche `none` nei vecchi profili). Spazio libero fra cordoni in mm e angolo in gradi |
 | `support_interface_pattern`, `support_interface_spacing`, `support_bottom_interface_spacing` | `auto`, `rectilinear`, `rectilinear_interlaced`, `concentric`, `grid`. Spazi indipendenti sopra e sotto |
 | `support_line_width`, `support_speed`, `support_interface_speed` | Larghezza in mm o % dell'ugello e velocità in mm/s. Sul piatto prevalgono le impostazioni del primo strato |
 | `support_flow_ratio`, `support_interface_flow_ratio` | Moltiplicatori separati, attivi con `set_other_flow_ratios` |
@@ -1116,7 +1721,7 @@ Il raft viene ritagliato sul piatto. Controlla l'anteprima vicino ai bordi e nel
 
 ## Supporti ad albero
 
-In **Supporti** attiva **Genera supporti automatici** e scegli **Ad albero**. Il profilo [trees.json](examples/trees.json) genera supporti organici. Su `tall-arch.stl` confronta il piede sul piatto, la sezione dei rami a mezza altezza e le tre interfacce sotto il ponte. La luce misura 12 mm. Con `--max-bridge-length 15` non viene sostenuta.
+In **Supporti** attiva **Genera supporti** e scegli **Ad albero**. Il profilo [trees.json](examples/trees.json) genera supporti organici. Su `tall-arch.stl` confronta il piede sul piatto, la sezione dei rami a mezza altezza e le tre interfacce sotto il ponte. La luce misura 12 mm. Con `--max-bridge-length 15` non viene sostenuta.
 
 Apri [hybrid.json](examples/hybrid.json) con `tall-arch.stl` o `tall-ledge.stl` per confrontare le pareti dei rami in stile ibrido. La [prova di velocità](docs/verification.md#prestazioni-dei-rami-cavi) separa il tempo per preparare i percorsi dal tempo dell’intera esportazione e verifica il G-code con uno e quattro thread.
 
@@ -1146,7 +1751,7 @@ target/release/examples/inspect fixtures/floating-tip.stl --profile examples/bra
 
 | Chiavi del profilo | Effetto |
 |---|---|
-| `support_type`, `support_style` | `tree(auto)` con `default` o `organic` per l'organico, `tree_slim` per lo snello, `tree_strong` per il robusto e `tree_hybrid` per l'ibrido |
+| `support_type`, `support_style` | `tree(auto)` o `tree(manual)` con `default` o `organic` per l'organico, `tree_slim` per lo snello, `tree_strong` per il robusto e `tree_hybrid` per l'ibrido |
 | `support_critical_regions_only` | Disattivato di default. Con 1 limita gli alberi automatici alle zone critiche. Non modifica i supporti normali |
 | `max_bridge_length` | Per gli alberi, limita separatamente la lunghezza delle pareti ancorate e le due dimensioni del riempimento del ponte, in mm. Zero disattiva il filtro. `bridge_no_support` riguarda i supporti normali |
 | `tree_support_branch_angle`, `tree_support_branch_distance`, `tree_support_branch_diameter` | Inclinazione massima rispetto alla verticale, distanza fra punti e diametro dei rami per snello, robusto e ibrido |
@@ -1154,7 +1759,7 @@ target/release/examples/inspect fixtures/floating-tip.stl --profile examples/bra
 | `tree_support_branch_diameter_organic`, `tree_support_tip_diameter` | Diametro del ramo e della punta organica in mm. Il diametro della punta è limitato a quello del ramo |
 | `tree_support_branch_distance_organic`, `tree_support_top_rate` | Passo minimo fra punte organiche e densità di campionamento sotto le interfacce |
 | `tree_support_branch_diameter_angle` | Angolo di crescita verso il basso da 0° a 15° |
-| `tree_support_wall_count`, `tree_support_with_infill` | 0 sceglie in base alla sezione, 1 o 2 impongono il numero di pareti dove c'è spazio. Il riempimento interno è un'opzione locale associata alla chiave storica |
+| `tree_support_wall_count`, `tree_support_with_infill` | 0 sceglie in base alla sezione, 1 o 2 impongono il numero di pareti dove c'è spazio. Il comando storico di riempimento interno agisce solo sul motivo predefinito. Sui rami organici con motivo esplicito riempito viene generata una parete |
 | `tree_support_auto_brim`, `tree_support_brim_width` | Bordo automatico o larghezza esplicita in mm per snello, robusto e ibrido. L'organico usa `raft_first_layer_expansion` sul piatto |
 
 I supporti ad albero seguono le quote del modello. Verifica le zone di contatto, soprattutto nelle aperture e sulle mensole. [I confronti](docs/verification.md) mostrano gli scarti rispetto a OrcaSlicer.
@@ -1193,7 +1798,7 @@ target/release/examples/inspect fixtures/slope.stl --profile examples/vase.json 
 | `spiral_starting_flow_ratio` | Frazione iniziale del flusso sul primo giro in salita, da 0 a 1 |
 | `spiral_finishing_flow_ratio` | Frazione finale del flusso sul giro piano di chiusura, da 0 a 1 |
 
-Con estrusione relativa il profilo di esempio parte dal 20%, arriva al 100% e chiude al 30%. Se c’è un solo giro in salita, manca il giro di chiusura. Con estrusione assoluta il flusso rimane nominale e il percorso termina in salita. L’anteprima distingue il fondo, i giri in salita e il bordo piano.
+Con estrusione relativa il profilo di esempio parte dal 20%, arriva al 100% e chiude al 30%. Se c’è un solo giro in salita, manca il giro di chiusura. Con estrusione assoluta il flusso rimane nominale e il percorso termina in salita. L’anteprima distingue il fondo, i giri in salita e il bordo piano. La chiusura mantiene la quota finale. Il conteggio `total_layer_count` e le macro di cambio strato la considerano parte dell’ultimo strato.
 
 Usa un modello con un solo contorno esterno per sezione. Sopra la base il motore conserva solo il contorno più grande, scartando fori e altre isole. Disattiva supporti, strati di supporto forzati e raft. Il file esportato è destinato alla sola simulazione.
 
@@ -1213,7 +1818,7 @@ Sulle pareti curve con almeno sei strati collegati, la simulazione adatta una cu
 
 Per provare una sezione che cambia con la quota usa `fixtures/arch-0.stl` e [seams.json](examples/seams.json). I due pilastri terminano a Z = 2 mm. Al passaggio dallo strato 10 all’11, le due giunzioni interne all’apertura lasciano posto a una sola giunzione sul contorno del tetto. La [prova degli archi e delle cornici](docs/verification.md#giunzioni-attorno-alle-aperture) confronta anche l’ordine di stampa.
 
-Per misurare il tempo di preparazione con la mesh già caricata, usa `target/release/examples/bench fixtures/arch-0.stl seams 16`. La [prova di visibilità](docs/verification.md#prestazioni-della-visibilità-delle-giunzioni) confronta dieci modelli, il picco di memoria e il G-code prodotto con uno e quattro thread.
+Per misurare il tempo di preparazione con la mesh già caricata, usa `target/release/examples/bench fixtures/arch-0.stl seams 16`. Per un profilo personalizzato usa `target/release/examples/bench fixtures/arch-30.stl profile 6 examples/bridges.json`. La [serie sui ponti](docs/verification.md#visibilità-sui-ponti-e-nelle-cavità) riutilizza le 56 configurazioni del confronto con OrcaSlicer. La [prova di visibilità](docs/verification.md#prestazioni-della-visibilità-delle-giunzioni) confronta dieci modelli, il picco di memoria e il G-code prodotto con uno e quattro thread.
 
 Con **Sfalsa le giunzioni interne** il punto di partenza avanza lungo il perimetro di almeno una larghezza del cordone. Con tre pareti sul cubo si possono osservare i due inizi interni lungo i lati, anche quando il segmento originale era molto lungo. Il profilo di prova azzera lo spazio di chiusura e disattiva il rilevamento delle pareti a sbalzo per isolare la misura.
 
@@ -1265,7 +1870,7 @@ Per confrontare i risultati con OrcaSlicer vedi la [verifica delle zone](docs/ve
 
 ### Dipingere le giunzioni
 
-In **Prepara** apri il modello e scegli **Dipingi giunzioni**. Ruota la vista per mostrare il lato interessato. **Vista** e **Altezza** cambiano solo la telecamera. Con **Faccia intera** il triangolo sotto il cursore diventa giallo. Con **Cerchio** regola il **Raggio** da 0,1 a 20 mm. Un clic disegna un disco, un trascinamento traccia una fascia continua. Il pennello suddivide solo la pittura e può attraversare i bordi fra triangoli visibili. Con **Forza** scegli in verde le zone preferite, con **Blocca** escludi in rosso quelle indesiderate. **Gomma** e tasto destro cancellano il colore. **Annulla** recupera fino a 16 modifiche, incluso **Cancella tutto**.
+In **Prepara** apri il modello e scegli **Dipingi giunzioni, supporti o filamenti** → **Giunzioni**. Ruota la vista per mostrare il lato interessato. **Vista** e **Altezza** cambiano solo la telecamera. Con **Faccia intera** il triangolo sotto il cursore diventa giallo. Con **Cerchio** regola il **Raggio** da 0,1 a 20 mm. Un clic disegna un disco, un trascinamento traccia una fascia continua. Il pennello suddivide solo la pittura e può attraversare i bordi fra triangoli visibili. Con **Forza** scegli in verde le zone preferite, con **Blocca** escludi in rosso quelle indesiderate. **Gomma** e tasto destro cancellano il colore. **Annulla** recupera fino a 16 modifiche, incluso **Cancella tutto**.
 
 Le modifiche si applicano subito. Scegli **Fine** per tornare alla vista del piatto e **Affetta modello** per controllare i punti di giunzione. L’ordine di precedenza è punto preciso, zona di preferenza, pittura, scelta automatica. Se l’intero perimetro è bloccato si torna alla scelta automatica con un avviso.
 
@@ -1313,7 +1918,200 @@ target/release/examples/inspect fixtures/cube.stl --profile examples/scarf.json 
 
 Apri **Profilo JSON…** e carica [examples/walls.json](examples/walls.json). Filtra le chiavi, modifica il valore JSON e premi **Aggiorna bozza**, poi **Applica bozza alla simulazione**. **Salva copia** salva la bozza in un file nuovo. Le chiavi grigie vengono conservate senza effetto sui percorsi. La CLI segnala le chiavi inattive del profilo su stderr e rifiuta opzioni esplicite sconosciute. Le opzioni esplicite prevalgono sul file. Usa ad esempio `--wall-generator=classic` per sostituire `wall_generator`.
 
-Il simulatore legge profili piatti per un estrusore, senza risolvere l'ereditarietà dei preset. Non esegue macro. Vedi [copertura e limiti](docs/parity.md) e [confronti con OrcaSlicer 2.5.4](docs/verification.md).
+Il simulatore usa un estrusore alla volta. Puoi caricare un profilo piatto oppure combinare preset da file locali. Al cambio strato sostituisce [alcune variabili](#carico-del-piatto-e-cambio-strato) nei comandi di simulazione. Non esegue macro generiche. Vedi [copertura e limiti](docs/parity.md) e [confronti con OrcaSlicer 2.5.4](docs/verification.md).
+
+### Un filamento su una macchina con più estrusori
+
+Apri [individual.json](examples/planning/individual.json) e usa **Estrusore e teste parallele → Estrusore per il filamento 1**. Il secondo ugello ha diametro 0,6 mm e offset 2, −3 mm. Il primo ha diametro 0,4 mm e offset nullo. La scelta resta modificabile perché la bozza conserva entrambe le configurazioni. Nella libreria puoi scegliere l’estrusore prima di cercare un processo o un filamento compatibile.
+
+```sh
+cargo build --locked --release --examples
+for id in 1 2
+do
+  target/release/examples/inspect fixtures/cube.stl --profile examples/planning/individual.json \
+    --filament-map "$id" > "ugello-$id.simulation.gcode"
+done
+tr -d '\n' < examples/planning/individual.json | target/release/examples/preset_check
+```
+
+Per le macchine con 2–10 estrusori indica un solo numero in `filament_map`, contando da 1. Usa `Manual` anche in OrcaSlicer per mantenere la stessa assegnazione. Con la mappa esplicita e senza modalità, RustSlicer usa `Manual` per questa simulazione. La ricerca tramite `preset_check --suggest` accetta la stessa mappa insieme ai nomi dei preset.
+
+Il campo `tool.id` del controllo indica la scelta. `physical`, `printer_row` e `process_row` partono da 0. Nell’esempio il secondo estrusore corrisponde alla porta fisica 0 e alla prima riga del processo. La simulazione non cambia utensile durante la stampa. La modalità IMEX usa la propria testa primaria. Controlla gli avvisi di compatibilità prima di interpretare i [risultati](docs/verification.md#scelta-di-un-estrusore).
+
+### Nomi, durata e pause
+
+Carica [examples/export.json](examples/export.json), affetta il cubo e premi **Usa nome del profilo**. Il nome suggerito sostituisce solo l'ultimo componente della destinazione. Controlla il percorso e usa **Salva G-code** per creare una nuova simulazione. Da terminale puoi scegliere una cartella esistente con `--simulation-dir`. Senza questa opzione il G-code resta su stdout.
+
+```sh
+cargo build --release --examples --locked
+python3 -B scripts/fixtures.py fixtures
+mkdir simulazioni
+target/release/examples/inspect fixtures/cube.stl --profile examples/export.json --simulation-dir simulazioni
+```
+
+- `filename_format` accetta campi come `{input_filename_base}`, `{filament_type[initial_tool]}`, `{filament_name}`, `{plate_number}`, `{layer_height}`, `{print_time}`, `{total_weight}`, `{total_cost}` e `{timestamp}`. La CLI rifiuta i percorsi, le estensioni incompatibili con il formato scelto e i nomi già presenti. Un segnaposto non disponibile impedisce la scelta automatica del nome. Si può comunque esportare con nome manuale.
+- `time_cost` è il costo orario della macchina, aggiunto al costo del filamento. La stima misura i movimenti simulati e le attese esplicite supportate. Esclude riscaldamento, attese manuali e tempi di esecuzione dei dispositivi. Per i limiti minimi `machine_min_extruding_rate` e `machine_min_travel_rate` si usa il primo valore in mm/s. RepRapFirmware ignora entrambi.
+- `disable_m73` a `false` inserisce percentuale e minuti residui prima della numerazione. Se la chiave manca restano solo gli eventuali messaggi del profilo. La stima è disponibile con `time_cost`, `filename_format` o avanzamento attivo.
+- Per una pausa allo strato 3 imposta `machine_pause_gcode` a `"M25"` e `pause_layers` a `[3]`. Per messaggi separati usa `template_custom_gcode` e `custom_gcode_layers`. Le due liste sono estensioni locali con numerazione da 1 e massimo 512 strati distinti ciascuna. La CLI accetta anche `--pause-layers 2,6`. Senza lista non viene inserito alcun evento. Uno script non supportato resta inattivo e blocca un evento che lo richieda.
+- `enable_power_loss_recovery` accetta `printer_configuration`, `enable` e `disable`. L'esportatore simula M413 per Marlin 2 e M1003 per i modelli Bambu Lab. Per questi ultimi `scan_first_layer` aggiunge la sequenza di scansione prima del secondo strato. Nessun comando viene inviato alla stampante.
+
+Vedi [risultati e limiti del confronto](docs/verification.md#esportazione-e-durata).
+
+### Miniature e simulazione in 3MF
+
+Carica [examples/previews.json](examples/previews.json), applica il profilo e premi **Disponi con margine**. Dopo il taglio usa **Usa nome del profilo** e **Salva .gcode.3mf**. Da terminale esegui
+
+```sh
+cargo build --release --examples --locked
+python3 -B scripts/fixtures.py fixtures
+mkdir -p simulazioni
+target/release/examples/inspect fixtures/bracket.stl --profile examples/previews.json --arrange 1 --simulation-dir simulazioni
+```
+
+Il file `simulazioni/bracket.simulation.gcode.3mf` contiene una mesh orientata, una miniatura PNG da 300 × 300, il G-code di simulazione e un riepilogo del piatto. Per conservare posa, colori e giunzioni modificabili usa il salvataggio separato del modello. Senza `--simulation-dir`, la CLI continua a scrivere testo G-code su stdout anche se il profilo seleziona il pacchetto. **Il risultato è destinato alla sola simulazione.**
+
+- `best_object_pos` accetta due frazioni fra 0 e 1, per esempio `"0.25,0.75"`. L’origine si trova in basso a sinistra. **Centra sul piatto** e le posizioni esplicite restano indipendenti dalla preferenza.
+- `thumbnails` accetta un elenco JSON o una stringa come `"48x48/PNG, 300x200/JPG, 96x96/QOI"`. Sono disponibili anche `BTT_TFT` e `COLPIC`. Ogni lato deve misurare da 1 a 999 pixel. Il limite complessivo è di 16 immagini e quattro milioni di pixel. Il lato maggiore in ColPic si riduce a 512 pixel se necessario.
+- `thumbnails_format` sceglie il formato delle dimensioni prive di suffisso, con PNG come predefinito. Una lista vuota o assente disattiva le immagini incorporate nel testo. Il pacchetto 3MF mantiene la propria icona.
+- `use_3mf` attiva l’estensione `.gcode.3mf` e il salvataggio del pacchetto. La destinazione deve essere nuova. Per i risultati del confronto con OrcaSlicer vedi [miniature e disposizione](docs/verification.md#miniature-e-disposizione).
+
+### Libreria di preset locali
+
+Apri **Profilo JSON…** e inserisci il percorso di [examples/presets.json](examples/presets.json). Apri **Libreria di preset locali**, scegli **Aggiungi alla libreria**, poi seleziona **Workshop 0.4**. Lascia processo e filamento su **Predefinito**. Premi **Sostituisci la bozza con i preset scelti**. A questo punto puoi modificare i valori, salvare una copia del profilo combinato o applicarlo alla simulazione.
+
+```sh
+cargo build --release --examples --locked
+python3 -B scripts/fixtures.py fixtures
+target/release/examples/inspect fixtures/cube.stl --preset-library examples/presets.json --printer-model Workshop --printer-variant 0.4 > workshop.simulation.gcode
+echo '{"printer_settings_id":"Workshop 0.4"}' | target/release/examples/preset_check examples/presets.json
+```
+
+La macchina sceglie il processo Quality e il filamento Blue. Il filamento eredita il tipo PETG e l’identificativo F200 dalla base. Il colore iniziale è `#287FC6`. La macchina usa un ugello High Flow e il piatto Textured PEI a 80 °C sul primo strato e 75 °C sui successivi. Per cambiare i valori predefiniti puoi specificare `--print-settings-id`, `--filament-settings-id` o `--curr-bed-type`. Se due macchine corrispondono allo stesso modello e variante, usa `--printer-settings-id` con il nome esatto.
+
+Ogni file della libreria contiene un documento OrcaSlicer con `type` e `name`, oppure un array di documenti. Ripeti `--preset-library` per aggiungere file singoli, incluse le basi necessarie. Il risolutore cerca solo fra i nomi caricati, nell’ambito di `machine`, `process` o `filament`. Rifiuta duplicati nella stessa categoria, riferimenti espliciti mancanti e cicli. La libreria rimane in memoria per la sessione. In CLI `--profile` indica le modifiche locali al risultato e i parametri espliciti hanno l’ultima parola.
+
+Se il progetto non specifica il processo e quello predefinito manca o esclude la stampante dalla propria lista, la libreria cerca in ordine alfabetico il primo processo visibile che dichiari la compatibilità con la stampante e superi i controlli senza avvisi. Se anche il materiale predefinito è incompatibile, la libreria può abbinare una variante con lo stesso identificativo e tipo. Controlla i nomi scelti nell’avviso prima di usare la simulazione. Per selezionare un processo preciso usa `--print-settings-id`. I [formati storici supportati](docs/verification.md#formati-e-preferenze-dei-preset) si applicano ai documenti della libreria.
+
+Se scegli solo la stampante e il processo predefinito manca o la esclude, la libreria esaurisce prima le varianti con lo stesso ID. Quando il filamento predefinito esclude la stampante può passare a un ID diverso. Richiede stesso produttore, tipo e genitore, una lista esplicita di stampanti compatibili e una sola alternativa con il punteggio migliore. L’avviso indica i due ID. Verifica temperatura e portata del materiale proposto. Per imporre un materiale usa `--filament-settings-id`.
+
+#### Correggere conflitti nella bozza FFF
+
+Nel pannello dei profili scegli una correzione, verifica i campi e applica la bozza. In CLI aggiungi `--resolve-conflict` dopo la selezione. Puoi ripetere l’opzione per conflitti distinti. La correzione si applica al profilo risolto e non modifica il catalogo. Una scelta non pertinente viene rifiutata. Senza correzioni rimangono i normali controlli.
+
+| Valore | Effetto nella simulazione |
+|---|---|
+| `firmware` | Mantiene G10/G11, disattiva la pulizia e porta la retrazione prima della pulizia al 100%, incluse le impostazioni del filamento attive |
+| `wipe` | Disattiva la retrazione firmware e conserva la pulizia |
+| `relative` | Usa E relativa e corregge maiuscole e minuscole degli azzeramenti al cambio strato |
+| `absolute` | Usa E assoluta e rimuove i soli azzeramenti autonomi di E dai due script di cambio strato |
+| `fan-defaults` | Per le sole velocità oltre il 100% ripristina aspirazione durante e dopo la stampa al 60% e 80%, raffreddamento massimo al 100% |
+| `fan-cap` | Porta al 100% le sole velocità sopra il limite negli stessi tre campi |
+| `cut-default` | Riporta a 18 mm la retrazione della macchina al taglio se supera il massimo |
+| `bed-height` | Usa l’altezza della macchina quando il limite dell’estrusore oltre 1.000 mm la duplica e non esiste un’area distinta |
+| `layer-fit` | Riduce solo le altezze superiori al diametro dell’ugello. Usa il massimo della macchina se applicabile, altrimenti il 75% del diametro rispettando il minimo |
+| `support-current` | In una simulazione con un solo filamento, porta a 0 le sole assegnazioni di supporti e interfacce che richiedono un filamento assente. Lo zero segue il filamento corrente |
+| `bed-first` | Per ciascun piatto con temperatura iniziale non valida, copia la temperatura positiva e valida degli strati successivi dello stesso piatto |
+| `shrink-z-default` | Riporta al 100% la compensazione Z fuori intervallo |
+| `shrink-z-xy` | Copia la compensazione XY valida nel campo Z fuori intervallo |
+
+Gli script iniziali rimangono invariati. Nessuna conversione automatica da PWM a percentuale. Per un valore diverso modifica il singolo campo. Esempio con i profili estratti da OrcaSlicer 2.5.4 per Linux o dai sorgenti della stessa versione.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --center-on-bed \
+  --preset-vendor "$profiles/RH3D.json" \
+  --printer-settings-id 'E3NG v1.2S - 0.4 nozzle' \
+  --resolve-conflict firmware > firmware.simulation.gcode
+
+target/release/examples/inspect fixtures/cube.stl --center-on-bed \
+  --preset-vendor "$profiles/SeeMeCNC.json" \
+  --printer-settings-id 'SeeMeCNC BOSSdelta 500 0521 0.4 nozzle' \
+  --resolve-conflict bed-height > height.simulation.gcode
+```
+
+Vedi [prove delle correzioni, abbinamenti e limiti](docs/verification.md#preferenze-e-conflitti-dei-preset).
+
+`preset_check` accetta una selezione JSON per riga. Senza file di libreria verifica profili piatti. Restituisce gli errori o un riepilogo con il processo selezionato (`print_settings_id`), gli avvisi dei preset, le chiavi inattive, il piatto, il colore, il diametro dell’ugello e l’altezza dello strato. Questo controllo precede l’apertura di una mesh. La [verifica sui profili ufficiali](docs/verification.md#libreria-locale-di-preset) descrive i limiti delle condizioni e il trattamento dei valori per variante.
+
+#### Cataloghi dei produttori e ricerca di profili compatibili
+
+Con i [sorgenti di OrcaSlicer 2.5.4](https://github.com/OrcaSlicer/OrcaSlicer/tree/v2.5.4/resources/profiles) puoi indicare direttamente un catalogo come `resources/profiles/Afinia.json`. Mantieni accanto al file la directory `Afinia/`. Per le basi condivise conserva anche `OrcaFilamentLibrary.json` e la directory omonima. La libreria carica solo i documenti locali indicati negli elenchi di stampanti, processi e filamenti. Ignora URL e immagini. Il formato binario `.opc` resta escluso.
+
+Apri **Libreria di preset locali** e premi **Carica catalogo produttore** a libreria vuota. Puoi poi aggiungere altri file locali. Filtra i nomi per `0.42mm` e scegli il processo Extra Draft. Premi **Cerca compatibili** accanto a **Stampante**. Per la ricerca inversa scegli prima una macchina e usa il pulsante accanto a **Processo** o **Filamento**. Il filtro dei tre elenchi non limita la ricerca di compatibilità.
+
+Per partire da un processo senza selezionare la macchina, premi **Scegli stampante automaticamente**. Il comando sceglie la prima combinazione verificata senza avvisi. Privilegia quelle che conservano il materiale predefinito, poi segue l’ordine alfabetico. Controlla la selezione prima di sostituire la bozza. Se il processo non dichiara una lista o una condizione di compatibilità, usa la selezione manuale.
+
+I risultati mostrano diametro dell’ugello e altezza dello strato. Le combinazioni con conflitti noti o errori vengono escluse. Quelle con avvisi compaiono dopo le altre con l’indicazione **Da verificare**. Passa sul nome per vedere il motivo. Quando il filamento predefinito è incompatibile, **+ filamento** indica una variante compatibile con lo stesso identificativo e tipo. Passa sul nome per vedere quale. Il clic seleziona entrambi i preset senza cambiare la bozza. Un filamento scelto esplicitamente viene sempre mantenuto. Usa **Sostituisci la bozza con i preset scelti** e poi applicala per provare le impostazioni sul modello.
+
+Da CLI, nella radice di RustSlicer, imposta il percorso del catalogo. Puoi ottenere l’elenco, cercare le stampanti per un processo e infine generare una simulazione con la macchina scelta.
+
+```sh
+vendor=/percorso/OrcaSlicer/resources/profiles/Afinia.json
+target/release/examples/preset_check --list-presets --preset-vendor "$vendor"
+echo '{"print_settings_id":"0.42mm Extra Draft @Afinia H+1(HS) 0.6 nozzle"}' |
+  target/release/examples/preset_check --suggest machine --preset-vendor "$vendor"
+target/release/examples/inspect fixtures/cube.stl --center-on-bed \
+  --preset-vendor "$vendor" --printer-settings-id "Afinia H+1(HS) 0.6 nozzle" \
+  --print-settings-id "0.42mm Extra Draft @Afinia H+1(HS) 0.6 nozzle" > draft.simulation.gcode
+```
+
+Per la scelta automatica indica solo il nome del processo ed eventualmente il filamento. La CLI segnala le scelte su stderr. Per modificare anche altri parametri scegli la stampante esplicitamente.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --center-on-bed --preset-vendor "$vendor" \
+  --print-settings-id "0.42mm Extra Draft @Afinia H+1(HS) 0.6 nozzle" \
+  --auto-printer > automatico.simulation.gcode
+```
+
+Con una lista JSON usa ad esempio `echo '{"printer_settings_id":"Workshop 0.4"}' | target/release/examples/preset_check --suggest filament examples/presets.json`. Le ricerche su un solo selettore sono `machine`, `process` e `filament`. Se la risposta per una stampante include `filament` diverso da `null`, passa quel nome a `inspect` con `--filament-settings-id`. Indica solo i selettori nella richiesta. La ricerca sostituisce a turno quello richiesto, conserva le altre scelte e usa i valori predefiniti per i campi omessi. Parte dalle condizioni iniziali del simulatore, senza modifiche alla bozza o geometria del modello. Vedi [verifica dei cataloghi e limiti](docs/verification.md#cataloghi-dei-produttori-e-ricerca).
+
+#### Ricerca congiunta di processo e filamento
+
+Nel pannello **Libreria di preset locali**, scegli la stampante e, se necessario, l’estrusore. Attiva **Includi i filamenti di OrcaFilamentLibrary** per cercare anche nella libreria comune accanto al catalogo del produttore. Premi **Cerca coppie processo e filamento**. Se hai già fissato il processo o il materiale, la ricerca mantiene quella scelta. Per riaprire la ricerca a tutte le alternative, riporta il selettore su **Predefinito**.
+
+Ogni risultato mostra un processo e un filamento verificati insieme. Selezionarlo aggiorna entrambi i campi. La bozza cambia solo premendo **Sostituisci la bozza con i preset scelti**. Verifica la bobina e le temperature suggerite. Un materiale alternativo può avere una formulazione diversa.
+
+```sh
+vendor=/percorso/OrcaSlicer/resources/profiles/Flashforge.json
+echo '{"printer_settings_id":"Flashforge Creator 5 0.25 nozzle","filament_map":[4]}' |
+  target/release/examples/preset_check --suggest combination --shared-filaments --preset-vendor "$vendor"
+
+target/release/examples/inspect fixtures/cube.stl --center-on-bed --shared-filaments \
+  --preset-vendor "$vendor" --printer-settings-id 'Flashforge Creator 5 0.25 nozzle' \
+  --filament-map 4 --print-settings-id '0.12mm Standard @FF C5 0.25 nozzle' \
+  --filament-settings-id 'Generic PLA High Speed @System' > quarto.simulation.gcode
+```
+
+La ricerca propone al massimo una coppia senza avvisi di preset per processo. Se un profilo specifico per la macchina o la sua base diretta usa lo stesso alias, il generico della libreria comune viene escluso. Le opzioni inattive restano elencate dal controllo del profilo. Vedi [criteri, prove e limiti](docs/verification.md#ricerca-congiunta-e-libreria-comune).
+
+#### Nomi storici e filamenti per funzione
+
+Il filtro della libreria cerca anche i nomi precedenti del produttore. Seleziona il risultato con il nome attuale. Per vedere le corrispondenze o verificare una scelta da terminale usa lo stesso catalogo dell’esempio precedente.
+
+```sh
+target/release/examples/preset_check --list-renames --preset-vendor "$vendor"
+echo '{"print_settings_id":"0.42mm Extra Draft Afinia H+1(HS) 0.6 nozzle","printer_settings_id":"Afinia H+1(HS) 0.6 nozzle"}' |
+  target/release/examples/preset_check --preset-vendor "$vendor"
+echo '{"extruder":1,"inner_wall_filament_id":2,"support_filament":0}' |
+  target/release/examples/preset_check
+```
+
+Nel terzo esempio `assignments` indica per la parete interna l’indice configurato 2 e quello usato 1. L’app mostra gli stessi dati in **Filamenti per funzione**. Il simulatore dispone di un solo materiale e segnala gli indici non disponibili. Con le chiavi attuali, 0 eredita il materiale dell’oggetto per pareti, superfici e riempimenti, oppure quello attivo per i supporti. L’indice 1 seleziona esplicitamente il primo materiale.
+
+All’importazione il lettore aggiorna anche le vecchie opzioni e le relative modifiche salvate nel progetto. Per esempio `wall_filament` con valore 1 diventa `outer_wall_filament_id` con valore 0. Se sono presenti entrambi i nomi, prevale il valore della chiave attuale. Vedi [verifiche e limiti](docs/verification.md#nomi-storici-e-filamenti-per-funzione).
+
+### Aggiornare un progetto senza perdere le modifiche locali
+
+Apri [filament-project.json](examples/filament-project.json) con la libreria precedente e scegli **Aggiorna dai preset di sistema**. In alternativa esegui
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --profile examples/filament-project.json --preset-library examples/presets.json --refresh-presets > filamento.simulation.gcode
+```
+
+Il progetto conserva tre pareti, la temperatura dell’ugello di 235 °C dopo il primo strato e la formula del piatto. Il messaggio `M117 Piatto 80 / 75 C` mostra le due temperature del piatto. Le tre voci di `different_settings_to_system` elencano nell’ordine le modifiche a processo, filamento e stampante. Dentro ogni voce separa i nomi con `;`. L’editor aggiorna queste liste quando modifichi una bozza associata ai preset. Senza una lista di modifiche l’aggiornamento mantiene i valori del progetto.
+
+Per passare a un altro modello caricato nella libreria usa **Passa alla stampante compatibile scelta** oppure `--switch-printer "Nome del preset"` al posto di `--refresh-presets`. Il progetto di partenza deve dichiarare la destinazione in `upward_compatible_machine` o indicare il preset di sistema da cui deriva la variante scelta. Il passaggio sostituisce le opzioni della macchina e mantiene le modifiche locali a processo e filamento.
+
+Il campione di colore nel desktop rappresenta una sola bobina. Per visualizzare una sfumatura usa `"filament_multi_colour": ["#2354B8 #A84197 #E87930"]` e `"filament_colour_type": ["0"]`. Usa `["1"]` per le bande. La simulazione gestisce ancora un solo filamento e un solo ugello. Vedi [verifiche e limiti delle assegnazioni](docs/verification.md#progetti-e-compatibilità).
 
 ## API e licenza
 

@@ -10,7 +10,22 @@ fn degrees(u: &mut ui::Ui, value: &mut u16, max: u16) {
 
 pub fn controls(u: &mut ui::Ui, config: &mut Temperature, flavor: Flavor) {
     u.collapsing("Temperature di stampa", |u| {
-        u.checkbox(&mut config.enabled, "Includi nel G-code di simulazione");
+        u.collapsing("Temperature per gli script di cambio strato", |u| {
+            u.small("Lo script può leggere queste temperature anche a riscaldamento disattivato. La temperatura della camera è condivisa con la regolazione automatica.");
+            u.horizontal_wrapped(|u| {
+                u.label("Camera");
+                degrees(u, &mut config.chamber, Temperature::MAX);
+            });
+            u.horizontal_wrapped(|u| {
+                u.label("Minimo della camera");
+                degrees(u, &mut config.chamber_minimum, Temperature::MAX);
+            });
+            u.horizontal_wrapped(|u| {
+                u.label("Transizione vetrosa");
+                u.add(ui::DragValue::new(&mut config.softening).suffix(" °C"));
+            });
+        });
+        u.checkbox(&mut config.enabled, "Riscaldamento automatico nel G-code simulato");
         if !config.enabled {
             return;
         }

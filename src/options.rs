@@ -22,6 +22,12 @@ pub fn set_option(
     };
     let pct = || v.trim_end_matches('%').parse::<f64>().map_err(|_| error());
     let integer = || v.trim_end_matches('%').parse::<u8>().map_err(|_| error());
+    let shell_layers = || {
+        v.parse::<usize>()
+            .ok()
+            .filter(|&n| n <= Process::MAX_SHELL_LAYERS)
+            .ok_or_else(error)
+    };
     let flag = || match v {
         "true" | "1" => Ok(true),
         "false" | "0" => Ok(false),
@@ -33,8 +39,8 @@ pub fn set_option(
         "nozzle_diameter" => w.nozzle = decimal()?,
         "wall_loops" | "walls" => p.walls = integer()?,
         "sparse_infill_density" | "density" => p.density = integer()?,
-        "top_shell_layers" | "top" => p.top = integer()?,
-        "bottom_shell_layers" | "bottom" => p.bottom = integer()?,
+        "top_shell_layers" | "top" => p.top = shell_layers()?,
+        "bottom_shell_layers" | "bottom" => p.bottom = shell_layers()?,
         "infill_direction" | "angle" => p.angle = decimal()?,
         "sparse_infill_pattern" | "pattern" => {
             p.pattern = match v {

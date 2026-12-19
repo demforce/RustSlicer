@@ -212,3 +212,52 @@ impl Paths {
 fn point(x: f64, y: f64) -> Coord {
     Coord { x, y }
 }
+
+impl Paths {
+    // One fixed lattice per object. Support paths never take the model's
+    // multiline, smoothing, adaptive-density or sparse-overlap settings.
+    pub(super) fn support_hexagons(
+        &mut self,
+        area: &Region,
+        center: Coord,
+        direction: f64,
+        bead: f64,
+        spacing: f64,
+    ) -> Result<(), String> {
+        let slice = Slice {
+            pattern: Infill::Honeycomb,
+            optimized: false,
+            direction,
+            bead,
+            count: 1,
+            density: bead / spacing,
+            height: 0.,
+            z: 0.,
+        };
+        let (sin, cos) = (-direction - 90.).to_radians().sin_cos();
+        let rotate = |p: Coord| point(cos * p.x - sin * p.y, sin * p.x + cos * p.y);
+        let pivot = slice.pivot();
+        let origin = center + pivot - rotate(pivot);
+        for poly in area {
+            let Some(rect) = poly.bounding_rect() else {
+                continue;
+            };
+            let Some(bounds) = rect
+                .to_polygon()
+                .map_coords(|p| {
+                    let p = p - origin;
+                    point(cos * p.x + sin * p.y, cos * p.y - sin * p.x)
+                })
+                .bounding_rect()
+            else {
+                continue;
+            };
+            let mut cells = slice.hexagons(bounds, self.remaining.saturating_mul(8).max(2048))?;
+            cells.map_coords_in_place(|p| origin + rotate(p));
+            let clipped = poly.clip(&cells, false);
+            self.group_links(poly, clipped, 1, bead, anchors::Strokes::Support)?
+                .emit_role(self, poly, crate::job::Role::Support)?;
+        }
+        Ok(())
+    }
+}

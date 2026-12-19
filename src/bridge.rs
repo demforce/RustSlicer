@@ -7,11 +7,14 @@ use crate::{
     surface::Surface,
 };
 use geo::{
-    Buffer, Line, MultiPolygon, Polygon,
+    Buffer, Line, MultiPolygon,
     line_intersection::{LineIntersection, line_intersection},
 };
 use rstar::{AABB, RTree, RTreeObject};
 use std::f64::consts::PI;
+
+mod direction;
+pub(crate) use direction::{Contacts, free_axis, minor_axis};
 
 pub(crate) struct Bead {
     pub width: f64,
@@ -342,71 +345,56 @@ pub(crate) fn attached<'a>(
     result
 }
 
-// Average normals of contact edges modulo 180 degrees. Opposing supports
-// reinforce each other. A single supported edge orients a cantilever too.
-pub(crate) struct Contacts(Mask);
-impl Contacts {
-    pub fn new(lower: &MultiPolygon) -> Self {
-        Self(Mask::new(lower))
-    }
-    pub fn angle(&self, polygon: &Polygon) -> f64 {
-        let (mut x, mut y) = (0., 0.);
-        let mut longest = (0., 0.);
-        let mut contacts = 0;
-        let mut unsupported = 0.;
-        let mut free_edge = (0., 0.);
-        for ring in std::iter::once(polygon.exterior()).chain(polygon.interiors()) {
-            for edge in ring.lines() {
-                let d = edge.delta();
-                let len = d.x.hypot(d.y);
-                if len < 1e-6 {
-                    continue;
-                }
-                let normal = (-d.x).atan2(d.y);
-                if len > longest.0 {
-                    longest = (len, normal);
-                }
-                let center = [
-                    (edge.start.x + edge.end.x) * 0.5,
-                    (edge.start.y + edge.end.y) * 0.5,
-                ];
-                if [-0.001, 0.001].into_iter().any(|s| {
-                    self.0
-                        .contains([center[0] + s * d.y / len, center[1] - s * d.x / len])
-                }) {
-                    contacts += 1;
-                    x += len * (2. * normal).cos();
-                    y += len * (2. * normal).sin();
-                } else {
-                    unsupported += len;
-                    if len > free_edge.0 {
-                        free_edge = (len, normal);
-                    }
-                }
-            }
-        }
-        // On a rectangular lip anchored on just one side, running along
-        // the long floating edge avoids more unsupported turns than
-        // running across the two short ends (BridgeDetector.hpp).
-        if contacts == 1
-            && polygon.interiors().is_empty()
-            && crate::walls::box_bounds(polygon.exterior()).is_some()
-            && 2. * free_edge.0 > unsupported + 1e-6
-        {
-            return free_edge.1.to_degrees() + 90.;
-        }
-        if x.hypot(y) < 1e-5 {
-            longest.1.to_degrees()
-        } else {
-            y.atan2(x).to_degrees() * 0.5
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use geo::Rect;
+    use geo::{Polygon, Rect};
+    #[test]
+    fn free_edges_determine_the_angle_of_an_oblique_shelf() {
+        use geo::Rotate;
+        let support = Rect::new((-5., -2.), (0., 10.)).to_polygon();
+        let shelf = Polygon::new(
+            vec![(0., 0.), (10., 4.), (10., 12.), (0., 8.), (0., 0.)].into(),
+            vec![],
+        );
+        let lip = Rect::new((0., 0.), (2., 8.)).to_polygon();
+        for rotation in [0., 32., 90., 151., 270.] {
+            let rotate = |p: &Polygon| p.rotate_around_point(rotation, (0., 0.).into());
+            let contacts = Contacts::new(&MultiPolygon(vec![rotate(&support)]));
+            for (p, reference) in [(&shelf, 0.4f64.atan().to_degrees()), (&lip, 90.)] {
+                let actual = contacts.angle(&rotate(p));
+                assert!(
+                    (actual - rotation - reference).to_radians().sin().abs() < 1e-6,
+                    "got {actual} for {rotation} + {reference}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fully_enclosed_bridge_uses_the_short_axis_of_its_area() {
+        use geo::Rotate;
+        let pocket = Polygon::new(
+            vec![(0., 0.), (10., 0.), (10., 2.), (7., 4.), (0., 4.), (0., 0.)].into(),
+            vec![],
+        );
+        let angle = |p: &Polygon| {
+            let ring = Polygon::new(
+                Rect::new((-30., -30.), (30., 30.))
+                    .to_polygon()
+                    .exterior()
+                    .clone(),
+                vec![p.exterior().clone()],
+            );
+            Contacts::new(&MultiPolygon(vec![ring])).angle(p)
+        };
+        let axis = angle(&pocket);
+        assert!(axis.to_radians().cos().abs() < 0.1);
+        assert!((axis.to_radians().cos()).abs() > 0.01);
+        let turned = angle(&pocket.rotate_around_point(33., (0., 0.).into()));
+        assert!((turned - axis - 33.).to_radians().sin().abs() < 1e-6);
+    }
+
     fn wall() -> Move {
         Move {
             role: Role::OuterWall,
@@ -415,6 +403,7 @@ mod tests {
             width: 0.4,
             extrude: true,
             internal_travel: false,
+            filament: 0,
             starts_path: false,
             material_right: false,
             small_perimeter: false,

@@ -1,6 +1,7 @@
 use super::{Adhesion, Brim, LIMIT, Motion, Region, Settings, perimeter};
 use geo::{
     Area, BooleanOps, BoundingRect, Buffer, Centroid, LineString, MultiPolygon, Polygon, Simplify,
+    Validation,
     algorithm::{
         bool_ops::unary_union,
         orient::{Direction, Orient},
@@ -159,6 +160,19 @@ pub(super) fn loops(
         }
         // Opening removes slivers too narrow to carry the next pair of
         // lines. Each pass visits both boundaries of the remaining band.
+        // Repeated round joins multiply nearly collinear points, notably
+        // on wide brims printed with a 0.2 mm nozzle. Bound the error
+        // accumulated across a band well below the output simplification.
+        if area.iter().any(|p| {
+            std::iter::once(p.exterior())
+                .chain(p.interiors())
+                .any(|r| r.0.len() > 512)
+        }) {
+            let reduced = area.simplify(0.00005);
+            if reduced.is_valid() {
+                area = reduced;
+            }
+        }
         area = area.buffer(-pitch * 1.3).buffer(pitch * 0.3);
     }
     loops.sort_by_cached_key(|ring| std::cmp::Reverse((perimeter(ring) * 1e6) as u64));

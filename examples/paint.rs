@@ -1,6 +1,6 @@
-//! Create or edit seam annotations from circular strokes in an orthographic
+//! Create or edit seam and support annotations from circular strokes in an orthographic
 //! projection. Face IDs are one-based in the source mesh. Output is JSON or a new 3MF.
-use orca_rust_core::mesh::{Model, SeamBrush, SeamPaint};
+use orca_rust_core::mesh::{Model, PaintTarget, SeamBrush, SeamPaint};
 use std::{io::Read, path::Path};
 
 fn run() -> Result<(), String> {
@@ -22,6 +22,7 @@ fn run() -> Result<(), String> {
         position,
     } = Model::from_bytes(&data)?;
     let mut export = None;
+    let mut target = PaintTarget::Seam;
     let mut axes = [0, 2];
     for flag in args {
         let (key, value) = flag
@@ -44,9 +45,22 @@ fn run() -> Result<(), String> {
                 };
                 continue;
             }
-            "--seam-paint" => {
-                let paint = mesh.read_seam_paint(Path::new(value))?;
-                mesh.set_seam_paint(paint)?;
+            "--target" => {
+                target = match value {
+                    "seam" => PaintTarget::Seam,
+                    "supports" => PaintTarget::Support,
+                    _ => return Err("Scegli seam o supports.".into()),
+                };
+                continue;
+            }
+            "--seam-paint" | "--support-paint" => {
+                target = if key == "--support-paint" {
+                    PaintTarget::Support
+                } else {
+                    PaintTarget::Seam
+                };
+                let paint = mesh.read_facet_paint(target, Path::new(value))?;
+                mesh.set_facet_paint(target, paint)?;
                 continue;
             }
             "--enforce" => SeamPaint::Enforced,
@@ -78,14 +92,16 @@ fn run() -> Result<(), String> {
         if faces.is_empty() {
             return Err("Indica almeno una faccia a partire da 1.".into());
         }
-        if let Some(map) = mesh.paint_stroke(brush, faces, |p| axes.map(|i| p[i]), |_, _| true)? {
-            mesh.set_seam_paint(map)?;
+        if let Some(map) =
+            mesh.facet_stroke(target, brush, faces, |p| axes.map(|i| p[i]), |_, _| true)?
+        {
+            mesh.set_facet_paint(target, map)?;
         }
     }
     if let Some(path) = export {
         return mesh.save_3mf(Path::new(&path), pose, position.unwrap_or_default());
     }
-    println!("{}", mesh.seam_paint_json());
+    println!("{}", mesh.facet_paint_json(target));
     Ok(())
 }
 

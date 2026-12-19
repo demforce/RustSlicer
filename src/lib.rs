@@ -1,5 +1,6 @@
 pub mod adhesion;
 pub mod bed;
+pub mod belt;
 mod bridge;
 pub mod contour;
 pub mod cooling;

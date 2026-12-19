@@ -9,7 +9,24 @@ pub use brush::SeamBrush;
 pub(super) const MAX_NODES: usize = 1_000_000;
 const MAX_DEPTH: usize = 24;
 const INVALID: &str = "Codice di pittura non valido.";
-const TOO_LARGE: &str = "Suddivisione troppo complessa per la pittura delle giunzioni.";
+const TOO_LARGE: &str = "Suddivisione troppo complessa per la pittura delle facce.";
+
+/// Independent Orca annotation streams with the same triangle subdivision format.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaintTarget {
+    #[default]
+    Seam,
+    Support,
+}
+
+impl PaintTarget {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Seam => "paint_seam",
+            Self::Support => "paint_supports",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SeamPaint {
@@ -106,7 +123,7 @@ impl Node {
 
 // One split bisects the edge opposite the special vertex. Two splits
 // leave that edge intact. The four-way case has a central triangle.
-fn divide(mut t: Triangle, code: u8) -> [Triangle; 4] {
+pub(super) fn divide(mut t: Triangle, code: u8) -> [Triangle; 4] {
     t.rotate_left((code >> 2) as usize);
     let [a, b, c] = t;
     let [ab, bc, ca] =
@@ -139,6 +156,23 @@ impl From<Vec<SeamPaint>> for SeamMap {
 }
 
 impl SeamMap {
+    pub fn labels(&self) -> &[SeamPaint] {
+        &self.colors
+    }
+    pub(super) fn append_at(
+        &mut self,
+        source: &Self,
+        offset: usize,
+        count: usize,
+    ) -> Result<(), String> {
+        for face in 0..source.colors.len() {
+            if source.uniform(face) != Some(SeamPaint::Clear) {
+                self.put(offset + face, source.root(face), count)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn write_code(&self, face: usize, out: &mut String) {
         self.root(face).write(out)
     }
@@ -209,18 +243,49 @@ impl Mesh {
         &self.paint
     }
 
-    pub fn visit_seam_face(&self, face: usize, mut visitor: impl FnMut(Triangle, SeamPaint)) {
+    pub fn facet_map(&self, target: PaintTarget) -> &SeamMap {
+        match target {
+            PaintTarget::Seam => &self.paint,
+            PaintTarget::Support => &self.supports,
+        }
+    }
+
+    fn facet_map_mut(&mut self, target: PaintTarget) -> &mut SeamMap {
+        match target {
+            PaintTarget::Seam => &mut self.paint,
+            PaintTarget::Support => &mut self.supports,
+        }
+    }
+
+    pub fn visit_seam_face(&self, face: usize, visitor: impl FnMut(Triangle, SeamPaint)) {
+        self.visit_painted_face(PaintTarget::Seam, face, visitor);
+    }
+
+    pub fn visit_painted_face(
+        &self,
+        target: PaintTarget,
+        face: usize,
+        mut visitor: impl FnMut(Triangle, SeamPaint),
+    ) {
         if let Some(&t) = self.faces.get(face) {
-            self.paint.root(face).visit(t, &mut visitor);
+            self.facet_map(target).root(face).visit(t, &mut visitor);
         }
     }
 
     pub fn set_seam_paint(&mut self, paint: impl Into<SeamMap>) -> Result<(), String> {
+        self.set_facet_paint(PaintTarget::Seam, paint)
+    }
+
+    pub fn set_facet_paint(
+        &mut self,
+        target: PaintTarget,
+        paint: impl Into<SeamMap>,
+    ) -> Result<(), String> {
         let paint = paint.into();
         if !paint.colors.is_empty() && paint.colors.len() != self.face_count() {
             return Err("Numero di facce incompatibile con il modello.".into());
         }
-        self.paint =
+        *self.facet_map_mut(target) =
             if paint.detail.is_empty() && paint.colors.iter().all(|&p| p == SeamPaint::Clear) {
                 SeamMap::default()
             } else {
@@ -230,13 +295,24 @@ impl Mesh {
     }
 
     pub fn paint_face(&mut self, face: usize, color: SeamPaint) -> Result<(), String> {
+        self.paint_facet(PaintTarget::Seam, face, color)
+    }
+
+    pub fn paint_facet(
+        &mut self,
+        target: PaintTarget,
+        face: usize,
+        color: SeamPaint,
+    ) -> Result<(), String> {
         if face >= self.face_count() {
             return Err("Indice della faccia fuori dai limiti del modello.".into());
         }
-        if self.paint.uniform(face) == Some(color) {
+        if self.facet_map(target).uniform(face) == Some(color) {
             return Ok(());
         }
-        self.paint.put(face, Node::Leaf(color), self.face_count())
+        let count = self.face_count();
+        self.facet_map_mut(target)
+            .put(face, Node::Leaf(color), count)
     }
 
     // FNV-1a detects accidental attachment to another mesh with the same
@@ -256,14 +332,23 @@ impl Mesh {
 
     /// Concatenate the self-delimiting Orca paint_seam codes in STL order.
     pub fn seam_paint_json(&self) -> String {
-        let mut codes = String::with_capacity(self.face_count() + self.paint.extra);
+        self.facet_paint_json(PaintTarget::Seam)
+    }
+
+    pub fn facet_paint_json(&self, target: PaintTarget) -> String {
+        let map = self.facet_map(target);
+        let mut codes = String::with_capacity(self.face_count() + map.extra);
         for i in 0..self.face_count() {
-            self.paint.write_code(i, &mut codes);
+            map.write_code(i, &mut codes);
         }
-        serde_json::json!({"stl_fnv64":self.signature(),"paint_seam":codes}).to_string()
+        serde_json::json!({"stl_fnv64":self.signature(),(target.key()):codes}).to_string()
     }
 
     pub fn read_seam_paint(&self, path: &Path) -> Result<SeamMap, String> {
+        self.read_facet_paint(PaintTarget::Seam, path)
+    }
+
+    pub fn read_facet_paint(&self, target: PaintTarget, path: &Path) -> Result<SeamMap, String> {
         const LIMIT: u64 = 1 << 20;
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         if !file.metadata().map_err(|e| e.to_string())?.is_file() {
@@ -276,12 +361,18 @@ impl Mesh {
         if data.len() as u64 > LIMIT {
             return Err("Il file di pittura supera 1 MiB.".into());
         }
-        self.decode_seam_paint(&data)
+        self.decode_facet_paint(target, &data)
     }
 
     pub fn decode_seam_paint(&self, data: &[u8]) -> Result<SeamMap, String> {
+        self.decode_facet_paint(PaintTarget::Seam, data)
+    }
+
+    pub fn decode_facet_paint(&self, target: PaintTarget, data: &[u8]) -> Result<SeamMap, String> {
         let json: serde_json::Value = serde_json::from_slice(data).map_err(|e| e.to_string())?;
-        let codes = json["paint_seam"].as_str().ok_or("Manca paint_seam.")?;
+        let codes = json[target.key()]
+            .as_str()
+            .ok_or_else(|| format!("Manca {}.", target.key()))?;
         if codes.len() < self.face_count() || json["stl_fnv64"] != self.signature() {
             return Err(
                 "La pittura appartiene a un altro modello o a un diverso ordine delle facce."

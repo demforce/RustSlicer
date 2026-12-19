@@ -1,0 +1,19 @@
+{
+  "printer_model": "Core One",
+  "printer_structure": "corexy",
+  "printer_settings_id": "Core One 0.4",
+  "print_settings_id": "Quality 0.20",
+  "filament_type": ["PETG"],
+  "filament_settings_id": ["PETG Blue"],
+  "filament_vendor": ["Generic"],
+  "filament_colour": ["#287FC6"],
+  "nozzle_type": ["hardened_steel"],
+  "required_nozzle_HRC": ["45"],
+  "nozzle_temperature_range_low": ["220"],
+  "nozzle_temperature_range_high": ["260"],
+  "nozzle_temperature_initial_layer": ["250"],
+  "nozzle_temperature": ["240"],
+  "filament_dev_chamber_drying_bed_temperature": ["65"],
+  "filament_dev_chamber_drying_time": ["6"],
+  "layer_change_gcode": "{if layer_num == 1 && filament_type[0] == \"PETG\"}\nM117 {printer_model} {filament_type[0]} {filament_colour[0]}\n{endif}"
+}

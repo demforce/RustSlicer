@@ -1,3 +1,4 @@
+pub mod plate;
 use orca_rust_core::{
     adhesion::Adhesion,
     cooling::Cooling,
@@ -6,7 +7,7 @@ use orca_rust_core::{
     flow::{Pressure, SmallArea},
     job::{Job, Process, Settings, gcode::Gcode},
     material::Material,
-    mesh::{Mesh, Model, Pose, SeamBox, SeamMap, SeamPaint},
+    mesh::{FilamentMap, Mesh, Model, PaintTarget, Pose, SeamBox, SeamMap, SeamPaint},
     profile::{Motion, Profile},
     rates::{Rates, Volumetric},
     slice::LayerHeights,
@@ -91,10 +92,16 @@ impl Session {
         &self.motion.bed
     }
     pub fn arranged_position(&self) -> Option<[f64; 2]> {
-        Some(
-            self.motion
-                .arranged_position(self.mesh()?, self.settings.volume),
+        self.try_arranged_position().ok()
+    }
+    pub fn try_arranged_position(&self) -> Result<[f64; 2], String> {
+        self.motion.try_arranged_position(
+            self.mesh().ok_or("Apri prima un modello.")?,
+            self.settings.volume,
         )
+    }
+    pub fn wrapping_active(&self) -> bool {
+        self.motion.wrapping_enabled() && self.bed().wrapping_area().is_some()
     }
     pub fn centered_position(&self) -> Option<[f64; 2]> {
         Some(self.bed().centered(
@@ -126,6 +133,16 @@ impl Session {
     }
     pub fn material(&self) -> Material {
         self.motion.material
+    }
+    pub fn profile_details(&self) -> &orca_rust_core::profile::Details {
+        &self.motion.details
+    }
+    pub fn filament_vendor(&self) -> &str {
+        &self.motion.filament_vendor
+    }
+    pub fn set_filament_vendor(&mut self, name: &str) {
+        self.motion.filament_vendor = name.into();
+        self.job = None;
     }
     pub fn filament_diameter(&self) -> f64 {
         self.motion.filament_diameter
@@ -291,11 +308,48 @@ impl Session {
             volume: self.default_volume,
             ..self.settings
         };
-        let (motion, ignored) = profile.apply(&mut settings, &mut self.process, &mut self.walls)?;
+        let (mut process, mut walls) = (self.process, self.walls);
+        let (motion, ignored) = profile.apply(&mut settings, &mut process, &mut walls)?;
+        if motion.details.manual_filament_conflict() {
+            return Err(
+                "filament_printable: il materiale non è assegnabile all’estrusore 1.".into(),
+            );
+        }
+        self.process = process;
+        self.walls = walls;
         self.settings = settings;
         self.motion = motion;
         self.job = None;
         Ok(ignored)
+    }
+    /// Slice a row of copies without invalidating the single-model preview.
+    pub fn copies(
+        &self,
+        profile: &Profile,
+        count: usize,
+        step: [f64; 2],
+    ) -> Result<(orca_rust_core::job::plate::Plate, Vec<String>), String> {
+        use orca_rust_core::job::plate::{Instance, Plate};
+        if !(2..=64).contains(&count) {
+            return Err("Scegli da 2 a 64 copie.".into());
+        }
+        let mesh = self.mesh().ok_or("Apri prima un modello STL o 3MF.")?;
+        let mut settings = Settings {
+            volume: self.default_volume,
+            ..self.settings
+        };
+        let (mut process, mut walls) = (self.process, self.walls);
+        let (motion, ignored) = profile.apply(&mut settings, &mut process, &mut walls)?;
+        if motion.details.manual_filament_conflict() {
+            return Err("Filamento incompatibile con l’estrusore 1.".into());
+        }
+        let parts: Vec<_> = (0..count)
+            .map(|i| Instance {
+                mesh,
+                position: std::array::from_fn(|k| settings.position[k] + step[k] * i as f64),
+            })
+            .collect();
+        Plate::prepare(&parts, settings, process, walls, motion).map(|plate| (plate, ignored))
     }
     pub fn prepare(&mut self) -> Result<(), String> {
         self.job = None;
@@ -326,28 +380,55 @@ impl Session {
         Ok(())
     }
     pub fn paint_face(&mut self, face: usize, color: SeamPaint) -> Result<(), String> {
+        self.paint_facet(PaintTarget::Seam, face, color)
+    }
+    pub fn paint_facet(
+        &mut self,
+        target: PaintTarget,
+        face: usize,
+        color: SeamPaint,
+    ) -> Result<(), String> {
         let mesh = self
             .mesh
             .as_mut()
             .ok_or("Apri prima un modello STL o 3MF.")?;
-        if mesh.seam_map().uniform(face) == Some(color) && face < mesh.face_count() {
+        if mesh.facet_map(target).uniform(face) == Some(color) && face < mesh.face_count() {
             return Ok(());
         }
-        mesh.paint_face(face, color)?;
+        mesh.paint_facet(target, face, color)?;
         if let Some(placed) = &mut self.placed {
-            placed.paint_face(face, color)?;
+            placed.paint_facet(target, face, color)?;
+        }
+        self.job = None;
+        Ok(())
+    }
+    pub fn set_filament_paint(&mut self, paint: FilamentMap) -> Result<(), String> {
+        let mesh = self
+            .mesh
+            .as_mut()
+            .ok_or("Apri prima un modello STL o 3MF.")?;
+        mesh.set_filament_paint(paint)?;
+        if let Some(placed) = &mut self.placed {
+            placed.set_filament_paint(mesh.filament_map().clone())?;
         }
         self.job = None;
         Ok(())
     }
     pub fn set_seam_paint(&mut self, paint: impl Into<SeamMap>) -> Result<(), String> {
+        self.set_facet_paint(PaintTarget::Seam, paint)
+    }
+    pub fn set_facet_paint(
+        &mut self,
+        target: PaintTarget,
+        paint: impl Into<SeamMap>,
+    ) -> Result<(), String> {
         let mesh = self
             .mesh
             .as_mut()
             .ok_or("Apri prima un modello STL o 3MF.")?;
-        mesh.set_seam_paint(paint)?;
+        mesh.set_facet_paint(target, paint)?;
         if let Some(placed) = &mut self.placed {
-            placed.set_seam_paint(mesh.seam_map().clone())?;
+            placed.set_facet_paint(target, mesh.facet_map(target).clone())?;
         }
         self.job = None;
         Ok(())

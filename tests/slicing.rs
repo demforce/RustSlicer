@@ -108,8 +108,41 @@ fn invalid_slice_and_output_options_are_rejected() {
         r#"{"z_offset":"NaN"}"#,
         r#"{"use_relative_e_distances":2}"#,
         r#"{"gcode_comments":"maybe"}"#,
+        r#"{"gcode_add_line_number":2}"#,
         r#"{"high_precision_gcode":"nil"}"#,
     ] {
         assert!(slice(profile).is_err(), "{profile}");
     }
+}
+
+#[test]
+fn numbering_covers_every_line_after_formatting_and_scripts() {
+    let mut profile = serde_json::json!({
+        "high_precision_gcode": true,
+        "gcode_comments": 1,
+        "layer_change_gcode": "; TEST [layer_num]\nM117 Livello [layer_num]",
+        "gcode_label_objects": 1,
+        "filament_density": 1.24
+    });
+    let original = slice(&profile.to_string()).unwrap().simulation_gcode();
+    assert!(original.contains("M117 Livello"));
+    assert!(original.contains("; total filament used [g]"));
+    for enabled in [serde_json::json!(true), serde_json::json!("1")] {
+        profile["gcode_add_line_number"] = enabled;
+        let code = slice(&profile.to_string()).unwrap().simulation_gcode();
+        assert!(code.starts_with("N1 ; SIMULATION ONLY - NOT FOR PRINTERS\n"));
+        assert_eq!(original.lines().count(), code.lines().count());
+        for (i, (a, b)) in original
+            .split_inclusive('\n')
+            .zip(code.split_inclusive('\n'))
+            .enumerate()
+        {
+            assert_eq!(b, format!("N{} {a}", i + 1));
+        }
+    }
+    profile["gcode_add_line_number"] = serde_json::json!(false);
+    assert_eq!(
+        slice(&profile.to_string()).unwrap().simulation_gcode(),
+        original
+    );
 }

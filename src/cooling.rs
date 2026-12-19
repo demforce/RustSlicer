@@ -28,6 +28,11 @@ pub struct Cooling {
     pub ironing: i16,
     pub auxiliary: bool,
     pub auxiliary_speed: u8,
+    /// Used by layer-change templates. The default cooling schedule
+    /// keeps using off_layers and the constant auxiliary_speed.
+    pub auxiliary_first_layers: usize,
+    pub auxiliary_first_speed: f64,
+    pub auxiliary_full_layer: usize,
     pub filtration: bool,
     pub filter: bool,
     pub during: bool,
@@ -64,6 +69,9 @@ impl Default for Cooling {
             ironing: -1,
             auxiliary: false,
             auxiliary_speed: 0,
+            auxiliary_first_layers: 1,
+            auxiliary_first_speed: 0.,
+            auxiliary_full_layer: 0,
             filtration: true,
             filter: false,
             during: true,
@@ -102,6 +110,9 @@ impl Cooling {
         "ironing_fan_speed",
         "auxiliary_fan",
         "additional_cooling_fan_speed",
+        "first_x_layer_fan_speed",
+        "close_additional_fan_first_x_layers",
+        "additional_fan_full_speed_layer",
         "support_air_filtration",
         "activate_air_filtration",
         "activate_air_filtration_during_print",
@@ -111,21 +122,34 @@ impl Cooling {
     ];
 
     pub(crate) fn validate(&self) -> Result<(), String> {
+        for (key, value) in [
+            ("fan_min_speed", self.min),
+            ("fan_max_speed", self.max),
+            (
+                "during_print_exhaust_fan_speed",
+                f64::from(self.during_speed),
+            ),
+            (
+                "complete_print_exhaust_fan_speed",
+                f64::from(self.after_speed),
+            ),
+            ("part_cooling_fan_min_pwm", f64::from(self.min_pwm)),
+            ("overhang_fan_speed", f64::from(self.overhang)),
+            (
+                "additional_cooling_fan_speed",
+                f64::from(self.auxiliary_speed),
+            ),
+            ("first_x_layer_fan_speed", self.auxiliary_first_speed),
+        ] {
+            if !(0.0..=100.).contains(&value) {
+                return Err(format!(
+                    "{key}: {value} fuori intervallo. Specifica una percentuale da 0 a 100."
+                ));
+            }
+        }
         if [self.first, self.internal, self.interface, self.ironing]
             .iter()
             .any(|v| !(-1..=100).contains(v))
-            || [
-                self.min_pwm,
-                self.overhang,
-                self.auxiliary_speed,
-                self.during_speed,
-                self.after_speed,
-            ]
-            .iter()
-            .any(|&v| v > 100)
-            || [self.min, self.max]
-                .iter()
-                .any(|v| !(0.0..=100.).contains(v))
             || [self.seconds, self.fan_seconds]
                 .iter()
                 .any(|v| !(0.0..=1000.).contains(v))
@@ -133,6 +157,8 @@ impl Cooling {
             || !self.advance.is_finite()
             || !self.kickstart.is_finite()
             || self.kickstart < 0.
+            || self.auxiliary_first_layers > 1000
+            || self.auxiliary_full_layer > 1000
             || self.off_layers > 1000
             || self.full_layer > 1000
             || !Self::THRESHOLDS.contains(&self.threshold)
@@ -182,6 +208,18 @@ impl Cooling {
                 self.interface = value.parse().map_err(|_| invalid())?
             }
             "ironing_fan_speed" => self.ironing = value.parse().map_err(|_| invalid())?,
+            "first_x_layer_fan_speed" => {
+                self.auxiliary_first_speed = value.parse().map_err(|_| invalid())?;
+                return Ok(());
+            }
+            "close_additional_fan_first_x_layers" => {
+                self.auxiliary_first_layers = value.parse().map_err(|_| invalid())?;
+                return Ok(());
+            }
+            "additional_fan_full_speed_layer" => {
+                self.auxiliary_full_layer = value.parse().map_err(|_| invalid())?;
+                return Ok(());
+            }
             "auxiliary_fan" => self.auxiliary = flag()?,
             "additional_cooling_fan_speed" => {
                 self.auxiliary_speed = value.parse().map_err(|_| invalid())?

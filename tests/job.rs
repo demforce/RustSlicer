@@ -192,8 +192,14 @@ fn rejects_bad_process_settings() {
             angle: f64::NAN,
             ..p
         },
-        Process { bottom: 21, ..p },
-        Process { top: 21, ..p },
+        Process {
+            bottom: Process::MAX_SHELL_LAYERS + 1,
+            ..p
+        },
+        Process {
+            top: Process::MAX_SHELL_LAYERS + 1,
+            ..p
+        },
     ] {
         assert!(Job::prepare_with(&stock(1., false), SETTINGS, bad).is_err());
     }
@@ -249,4 +255,66 @@ fn export_uses_rounded_bead_area_and_actual_layer_thickness() {
         let filament = std::f64::consts::PI * 0.875_f64.powi(2);
         assert!((e - 7.6 * area / filament).abs() < 1e-7);
     }
+}
+
+#[test]
+fn shell_depth_beyond_a_byte_keeps_the_exact_sparse_boundary() {
+    let mesh = stock(54., false);
+    for (top, bottom) in [(0, 257), (257, 0), (0, 999), (Process::MAX_SHELL_LAYERS, 0)] {
+        let p = Process {
+            density: 0,
+            top,
+            bottom,
+            ..Default::default()
+        };
+        let job = Job::prepare_with(&mesh, SETTINGS, p).unwrap();
+        let layers = job.layers();
+        assert_eq!(layers.len(), 270);
+        for (i, layer) in layers.iter().enumerate() {
+            // On a hollow part the first roof layer bridges the void.
+            // Orca anchors it with one support ring on the preceding layer.
+            let has = |role| layer.moves.iter().any(|m| m.extrude && m.role == role);
+            if top > 0 && i + top + 1 == layers.len() {
+                let length: f64 = layer
+                    .moves
+                    .iter()
+                    .filter(|m| m.role == Role::Solid)
+                    .map(|m| (m.to[0] - m.from[0]).hypot(m.to[1] - m.from[1]))
+                    .sum();
+                assert!((24.0..32.0).contains(&length), "support ring {length}");
+            } else if top > 0 && i + top == layers.len() {
+                assert!(has(Role::InternalBridge));
+            } else {
+                assert_eq!(
+                    [Role::Solid, Role::Top, Role::Bottom, Role::InternalBridge]
+                        .into_iter()
+                        .any(has),
+                    i < bottom || i + top >= layers.len(),
+                    "layer {i}, top {top}, bottom {bottom}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn overlapping_deep_shells_never_double_fill_the_center() {
+    let mesh = stock(8., false);
+    let slice = |top, bottom| {
+        Job::prepare_with(
+            &mesh,
+            SETTINGS,
+            Process {
+                density: 15,
+                top,
+                bottom,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let overlap = slice(21, 30);
+    let full = slice(999, 999);
+    assert_eq!(overlap.distance(Role::Sparse), 0.);
+    assert_eq!(overlap.simulation_gcode(), full.simulation_gcode());
 }

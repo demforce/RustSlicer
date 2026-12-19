@@ -36,7 +36,8 @@ impl Plan {
         let adhesion = motion.adhesion;
         let mut first = usize::MAX;
         if motion.vase.enabled {
-            first = usize::from(p.bottom)
+            first = p
+                .bottom
                 .max(usize::from(adhesion.height))
                 .max(adhesion.skirt_layers())
                 .max(usize::from(adhesion.brim != Brim::Off));

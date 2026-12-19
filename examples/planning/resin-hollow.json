@@ -1,0 +1,11 @@
+{
+  "printer_technology": "SLA",
+  "initial_layer_height": 0.1,
+  "layer_height": 0.1,
+  "supports_enable": false,
+  "pad_enable": false,
+  "hollowing_enable": true,
+  "hollowing_min_thickness": 1.5,
+  "hollowing_quality": 0.5,
+  "hollowing_closing_distance": 0.5
+}

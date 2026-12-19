@@ -96,6 +96,8 @@ impl Model {
             digits: super::paint::MAX_NODES,
             faces: Vec::new(),
             paint: Vec::new(),
+            supports: Vec::new(),
+            colors: super::FilamentMap::default(),
             boxes: Vec::new(),
         };
         scene.visit(&item, transform, 0)?;
@@ -107,11 +109,17 @@ impl Model {
             mesh.set_object_name(&label);
         }
         mesh.set_seam_boxes(&scene.boxes)?;
-        let mut paint = SeamMap::default();
-        for (face, code) in scene.paint {
-            paint.set_code(face, &code, mesh.face_count())?;
+        for (target, codes) in [
+            (super::PaintTarget::Seam, scene.paint),
+            (super::PaintTarget::Support, scene.supports),
+        ] {
+            let mut paint = SeamMap::default();
+            for (face, code) in codes {
+                paint.set_code(face, &code, mesh.face_count())?;
+            }
+            mesh.set_facet_paint(target, paint)?;
         }
-        mesh.set_seam_paint(paint)?;
+        mesh.set_filament_paint(scene.colors)?;
         if let Some(hint) = editable {
             return Ok(Self {
                 mesh,
@@ -157,6 +165,8 @@ struct Scene<'a> {
     digits: usize,
     faces: Vec<Triangle>,
     paint: Vec<(usize, String)>,
+    supports: Vec<(usize, String)>,
+    colors: super::FilamentMap,
     boxes: Vec<SeamBox>,
 }
 
@@ -205,12 +215,24 @@ impl Scene<'_> {
             self.boxes
                 .push(settings::seam_box(faces.collect(), target)?);
         } else {
-            for (i, code) in &part.paint {
+            for (source, dest) in [
+                (&part.paint, &mut self.paint),
+                (&part.supports, &mut self.supports),
+            ] {
+                for (i, code) in source {
+                    self.digits = self
+                        .digits
+                        .checked_sub(code.len())
+                        .ok_or("Pittura 3MF troppo complessa.")?;
+                    dest.push((self.faces.len() + i, code.clone()));
+                }
+            }
+            for (i, code) in &part.colors {
                 self.digits = self
                     .digits
                     .checked_sub(code.len())
                     .ok_or("Pittura 3MF troppo complessa.")?;
-                self.paint.push((self.faces.len() + i, code.clone()));
+                self.colors.set_code(self.faces.len() + i, code)?;
             }
             self.faces.extend(faces);
         }

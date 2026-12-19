@@ -90,6 +90,17 @@ impl Start {
     }
 }
 
+// Rotate a closed extrusion without detaching the width of a segment
+// from its endpoints. A cut inside an edge splits its bead in two.
+pub(super) fn cut_nearest(path: &mut Track, target: Point2) {
+    debug_assert!(path.closed());
+    let split = project(path, target).insert(path);
+    let n = path.widths.len();
+    path.points[..n].rotate_left(split);
+    path.widths.rotate_left(split);
+    path.points[n] = path.points[0];
+}
+
 pub(super) fn project(path: &Track, target: Point2) -> Start {
     path.points
         .windows(2)
@@ -305,6 +316,55 @@ fn align_frame(layers: &mut [Vec<Ring>]) -> bool {
 }
 
 impl Ring<'_> {
+    // SeamPlacer assesses support independently of overhang flow and speed.
+    // Measure the bead against a 45 degree slope on the previous section.
+    // Prefer supported corners even in rear/nearest mode, but allow a seam
+    // string to follow a neighbouring vertex within 10% of one bead.
+    fn prefer_support(&mut self, lower: &crate::bridge::Mask, height: f64, mode: Seam) {
+        let start = self.chosen();
+        let overhang =
+            |point, width: f64| (lower.signed_distance(point) + 0.65 * width - height).max(0.);
+        let current = overhang(start.point, self.path.widths[start.edge]);
+        if mode != Seam::Nearest && current == 0. {
+            return;
+        }
+        let distances: Vec<_> = self
+            .path
+            .widths
+            .iter()
+            .enumerate()
+            .map(|(i, &width)| overhang(self.path.points[i], width))
+            .collect();
+        let best = distances.iter().copied().fold(f64::INFINITY, f64::min);
+        if !best.is_finite() {
+            return;
+        }
+        if mode == Seam::Nearest {
+            // The entry position is only known at emission time.
+            for (i, (c, d)) in self.candidates.iter_mut().zip(distances).enumerate() {
+                if d - best > 0.1 * self.path.widths[i] {
+                    c.cost = f64::INFINITY;
+                } else {
+                    c.cost += d - best;
+                }
+            }
+        } else if current - best > 0.1 * self.path.widths[start.edge] {
+            let rank = |i: usize| {
+                (
+                    (self.candidates[i].cost * 1e6).round(),
+                    -self.path.points[i][1],
+                    length(start.point, self.path.points[i]),
+                )
+            };
+            if let Some(i) = (0..distances.len())
+                .filter(|&i| distances[i] <= best + 1e-6)
+                .min_by(|&a, &b| rank(a).partial_cmp(&rank(b)).unwrap())
+            {
+                self.start = Some(Start::vertex(self.path, i));
+            }
+        }
+    }
+
     fn choose(&mut self, center: Option<Point2>, rear: bool, prefer_left: bool) {
         let points = &self.path.points;
         // Allow a ray of uncertainty on each side of the corner. Prefer
@@ -404,6 +464,19 @@ pub(crate) struct Plan {
 impl Plan {
     pub fn same(&self, a: usize, b: usize) -> bool {
         self.layers.get(a) == self.layers.get(b)
+    }
+
+    pub(super) fn single_entry(&self, band: &Band, from: Point2) -> Option<Point2> {
+        let [walls] = band.section.walls.as_slice() else {
+            return None;
+        };
+        let [wall] = walls.as_slice() else {
+            return None;
+        };
+        if !self.pins.is_empty() || !wall.closed() || band.section.options.fuzzy.enabled() {
+            return None;
+        }
+        self.lookup(band, 0, wall, from).map(|start| start.point)
     }
 
     pub(super) fn pinned(&self, depth: usize, path: &Track) -> bool {
@@ -566,6 +639,19 @@ impl Plan {
                 twisted,
                 uniform_frame && thin_frame,
             );
+        }
+        // An unsupported corner on the underside of a ledge must not pull
+        // the aligned seam away from the preferred cut on the entire roof.
+        for (z, rings) in layers.iter_mut().enumerate().skip(1) {
+            let band = &bands[z];
+            let lower = bands[z - 1].section.outline();
+            let current = band.section.outline();
+            if !rings.is_empty() && !std::ptr::eq(lower, current) && lower != current {
+                let support = crate::bridge::Mask::new(lower);
+                for ring in rings {
+                    ring.prefer_support(&support, band.thickness, mode);
+                }
+            }
         }
         Self {
             pins: Default::default(),
@@ -839,5 +925,10 @@ mod tests {
         assert_eq!(path.length(), 6.);
         // At a micron from the endpoint use the vertex, even on the wrap.
         assert_eq!(project(&path, [0., 0.001]).edge, 0);
+        cut_nearest(&mut path, [3., 0.5]);
+        assert_eq!(path.points[0], [2., 0.5]);
+        assert_eq!(path.widths, [0.42, 0.5, 0.45, 0.45, 0.31, 0.42]);
+        assert!(path.closed());
+        assert_eq!(path.length(), 6.);
     }
 }

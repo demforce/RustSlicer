@@ -19,11 +19,11 @@ from reference_suite import reference
 from rotation_benchmark import ROLES
 
 
-def object_xml(faces, part_id, paint=None):
+def object_xml(faces, part_id, paint=None, *, paint_attr="paint_seam"):
     ids = {}
     triangles = []
     for i, face in enumerate(faces):
-        annotation = f' paint_seam="{paint[i]}"' if paint and i in paint else ""
+        annotation = f' {paint_attr}="{paint[i]}"' if paint and i in paint else ""
         a, b, c = (ids.setdefault(v, len(ids)) for v in face)
         triangles.append(f'<triangle v1="{a}" v2="{b}" v3="{c}"{annotation}/>')
     vertices = ''.join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in ids)

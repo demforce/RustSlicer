@@ -1,5 +1,15 @@
-//! Automatically placed supports, synchronized with object layers.
+//! Automatic and painted supports, synchronized with object layers.
 use crate::scarf::Amount;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BasePattern {
+    Default,
+    Rectilinear,
+    Grid,
+    Honeycomb,
+    Lightning,
+    Hollow,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Interface {
@@ -95,6 +105,7 @@ pub struct Support {
     pub independent_height: bool,
     pub tree: Tree,
     pub enabled: bool,
+    pub manual: bool,
     pub snug: bool,
     pub plate_only: bool,
     pub skip_bridges: bool,
@@ -113,7 +124,7 @@ pub struct Support {
     pub top_layers: u8,
     pub bottom_layers: i16,
     pub angle: f64,
-    pub alternate: bool,
+    pub base: BasePattern,
     pub interface: Interface,
     pub spacing: f64,
     pub interface_spacing: f64,
@@ -143,6 +154,7 @@ impl Default for Support {
             independent_height: true,
             tree: Tree::default(),
             enabled: false,
+            manual: false,
             snug: false,
             plate_only: false,
             skip_bridges: false,
@@ -162,7 +174,7 @@ impl Default for Support {
             top_layers: 3,
             bottom_layers: 0,
             angle: 0.,
-            alternate: false,
+            base: BasePattern::Default,
             interface: Interface::Auto,
             spacing: 2.5,
             interface_spacing: 0.5,
@@ -189,10 +201,56 @@ impl Default for Support {
 }
 
 impl Support {
+    // Resolve only after all profile fields have been read. Switching styles in
+    // the editor must retain the selected pattern, including legacy aliases.
+    pub(crate) fn effective_base(self) -> BasePattern {
+        use BasePattern::*;
+        match self.base {
+            Hollow if !self.tree.enabled => Rectilinear,
+            Lightning if !self.tree.enabled || self.tree.style == TreeStyle::Organic => Rectilinear,
+            other => other,
+        }
+    }
+
+    pub(crate) fn filled_branches(self) -> bool {
+        match self.effective_base() {
+            BasePattern::Default => self.tree.infill,
+            BasePattern::Hollow => false,
+            _ => true,
+        }
+    }
+
+    pub fn base_warning(self) -> Option<&'static str> {
+        if !self.enabled {
+            return None;
+        }
+        if self.effective_base() != self.base {
+            return Some(match self.base {
+                BasePattern::Hollow => {
+                    "Hollow non disponibile per i supporti normali. Si usa il motivo rettilineo."
+                }
+                _ => {
+                    "Lightning non disponibile per i supporti normali e organici. Si usa il motivo rettilineo."
+                }
+            });
+        }
+        if self.tree.enabled
+            && self.tree.style == TreeStyle::Organic
+            && self.tree.walls > 1
+            && self.filled_branches()
+        {
+            return Some(
+                "Per avere due pareti sui supporti organici seleziona il motivo cavo o predefinito.",
+            );
+        }
+        None
+    }
+
     // At zero contact gap the underside rests directly on automatic
     // support, unless the selected policy deliberately leaves spans open.
     pub(crate) fn supports_bottom(&self) -> bool {
         self.enabled
+            && !self.manual
             && self.top_gap == 0.
             && if self.tree.enabled {
                 self.top_layers > 0 && self.tree.max_bridge == 0. && !self.tree.critical_only
@@ -298,9 +356,11 @@ impl Support {
             "tree_support_tip_diameter" => self.tree.tip = number()?,
             "tree_support_top_rate" => self.tree.top_rate = percent()?,
             "support_type" => {
-                self.tree.enabled = match v {
-                    "normal(auto)" => false,
-                    "tree(auto)" => true,
+                (self.tree.enabled, self.manual) = match v {
+                    "normal(auto)" => (false, false),
+                    "tree(auto)" | "hybrid(auto)" => (true, false),
+                    "normal" | "normal(manual)" => (false, true),
+                    "tree" | "tree(manual)" => (true, true),
                     _ => return Err(invalid()),
                 }
             }
@@ -344,9 +404,13 @@ impl Support {
             }
             "support_angle" => self.angle = number()?,
             "support_base_pattern" => {
-                self.alternate = match v {
-                    "default" | "rectilinear" => false,
-                    "rectilinear-grid" => true,
+                self.base = match v {
+                    "default" => BasePattern::Default,
+                    "rectilinear" => BasePattern::Rectilinear,
+                    "rectilinear-grid" => BasePattern::Grid,
+                    "honeycomb" => BasePattern::Honeycomb,
+                    "lightning" => BasePattern::Lightning,
+                    "hollow" | "none" => BasePattern::Hollow,
                     _ => return Err(invalid()),
                 }
             }

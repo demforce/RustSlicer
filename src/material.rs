@@ -2,6 +2,10 @@
 //! percentages of the original dimensions retained after cooling.
 use std::f64::consts::PI;
 
+// Feed may be the travel of a syringe piston (25.4 and 31.22 mm
+// in the FELIX Food catalog). Keep the simulation numerically bounded.
+pub const MAX_FEED_DIAMETER: f64 = 100.;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Material {
     pub xy: f64,

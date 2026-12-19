@@ -75,6 +75,9 @@ pub struct Limits {
     /// Axis order is X, Y, Z, E. Units are mm/s and mm/s².
     pub speed: [f64; 4],
     pub acceleration: [f64; 4],
+    /// The normal-mode header uses acceleration[1]. Layer-change
+    /// placeholders use the lower Y limit across both modes.
+    pub silent_y: Option<f64>,
     pub jerk: [f64; 4],
     pub extruding: f64,
     pub retracting: f64,
@@ -95,6 +98,59 @@ pub struct Shaping {
     pub damping: [f64; 2],
 }
 
+/// Force in newtons, masses in grams. Each zero disables its limit.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct BedLoad {
+    pub force_y: f64,
+    pub bed_mass: f64,
+    pub max_printed_mass: f64,
+}
+
+/// Values immediately before depositing this layer, including the raft.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LayerLoad {
+    pub accumulated_g: f64,
+    pub volume_mm3: f64,
+    pub previous_g: f64,
+    pub acceleration_y: f64,
+}
+
+// Match Orca's threshold for an enabled force/mass parameter.
+const EPSILON: f64 = 1e-4;
+
+impl BedLoad {
+    pub fn active(self) -> bool {
+        self.max_printed_mass > EPSILON || (self.force_y > EPSILON && self.bed_mass > EPSILON)
+    }
+
+    pub(crate) fn exceeds(self, mass: f64) -> bool {
+        self.max_printed_mass > EPSILON && mass > self.max_printed_mass
+    }
+
+    pub(crate) fn layer(
+        self,
+        limits: Limits,
+        usage: crate::material::Usage,
+        previous: f64,
+    ) -> LayerLoad {
+        let mass = usage.mass_g;
+        let normal = limits.acceleration[1];
+        let configured = normal.min(limits.silent_y.unwrap_or(normal));
+        let acceleration_y = if self.force_y > EPSILON && self.bed_mass > EPSILON && mass > EPSILON
+        {
+            configured.min(self.force_y * 1e6 / (self.bed_mass + mass))
+        } else {
+            configured
+        };
+        LayerLoad {
+            accumulated_g: mass,
+            volume_mm3: usage.volume_cm3 * 1000.,
+            previous_g: if previous > EPSILON { previous } else { 0. },
+            acceleration_y,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Dynamics {
     pub enabled: bool,
@@ -102,6 +158,7 @@ pub struct Dynamics {
     pub acceleration: Acceleration,
     pub jerk: Jerk,
     pub limits: Limits,
+    pub load: BedLoad,
     pub shaping: Shaping,
 }
 
@@ -139,10 +196,12 @@ impl Default for Dynamics {
                 first_travel: percent(100.),
                 junction: 0.,
             },
+            load: BedLoad::default(),
             limits: Limits {
                 emit: true,
                 speed: [500., 500., 12., 120.],
                 acceleration: [1000., 1000., 500., 5000.],
+                silent_y: None,
                 jerk: [10., 10., 0.2, 2.5],
                 extruding: 1500.,
                 retracting: 1500.,
@@ -162,6 +221,7 @@ impl Default for Dynamics {
 enum Field<'a> {
     Number(&'a mut f64),
     Machine(&'a mut f64),
+    Load(&'a mut f64),
     Amount(&'a mut Amount),
     Factor(&'a mut f64),
     Flag(&'a mut bool),
@@ -179,6 +239,9 @@ impl Dynamics {
         );
         use Field::*;
         Some(match key {
+            "machine_max_force_Y" => Load(&mut self.load.force_y),
+            "machine_bed_mass_Y" => Load(&mut self.load.bed_mass),
+            "machine_max_printed_mass" => Load(&mut self.load.max_printed_mass),
             "gcode_flavor" => Firmware(&mut self.flavor),
             "default_acceleration" => Number(&mut a.default),
             "initial_layer_acceleration" => Number(&mut a.first),
@@ -205,7 +268,7 @@ impl Dynamics {
             "machine_max_acceleration_extruding" => Machine(&mut m.extruding),
             "machine_max_acceleration_retracting" => Machine(&mut m.retracting),
             "machine_max_acceleration_travel" => Machine(&mut m.travel),
-            "machine_max_junction_deviation" => Number(&mut m.junction),
+            "machine_max_junction_deviation" => Machine(&mut m.junction),
             "input_shaping_emit" => Flag(&mut s.emit),
             "input_shaping_type" => Shaper(&mut s.kind),
             "input_shaping_freq_x" => Number(&mut s.frequency[0]),
@@ -235,6 +298,7 @@ impl Dynamics {
             return Ok(false);
         };
         let invalid = || format!("Valore non valido per {key}: {value}");
+        let mut silent_y = None;
         let value = match value.as_array().map(Vec::as_slice) {
             Some([v]) => v,
             Some([v, silent]) if matches!(field, Field::Machine(_)) => {
@@ -244,6 +308,9 @@ impl Dynamics {
                     .ok_or_else(invalid)?;
                 if !(0.0..=f64::MAX).contains(&other) {
                     return Err(invalid());
+                }
+                if key == "machine_max_acceleration_y" {
+                    silent_y = Some(other);
                 }
                 v
             }
@@ -262,6 +329,11 @@ impl Dynamics {
         let number = |raw: &str| raw.parse::<f64>().map_err(|_| invalid());
         let amount = || number(text.strip_suffix('%').unwrap_or(text));
         match field {
+            Field::Load(v) => {
+                *v = number(text)?;
+                // A mass check alone should not enable firmware commands.
+                return Ok(true);
+            }
             Field::Machine(v) | Field::Number(v) => *v = number(text)?,
             Field::Factor(v) => *v = amount()?,
             Field::Amount(v) => {
@@ -293,6 +365,9 @@ impl Dynamics {
                     .find(|&x| x == text)
                     .ok_or_else(invalid)?
             }
+        }
+        if key == "machine_max_acceleration_y" {
+            self.limits.silent_y = silent_y;
         }
         self.enabled = true;
         Ok(true)
@@ -331,9 +406,17 @@ impl Dynamics {
         if values
             .into_iter()
             .chain(m.acceleration)
+            .chain(m.silent_y)
             .chain(m.jerk)
             .chain(m.speed)
             .any(|v| !(0.0..=f64::from(i32::MAX)).contains(&v))
+            || [
+                self.load.force_y,
+                self.load.bed_mass,
+                self.load.max_printed_mass,
+            ]
+            .iter()
+            .any(|v| !v.is_finite() || *v < 0.)
             || !(1.0..=100.).contains(&a.decel_factor)
             || [j.junction, m.junction]
                 .iter()

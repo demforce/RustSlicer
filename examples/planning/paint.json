@@ -1,0 +1,6 @@
+{
+  "top_color_penetration_layers": 2,
+  "bottom_color_penetration_layers": 4,
+  "mmu_segmented_region_max_width": 0.8,
+  "mmu_segmented_region_interlocking_depth": 1.6
+}

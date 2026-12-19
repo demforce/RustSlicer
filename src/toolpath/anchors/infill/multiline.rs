@@ -270,6 +270,7 @@ pub(in crate::toolpath) fn outlines(
 
 pub(in crate::toolpath) enum Strokes {
     KeepShort,
+    Support,
     InteriorTips,
     Rows,
     Plane { density: f64 },
@@ -300,9 +301,18 @@ impl Groups {
     }
 
     pub(in crate::toolpath) fn emit(
+        self,
+        paths: &mut Paths,
+        source: &Polygon,
+    ) -> Result<(), String> {
+        self.emit_role(paths, source, Role::Sparse)
+    }
+
+    pub(in crate::toolpath) fn emit_role(
         mut self,
         paths: &mut Paths,
         source: &Polygon,
+        role: Role,
     ) -> Result<(), String> {
         close_gaps(
             source,
@@ -311,7 +321,7 @@ impl Groups {
             self.max_gap,
             &self.paths,
         )?;
-        paths.emit_rows(&self.hits, &self.links, Role::Sparse, &self.paths)
+        paths.emit_rows(&self.hits, &self.links, role, &self.paths)
     }
 }
 
@@ -449,8 +459,13 @@ impl Paths {
             if !matches!(kind, Strokes::Periodic(..) | Strokes::InteriorTips)
                 && (ends[0] == ends[1] || boundary.iter().all(Option::is_none))
             {
+                let role = if matches!(kind, Strokes::Support) {
+                    Role::Support
+                } else {
+                    Role::Sparse
+                };
                 for (i, p) in path.0.into_iter().enumerate() {
-                    self.push(p.into(), if i == 0 { Role::Travel } else { Role::Sparse })?;
+                    self.push(p.into(), if i == 0 { Role::Travel } else { role })?;
                 }
                 continue;
             }
@@ -476,11 +491,15 @@ impl Paths {
             }
             paths.push(path);
         }
-        let limit = match kind {
-            Strokes::Plane { density } if density > 50. => 0.,
-            _ => self.surface.anchor_max.resolve(bead),
+        let (limit, anchor) = match kind {
+            Strokes::Plane { density } if density > 50. => (0., 0.),
+            // Support FillParams use their own defaults, independent of the model.
+            Strokes::Support => (1000., 1000.),
+            _ => {
+                let max = self.surface.anchor_max.resolve(bead);
+                (max, self.surface.anchor.resolve(bead).min(max))
+            }
         };
-        let anchor = self.surface.anchor.resolve(bead).min(limit);
         let copies = Copies {
             hatch_tie: match kind {
                 Strokes::Periodic(_, tie) => tie,

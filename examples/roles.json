@@ -1,0 +1,15 @@
+{
+  "use_relative_e_distances": 0,
+  "wall_loops": 1,
+  "bottom_shell_layers": 2,
+  "top_shell_layers": 2,
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0,
+  "sparse_infill_pattern": "rectilinear",
+  "minimum_sparse_infill_area": 0,
+  "sparse_infill_density": "15%",
+  "pressure_advance": 0.04,
+  "change_extrusion_role_gcode": "; ROLE [layer_num] [layer_z] [last_extrusion_role] [extrusion_role]",
+  "filament_change_extrusion_role_gcode": ["M117 FIL {current_filament_id} {extrusion_role}"],
+  "process_change_extrusion_role_gcode": "M118 PATH {layer_num}/{total_layer_count} {last_extrusion_role} {extrusion_role}\n{if extrusion_role == \"ExternalPerimeter\"}\nM900 K{pressure_advance[0]*0.75}\n{elsif last_extrusion_role == \"ExternalPerimeter\"}\nM900 K{pressure_advance[0]}\n{endif}"
+}

@@ -128,10 +128,22 @@ impl Mesh {
         project: impl Fn(Point) -> Point2,
         visible: impl Fn(usize, Point2) -> bool,
     ) -> Result<Option<SeamMap>, String> {
+        self.facet_stroke(super::PaintTarget::Seam, brush, faces, project, visible)
+    }
+
+    pub fn facet_stroke(
+        &self,
+        target: super::PaintTarget,
+        brush: SeamBrush,
+        faces: impl IntoIterator<Item = usize>,
+        project: impl Fn(Point) -> Point2,
+        visible: impl Fn(usize, Point2) -> bool,
+    ) -> Result<Option<SeamMap>, String> {
+        let paint = self.facet_map(target);
         if !(0.05..=1000.).contains(&brush.radius)
             || !brush.from.into_iter().chain(brush.to).all(f64::is_finite)
         {
-            return Err("Pennello per le giunzioni non valido.".into());
+            return Err("Pennello non valido.".into());
         }
         let mut stroke = Stroke {
             brush,
@@ -145,12 +157,10 @@ impl Mesh {
                 .faces
                 .get(face)
                 .ok_or("Indice della faccia fuori dai limiti dello STL.")?;
-            if let Some(new) = stroke.edit(face, t, &self.paint.root(face), 0)? {
-                edited.get_or_insert_with(|| self.paint.clone()).put(
-                    face,
-                    new,
-                    self.face_count(),
-                )?;
+            if let Some(new) = stroke.edit(face, t, &paint.root(face), 0)? {
+                edited
+                    .get_or_insert_with(|| paint.clone())
+                    .put(face, new, self.face_count())?;
             }
         }
         Ok(edited)

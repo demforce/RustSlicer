@@ -1,5 +1,5 @@
 use eframe::egui as ui;
-use orca_rust_core::support::{Interface, Support, Tree, TreeStyle};
+use orca_rust_core::support::{BasePattern, Interface, Support, Tree, TreeStyle};
 
 fn distance(u: &mut ui::Ui, name: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>) {
     u.horizontal(|u| {
@@ -40,7 +40,6 @@ fn branches(u: &mut ui::Ui, tree: &mut Tree) {
     u.add(ui::Slider::new(&mut tree.taper, 0.0..=15.).text("Allargamento °"));
     u.add(ui::Slider::new(&mut tree.walls, 0..=2).text("Pareti ramo"));
     u.small("0 sceglie una o due pareti in base alla sezione.");
-    u.checkbox(&mut tree.infill, "Riempimento interno");
     if !organic {
         u.checkbox(&mut tree.auto_brim, "Bordo automatico");
         if !tree.auto_brim {
@@ -49,9 +48,15 @@ fn branches(u: &mut ui::Ui, tree: &mut Tree) {
     }
 }
 
-pub fn controls(u: &mut ui::Ui, s: &mut Support, ratios: bool, ironing_speed: &mut f64) {
+pub fn controls(
+    u: &mut ui::Ui,
+    s: &mut Support,
+    ratios: bool,
+    ironing_speed: &mut f64,
+    nozzle: f64,
+) {
     u.collapsing("Supporti", |u| {
-        u.checkbox(&mut s.enabled, "Genera supporti automatici");
+        u.checkbox(&mut s.enabled, "Genera supporti");
         u.collapsing("Raft", |u| {
             u.add(ui::Slider::new(&mut s.raft_layers, 0..=100).text("Strati"));
             if s.raft_layers == 0 {
@@ -71,6 +76,13 @@ pub fn controls(u: &mut ui::Ui, s: &mut Support, ratios: bool, ironing_speed: &m
             return;
         }
         if s.enabled {
+            u.horizontal(|u| {
+                u.selectable_value(&mut s.manual,false,"Automatici");
+                u.selectable_value(&mut s.manual,true,"Manuali");
+            });
+            if s.manual {
+                u.small("Usa Dipingi → Supporti sulle superfici inferiori. Restano attivi gli strati iniziali forzati.");
+            }
             u.horizontal(|u| {
                 u.selectable_value(&mut s.tree.enabled, false, "Normali");
                 u.selectable_value(&mut s.tree.enabled, true, "Ad albero");
@@ -132,15 +144,38 @@ pub fn controls(u: &mut ui::Ui, s: &mut Support, ratios: bool, ironing_speed: &m
         }
         distance(u, "Distanza Z superiore", &mut s.top_gap, 0.0..=100.);
         u.collapsing("Struttura e primo strato", |u| {
-            u.checkbox(&mut s.alternate, "Alterna la direzione di 90°");
+            u.label("Motivo della base");
+            u.horizontal_wrapped(|u| {
+                for (value, label) in [
+                    (BasePattern::Default,"Predefinito"),
+                    (BasePattern::Rectilinear,"Rettilineo"),
+                    (BasePattern::Grid,"Rettilineo alternato"),
+                    (BasePattern::Honeycomb,"Nido d’ape"),
+                    (BasePattern::Lightning,"Lightning"),
+                    (BasePattern::Hollow,"Cavo"),
+                ] {
+                    u.selectable_value(&mut s.base, value, label);
+                }
+            });
+            if s.tree.enabled && s.base == BasePattern::Default {
+                u.checkbox(&mut s.tree.infill, "Riempimento interno dei rami");
+            }
+            if let Some(warning) = s.base_warning() {
+                u.small(warning);
+            }
             u.add(ui::Slider::new(&mut s.angle, 0.0..=359.).text("Rotazione °"));
             distance(u, "Spazio tra linee", &mut s.spacing, 0.0..=100.);
             let mut custom = s.width.is_some();
             if u.checkbox(&mut custom, "Larghezza specifica").changed() {
-                s.width = custom.then_some(0.4)
+                s.width = custom.then_some(nozzle.max(0.15))
             }
             if let Some(width) = &mut s.width {
-                distance(u, "Larghezza", width, 0.15..=1.2)
+                u.horizontal(|u| {
+                    u.label("Larghezza");
+                    u.add(ui::DragValue::new(width).speed(0.05)
+                        .range(orca_rust_core::walls::WallSettings::line_width_range(nozzle))
+                        .clamp_existing_to_range(false).suffix(" mm"));
+                });
             }
             u.add(ui::Slider::new(&mut s.first_density, 1.0..=100.).text("Densità iniziale %"));
             distance(u, "Espansione iniziale", &mut s.first_expansion, 0.0..=100.);

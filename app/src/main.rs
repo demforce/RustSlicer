@@ -1,12 +1,15 @@
 mod adhesion;
+mod bed_view;
 mod cooling;
 mod dynamics;
 mod flow;
 mod fuzzy;
+mod heads;
 mod material;
 mod paint;
 mod probing;
 mod profiles;
+mod resin;
 mod seams;
 mod supports;
 mod surfaces;
@@ -16,15 +19,11 @@ use eframe::{App, NativeOptions, egui as ui};
 use orca_rust_core::{
     job::{Infill, Role, Settings},
     scarf::Scope,
-    slice::Volume,
+    slice::{LayerHeights, Volume},
     walls::{Generator, Seam, Sequence, WallSettings},
 };
 use orca_rust_desktop::Session;
-use std::{
-    fs::{File, OpenOptions},
-    io::{Read, Write},
-    path::Path,
-};
+use std::{fs::File, io::Read, path::Path};
 
 const COLLISION: ui::Color32 = ui::Color32::from_rgb(255, 172, 78);
 const ACCENT: ui::Color32 = ui::Color32::from_rgb(89, 224, 190);
@@ -164,12 +163,12 @@ fn wall_controls(u: &mut ui::Ui, w: &mut WallSettings, other_ratios: bool) {
             u.horizontal(|u| {
                 let mut enabled = setting.is_some();
                 if u.checkbox(&mut enabled, label).changed() {
-                    *setting = enabled.then_some(w.nozzle.clamp(0.15, 1.2));
+                    *setting = enabled.then_some(w.nozzle.max(0.15));
                 }
                 if let Some(width) = setting {
                     u.add(
                         ui::DragValue::new(width)
-                            .range(0.15..=1.2)
+                            .range(WallSettings::line_width_range(w.nozzle)).clamp_existing_to_range(false)
                             .speed(0.01)
                             .suffix(" mm"),
                     );
@@ -188,7 +187,7 @@ fn wall_controls(u: &mut ui::Ui, w: &mut WallSettings, other_ratios: bool) {
                 );
             });
         };
-        number("Ugello (mm)", &mut w.nozzle, 0.1, 2.);
+        number("Ugello (mm)", &mut w.nozzle, 0.1, WallSettings::MAX_NOZZLE);
         number("Dettaglio min. (%)", &mut w.min_feature_size, 0., 100.);
         number("Linea min. (%)", &mut w.min_bead_width, 1., 150.);
         number(
@@ -362,6 +361,7 @@ fn main() -> eframe::Result {
 struct Studio {
     session: Session,
     input: String,
+    imported: std::path::PathBuf,
     output: String,
     model_output: String,
     layer: usize,
@@ -372,6 +372,7 @@ struct Studio {
     show_seams: bool,
     show_probes: bool,
     editor: profiles::Editor,
+    plate: bed_view::BedView,
     paint: paint::Editor,
     flow_drafts: flow::Drafts,
     solid_draft: Option<String>,
@@ -392,6 +393,7 @@ impl Studio {
                 width: 0.4,
             }),
             input: String::new(),
+            imported: Default::default(),
             output: "modello.simulation.gcode".into(),
             model_output: "modello.3mf".into(),
             layer: 0,
@@ -402,6 +404,7 @@ impl Studio {
             show_seams: true,
             show_probes: true,
             editor: profiles::Editor::default(),
+            plate: Default::default(),
             paint: paint::Editor::default(),
             flow_drafts: Default::default(),
             solid_draft: None,
@@ -417,11 +420,13 @@ impl Studio {
         self.preview = false;
         let result = read_model(Path::new(self.input.trim())).and_then(|b| {
             self.session.import_file(&b, Path::new(self.input.trim()))?;
+            self.imported = Path::new(self.input.trim()).to_owned();
             Ok(orca_rust_core::mesh::Model::is_3mf(&b))
         });
         self.status = Some(match result {
             Ok(true) => (
-                "3MF caricato con geometria e giunzioni. Resta attivo il profilo corrente.".into(),
+                "3MF caricato con geometria, colori e giunzioni. Resta attivo il profilo corrente."
+                    .into(),
                 false,
             ),
             Ok(false) => ("Modello caricato.".into(), false),
@@ -526,6 +531,8 @@ fn slicing_controls(
         }
         u.checkbox(&mut gcode.relative, "Estrusione relativa");
         u.checkbox(&mut gcode.comments, "Commenti dettagliati");
+        u.checkbox(&mut gcode.line_numbers, "Numera le righe del G-code")
+            .on_hover_text("Inizia da N1 e include commenti e righe vuote.");
         u.checkbox(&mut gcode.label_objects, "Etichetta oggetto nei commenti");
         u.checkbox(&mut gcode.exclude_object, "Comandi di esclusione oggetto");
         if gcode.exclude_object {
@@ -639,7 +646,7 @@ fn layer_height_controls(u: &mut ui::Ui, heights: &mut orca_rust_core::slice::La
                     u.add(
                         ui::DragValue::new(v)
                             .speed(0.01)
-                            .range(0.0..=2.)
+                            .range(0.0..=LayerHeights::MAX_HEIGHT)
                             .suffix(" mm"),
                     );
                 });
@@ -684,6 +691,9 @@ impl Studio {
             u.add_space(6.);
         });
         if self.editor.render(ctx, &mut self.session) {
+            let info = self.session.profile_details();
+            self.plate
+                .configure(self.editor.bed_paths(info), info.bambu());
             self.solid_draft = None;
             self.rotation_draft = None;
             self.flow_drafts = Default::default();
@@ -700,6 +710,7 @@ impl Studio {
                     let volume=self.session.settings().volume;
                     u.label(format!("FDM · {} × {} × {} mm",volume.x,volume.y,volume.z))
                         .on_hover_text("In Profilo JSON imposta printable_area, printable_height e bed_exclude_area.");
+                    self.plate.controls(u,&mut self.editor);
                     if self.session.bed().extruder_area().is_some() {
                         u.colored_label(ui::Color32::LIGHT_GREEN,"Verde · area dell’estrusore");
                     }
@@ -708,6 +719,9 @@ impl Studio {
                     }
                     if self.session.bed().exclusion().is_some() {
                         u.colored_label(ui::Color32::LIGHT_RED, "Rosso · zona esclusa dalla stampa");
+                    }
+                    if self.session.wrapping_active() {
+                        u.colored_label(ui::Color32::LIGHT_BLUE, "Azzurro · zona riservata nella disposizione automatica");
                     }
                     let obstacles=self.session.bed().collisions();
                     if !obstacles.is_empty() {
@@ -761,7 +775,7 @@ impl Studio {
                                 Err(e)=>self.status=Some((e,true)),
                             }
                         });
-                        if u.toggle_value(&mut self.paint.open, "Dipingi giunzioni").changed() {
+                        if u.toggle_value(&mut self.paint.open, "Dipingi giunzioni, supporti o filamenti").changed() {
                             self.preview=false;
                         }
                         if self.session.pose() != pose {
@@ -778,9 +792,11 @@ impl Studio {
                     }
                     if self.session.mesh().is_some()
                         && u.button("Disponi con margine").on_hover_text("Centra l’ingombro con margine per i supporti. Controlla le zone escluse.").clicked()
-                        && let Some(position)=self.session.arranged_position(){
-                        s.position=position;
-                        changed=true;
+                    {
+                        match self.session.try_arranged_position(){
+                            Ok(position)=>{s.position=position;changed=true;}
+                            Err(message)=>self.status=Some((message,true)),
+                        }
                     }
                     for (name, value) in ["X", "Y"].into_iter().zip(&mut s.position) {
                         changed |= u
@@ -796,7 +812,7 @@ impl Studio {
                             u.label("Altezza strato");
                             u.add(
                                 ui::DragValue::new(&mut s.height)
-                                    .range(0.02..=0.8)
+                                    .range(LayerHeights::RANGE)
                                     .speed(0.01)
                                     .suffix(" mm"),
                             )
@@ -808,7 +824,7 @@ impl Studio {
                             u.label("Larghezza linea");
                             u.add(
                                 ui::DragValue::new(&mut s.width)
-                                    .range(0.15..=1.2)
+                                    .range(WallSettings::line_width_range(self.session.walls().nozzle)).clamp_existing_to_range(false)
                                     .speed(0.01)
                                     .suffix(" mm"),
                             )
@@ -818,7 +834,9 @@ impl Studio {
                     u.separator();
                     let mut material = self.session.material();
                     let mut diameter = self.session.filament_diameter();
-                    material::controls(u, &mut material, &mut diameter);
+                    let mut vendor = self.session.filament_vendor().to_owned();
+                    material::controls(u, &mut material, &mut diameter, &mut vendor);
+                    profiles::details(u, self.session.profile_details());
                     let mut probing = self.session.probing();
                     probing::controls(u,&mut probing);
                     let mut temperature = self.session.temperature();
@@ -846,12 +864,18 @@ impl Studio {
                     ui::Grid::new("process").show(u, |u| {
                         for (label, val, range) in [
                             ("Pareti", &mut process.walls, 1..=10),
-                            ("Strati superiori", &mut process.top, 0..=20),
-                            ("Strati inferiori", &mut process.bottom, 0..=20),
                             ("Riempimento (%)", &mut process.density, 0..=100),
                         ] {
                             u.label(label);
                             u.add(ui::DragValue::new(val).range(range));
+                            u.end_row();
+                        }
+                        for (label, val) in [
+                            ("Strati superiori", &mut process.top),
+                            ("Strati inferiori", &mut process.bottom),
+                        ] {
+                            u.label(label);
+                            u.add(ui::DragValue::new(val).range(0..=orca_rust_core::job::Process::MAX_SHELL_LAYERS));
                             u.end_row();
                         }
                         u.label("Angolo");
@@ -949,7 +973,7 @@ impl Studio {
                     let mut support = self.session.support();
                     let mut adhesion = self.session.adhesion();
                     adhesion::controls(u, &mut adhesion, support.raft_layers > 0);
-                    supports::controls(u, &mut support, ratios, &mut surface.speed);
+                    supports::controls(u, &mut support, ratios, &mut surface.speed,self.session.walls().nozzle);
                     surfaces::controls(u, &mut surface, ratios, process);
                     let mut walls = self.session.walls();
                     let mut vase=self.session.vase();
@@ -970,6 +994,7 @@ impl Studio {
                         || small != *self.session.small_area()
                         || pressure != *self.session.pressure()
                         || gcode != self.session.gcode()
+                        || vendor != self.session.filament_vendor()
                         || material != self.session.material()
                         || diameter != self.session.filament_diameter()
                         || dimensions != self.session.dimensions()
@@ -991,6 +1016,7 @@ impl Studio {
                         self.session.set_dynamics(dynamics);
                         self.session.set_flow_controls(small, pressure);
                         self.session.set_material(material, diameter);
+                        self.session.set_filament_vendor(&vendor);
                         self.session.set_dimensions(dimensions);
                         self.session.set_adhesion(adhesion);
                         self.session.set_support(support);
@@ -1022,10 +1048,14 @@ impl Studio {
                     }
                     if let Some(job) = self.session.job() {
                         material::estimate(u, job.usage(), self.session.material());
+                        if job.reports_time(){
+                            let estimate=job.estimate();
+                            u.label(format!("Movimento stimato {} · costo totale {:.2}",estimate.short_time(),estimate.total_cost));
+                        }
                     }
                     u.heading("3  Esporta");
                     if let Some(source) = self.session.source_mesh() {
-                        u.small("3MF con geometria, posizione e giunzioni. Il profilo di stampa resta separato.");
+                        u.small("3MF con geometria, posizione, colori e giunzioni. Il profilo di stampa resta separato.");
                         u.text_edit_singleline(&mut self.model_output);
                         let pending = self.seam_draft.as_ref().is_some_and(|boxes|
                             boxes.iter().copied().ne(source.seam_boxes().map(|(spec, _)| spec)));
@@ -1041,18 +1071,21 @@ impl Studio {
                         u.separator();
                     }
                     u.small("Solo simulazione. Non inviare alla stampante.");
+                    if let Some(job)=self.session.job() && (job.has_filename_format() || job.uses_3mf()) && u.button("Usa nome del profilo").clicked(){
+                        match job.suggested_filename(&self.imported){
+                            Ok(name)=>{
+                                let current=Path::new(self.output.trim());
+                                self.output=if current.is_dir(){current.join(name)}else{current.with_file_name(name)}.to_string_lossy().into_owned();
+                                self.status=None;
+                            }
+                            Err(why)=>self.status=Some((why,true)),
+                        }
+                    }
                     u.text_edit_singleline(&mut self.output);
                     if let Some(job) = self.session.job()
-                        && u.button("Salva G-code").clicked()
+                        && u.button(if job.uses_3mf() {"Salva .gcode.3mf"}else{"Salva G-code"}).clicked()
                     {
-                        let result = OpenOptions::new()
-                            .create_new(true)
-                            .write(true)
-                            .open(self.output.trim())
-                            .and_then(|mut file| {
-                                file.write_all(job.simulation_gcode().as_bytes())?;
-                                file.sync_all()
-                            });
+                        let result = job.save_simulation(Path::new(self.output.trim()));
                         self.status = Some(match result {
                             Ok(()) => ("G-code di simulazione salvato.".into(), false),
                             Err(e) => (format!("Esportazione non riuscita: {e}"), true),
@@ -1086,6 +1119,13 @@ impl Studio {
                         job.layers().len(),
                         job.layers()[self.layer].z
                     ));
+                    if let Some(load) = job.layer_load(self.layer) {
+                        u.label(format!(
+                            "Carico prima dello strato {:.4} g · precedente {:.4} g",
+                            load.accumulated_g, load.previous_g
+                        ));
+                        u.label(format!("Limite Y {:.2} mm/s²", load.acceleration_y));
+                    }
                     let selected = &job.layers()[self.layer];
                     if self.session.surface().contour.enabled {
                         let range = selected
@@ -1117,6 +1157,14 @@ impl Studio {
                     }
                     if let Some(mesh) = job.bed_mesh() {
                         probing::summary(u, mesh, &mut self.show_probes);
+                    }
+                    if let Some(tower)=job.tower_preview(){
+                        u.collapsing(ui::RichText::new("Ingombro stimato della torre").color(ui::Color32::LIGHT_GRAY), |u|{
+                            u.label(format!("{:.2} × {:.2} mm · bordo {:.2} mm",tower.width,tower.depth,tower.brim));
+                            u.small(format!("Dislivello massimo stimato in caso di discesa della testa · {:.2} mm",tower.allowed_rise));
+                            u.small("In viola il primo strato stimato con il bordo. La torre non viene estrusa.");
+                            for message in &tower.conflicts{u.colored_label(ui::Color32::LIGHT_RED,*message);}
+                        });
                     }
                     u.checkbox(&mut self.show_travel, "Spostamenti");
                     u.checkbox(&mut self.show_seams, "Giunzioni")
@@ -1185,13 +1233,12 @@ impl Studio {
             * self.zoom;
         let center = rect.center();
         let project = |x: f64, y: f64, z: f64| {
-            let (x, y, z) = ((x - origin.x) as f32, (y - origin.y) as f32, z as f32);
-            if self.preview {
-                center + ui::vec2(x * scale, -y * scale)
-            } else {
-                center + ui::vec2((x - 0.44 * y) * scale, (0.32 * x + 0.65 * y - z) * scale)
-            }
+            let [px, py] =
+                orca_rust_desktop::plate::project([x - origin.x, y - origin.y, z], self.preview);
+            center + ui::vec2(px as f32, py as f32) * scale
         };
+        let edge = bed.outline(s.volume);
+        self.plate.paint(&p, &edge, self.preview, scale, project);
         let grid = ui::Stroke::new(1., ui::Color32::from_rgb(45, 58, 74));
         let draw = |line: Vec<ui::Pos2>, stroke| {
             p.add(ui::Shape::line(line, stroke));
@@ -1199,22 +1246,30 @@ impl Studio {
         for row in bed.grid(s.volume) {
             draw(row.0.iter().map(|c| project(c.x, c.y, 0.)).collect(), grid);
         }
-        let edge = bed.outline(s.volume);
+        let copies = heads::overlay(&p, bed.head_plan(), project);
         for (area, color) in std::iter::once((&edge, ui::Color32::from_rgb(86, 112, 134)))
             .chain(
                 bed.extruder_area()
                     .map(|poly| (poly, ui::Color32::LIGHT_GREEN)),
             )
-            .chain(bed.exclusion().map(|poly| (poly, ui::Color32::LIGHT_RED)))
+            .chain(
+                bed.exclusion()
+                    .into_iter()
+                    .flatten()
+                    .map(|poly| (poly, ui::Color32::LIGHT_RED)),
+            )
+            .chain(
+                bed.wrapping_area()
+                    .filter(|_| self.session.wrapping_active())
+                    .map(|poly| (poly, ui::Color32::LIGHT_BLUE)),
+            )
         {
-            draw(
-                area.exterior()
-                    .0
-                    .iter()
-                    .map(|c| project(c.x, c.y, 0.))
-                    .collect(),
-                ui::Stroke::new(1.6, color),
-            );
+            for ring in std::iter::once(area.exterior()).chain(area.interiors()) {
+                draw(
+                    ring.0.iter().map(|c| project(c.x, c.y, 0.)).collect(),
+                    ui::Stroke::new(1.6, color),
+                );
+            }
         }
         for obstacle in bed.collisions() {
             let ring = obstacle.footprint.exterior();
@@ -1251,6 +1306,29 @@ impl Studio {
         if self.preview
             && let Some(job) = self.session.job()
         {
+            if let Some(tower) = job.tower_preview() {
+                let color = ui::Color32::from_rgb(207, 155, 255);
+                let rim = if tower.conflicts.is_empty() {
+                    color
+                } else {
+                    ui::Color32::LIGHT_RED
+                };
+                for (polygon, stroke) in [
+                    (&tower.outline, ui::Stroke::new(1.7, color)),
+                    (&tower.footprint, ui::Stroke::new(1., rim)),
+                ] {
+                    draw(
+                        polygon
+                            .exterior()
+                            .0
+                            .iter()
+                            .map(|q| project(q.x, q.y, 0.))
+                            .collect(),
+                        stroke,
+                    );
+                }
+            }
+
             for m in &job.layers()[self.layer].moves {
                 if m.extrude || self.show_travel {
                     let stroke = if m.extrude {
@@ -1263,6 +1341,18 @@ impl Studio {
                     } else {
                         ui::Stroke::new(1., ui::Color32::GRAY)
                     };
+                    if m.extrude {
+                        for copy in &copies {
+                            let [a, b] = [m.from, m.to].map(|xy| {
+                                let [x, y] = copy.project(xy);
+                                project(x, y, 0.)
+                            });
+                            p.line_segment(
+                                [a, b],
+                                ui::Stroke::new(stroke.width, stroke.color.gamma_multiply(0.65)),
+                            );
+                        }
+                    }
                     p.line_segment(
                         [
                             project(m.from[0], m.from[1], 0.),
@@ -1271,6 +1361,29 @@ impl Studio {
                         stroke,
                     );
                 }
+            }
+            for span in job.painted(self.layer) {
+                let m = &job.layers()[self.layer].moves[span.movement];
+                let stroke = ui::Stroke::new(
+                    (m.width as f32 * scale).max(1.0),
+                    paint::filament_color(span.filament),
+                );
+                let points = span.range.map(|t| {
+                    [
+                        m.from[0] + (m.to[0] - m.from[0]) * t,
+                        m.from[1] + (m.to[1] - m.from[1]) * t,
+                    ]
+                });
+                for copy in &copies {
+                    p.line_segment(
+                        points.map(|xy| {
+                            let [x, y] = copy.project(xy);
+                            project(x, y, 0.)
+                        }),
+                        ui::Stroke::new(stroke.width, stroke.color.gamma_multiply(0.65)),
+                    );
+                }
+                p.line_segment(points.map(|[x, y]| project(x, y, 0.)), stroke);
             }
             if self.show_travel {
                 let layer = &job.layers()[self.layer];
@@ -1336,6 +1449,22 @@ impl Studio {
                         [transform(t[i]), transform(t[(i + 1) % 3])],
                         ui::Stroke::new(1., ACCENT),
                     );
+                }
+            }
+            for copy in copies {
+                for &t in m
+                    .triangles()
+                    .iter()
+                    .step_by(m.face_count().div_ceil(4_000).max(1))
+                {
+                    let points = t.map(|[x, y, z]| {
+                        let [a, b] = copy.project([x * sx + s.position[0], y * sy + s.position[1]]);
+                        project(a, b, (z - m.base()) * sz)
+                    });
+                    p.add(ui::Shape::closed_line(
+                        points.to_vec(),
+                        ui::Stroke::new(1., ACCENT.gamma_multiply(0.58)),
+                    ));
                 }
             }
             for (i, (spec, corners)) in m.seam_boxes().enumerate() {

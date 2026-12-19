@@ -29,7 +29,8 @@ class Layer:
 
 
 def parse(text, reference, include_adhesion=False, *, record_travel=False, keep_rounded_reference=False):
-    if not reference and not text.startswith("; SIMULATION ONLY"):
+    numbered = text.startswith("N1 ")
+    if not reference and not text.startswith(("N1 " if numbered else "") + "; SIMULATION ONLY"):
         raise ValueError("Missing simulation header")
     marker = ";LAYER_CHANGE" if reference else ";LAYER:"
     layers = []
@@ -39,7 +40,12 @@ def parse(text, reference, include_adhesion=False, *, record_travel=False, keep_
     relative = False
     width = height = None
     role = ""
-    for line in text.splitlines():
+    for index, line in enumerate(text.splitlines(), 1):
+        if numbered:
+            prefix = f"N{index} "
+            if not line.startswith(prefix):
+                raise ValueError(f"Incorrect G-code line number at line {index}")
+            line = line[len(prefix):]
         if line.startswith(marker):
             layers.append(Layer())
             if not reference:

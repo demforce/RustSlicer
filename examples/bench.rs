@@ -29,7 +29,12 @@ fn main() {
     };
     let mut walls = WallSettings::default();
     let mut process = Process::default();
+    let custom;
     let profile = match args[2].as_str() {
+        "profile" => {
+            custom = std::fs::read_to_string(args.get(4).expect("profile JSON path")).unwrap();
+            Some(custom.as_str())
+        }
         "seams" => Some(include_str!("seams.json")),
         "hybrid" => Some(include_str!("hybrid.json")),
         _ => None,
@@ -51,7 +56,7 @@ fn main() {
             "job" => {
                 black_box(Job::prepare(&mesh, s).unwrap());
             }
-            "seams" | "hybrid" => {
+            "seams" | "hybrid" | "profile" => {
                 let motion = profile.as_ref().unwrap().clone();
                 black_box(Job::prepare_profile(&mesh, s, process, walls, motion).unwrap());
             }
@@ -65,7 +70,9 @@ fn main() {
             "contours" => {
                 black_box(contours(&mesh, s.volume, s.position, s.height).unwrap());
             }
-            _ => panic!("bench FILE load|job|walls|seams|hybrid|contours REPEATS"),
+            _ => panic!(
+                "bench FILE load|job|walls|seams|hybrid|contours|profile REPEATS [profile.json]"
+            ),
         }
     }
     let elapsed = start.elapsed().as_secs_f64() * 1e6 / repeats as f64;

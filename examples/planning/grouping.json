@@ -1,0 +1,19 @@
+{
+  "filament_map_mode": "Auto For Flush",
+  "filament_map": [1, 1, 1],
+  "filament_printable": [3, 3, 3],
+  "nozzle_diameter": [0.4, 0.4],
+  "extruder_ams_count": ["4#1", "4#1"],
+  "has_filament_switcher": true,
+  "machine_load_filament_time": 8,
+  "machine_unload_filament_time": 6,
+  "group_algo_with_time": true,
+  "enable_filament_dynamic_map": true,
+  "wipe_tower_type": "type1",
+  "flush_multiplier": 1,
+  "flush_volumes_matrix": [0, 130, 90, 160, 0, 100, 110, 150, 0],
+  "outer_wall_filament_id": 1,
+  "internal_solid_filament_id": 2,
+  "top_surface_filament_id": 3,
+  "bottom_surface_filament_id": 2
+}

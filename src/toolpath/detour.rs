@@ -258,6 +258,11 @@ pub(crate) struct WipeRoutes {
 }
 
 impl WipeRoutes {
+    pub(crate) fn prepend(&mut self, n: usize) {
+        if !self.layers.is_empty() {
+            self.layers.splice(..0, std::iter::repeat_n(None, n));
+        }
+    }
     fn remember(&mut self, index: usize, guide: &Rc<Guide>) {
         let previous = self.layers.last().and_then(Option::as_ref);
         if !previous.is_some_and(|g| Rc::ptr_eq(g, guide)) {

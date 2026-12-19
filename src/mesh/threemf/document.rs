@@ -17,6 +17,8 @@ pub(super) struct Part {
     pub name: Option<String>,
     pub faces: Vec<Triangle>,
     pub paint: Vec<(usize, String)>,
+    pub supports: Vec<(usize, String)>,
+    pub colors: Vec<(usize, String)>,
     pub children: Vec<Link>,
 }
 
@@ -35,6 +37,8 @@ fn triple<T: FromStr>(
     tag: &BytesStart,
     keys: [&[u8]; 3],
     mut paint: Option<&mut String>,
+    mut color: Option<&mut String>,
+    mut supports: Option<&mut String>,
 ) -> Result<[T; 3], String> {
     let mut fields = [None, None, None];
     for a in tag.attributes() {
@@ -48,6 +52,16 @@ fn triple<T: FromStr>(
                 .normalized_value(XmlVersion::Implicit1_0)
                 .map_err(|_| INVALID)?;
             paint.take().ok_or(INVALID)?.push_str(&code);
+        } else if matches!(key, b"paint_supports" | b"slic3rpe:custom_supports") {
+            let code = a
+                .normalized_value(XmlVersion::Implicit1_0)
+                .map_err(|_| INVALID)?;
+            supports.take().ok_or(INVALID)?.push_str(&code);
+        } else if matches!(key, b"paint_color" | b"slic3rpe:mmu_segmentation") {
+            let code = a
+                .normalized_value(XmlVersion::Implicit1_0)
+                .map_err(|_| INVALID)?;
+            color.take().ok_or(INVALID)?.push_str(&code);
         }
     }
     let [Some(a), Some(b), Some(c)] = fields else {
@@ -65,6 +79,8 @@ impl Document {
         let mut triangles = 0;
         let mut links = 0;
         let mut code = String::new();
+        let mut supports = String::new();
+        let mut color = String::new();
         let mut digits = 0;
         let mut mesh = false;
         walk(bytes, b"model", |parent, name, tag| {
@@ -111,7 +127,8 @@ impl Document {
                     if vertices.len() >= 3 * MAX_FACES {
                         return Err("Troppi vertici 3MF.".into());
                     }
-                    let point = triple::<f64>(tag, [b"x", b"y", b"z"], None)?.map(|x| x * unit);
+                    let point =
+                        triple::<f64>(tag, [b"x", b"y", b"z"], None, None, None)?.map(|x| x * unit);
                     if !point.into_iter().all(f64::is_finite) {
                         return Err(INVALID.into());
                     }
@@ -123,18 +140,31 @@ impl Document {
                         return Err("Troppe facce nel 3MF.".into());
                     }
                     code.clear();
-                    let indices = triple::<usize>(tag, [b"v1", b"v2", b"v3"], Some(&mut code))?;
+                    color.clear();
+                    supports.clear();
+                    let indices = triple::<usize>(
+                        tag,
+                        [b"v1", b"v2", b"v3"],
+                        Some(&mut code),
+                        Some(&mut color),
+                        Some(&mut supports),
+                    )?;
                     if indices.iter().any(|&i| i >= vertices.len()) {
                         return Err("Indice di vertice 3MF non valido.".into());
                     }
                     let part = data.part(current)?;
-                    if !code.is_empty() && code != "0" {
-                        digits += code.len();
-                        if digits > super::super::paint::MAX_NODES {
-                            return Err("Pittura 3MF troppo complessa.".into());
+                    for (label, stream) in [
+                        (&mut code, &mut part.paint),
+                        (&mut color, &mut part.colors),
+                        (&mut supports, &mut part.supports),
+                    ] {
+                        if !label.is_empty() && label != "0" {
+                            digits += label.len();
+                            if digits > super::super::paint::MAX_NODES {
+                                return Err("Pittura 3MF troppo complessa.".into());
+                            }
+                            stream.push((part.faces.len(), std::mem::take(label)));
                         }
-                        part.paint
-                            .push((part.faces.len(), std::mem::take(&mut code)));
                     }
                     part.faces.push(indices.map(|i| vertices[i]));
                 }

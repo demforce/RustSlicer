@@ -1,0 +1,142 @@
+solid desk
+  facet normal 0 0 0
+    outer loop
+      vertex -112 -112 0
+      vertex 112 -112 0
+      vertex 112 112 0
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -112 -112 0
+      vertex 112 112 0
+      vertex -112 112 0
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -115 115 -6
+      vertex 115 115 -6
+      vertex 115 -115 -6
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -115 115 -6
+      vertex 115 -115 -6
+      vertex -115 -115 -6
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -112 112 0
+      vertex -115 115 -3
+      vertex -115 -115 -3
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -112 112 0
+      vertex -115 -115 -3
+      vertex -112 -112 0
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -112 -112 0
+      vertex -115 -115 -3
+      vertex 115 -115 -3
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -112 -112 0
+      vertex 115 -115 -3
+      vertex 112 -112 0
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex 112 -112 0
+      vertex 115 -115 -3
+      vertex 115 115 -3
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex 112 -112 0
+      vertex 115 115 -3
+      vertex 112 112 0
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex 112 112 0
+      vertex 115 115 -3
+      vertex -115 115 -3
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex 112 112 0
+      vertex -115 115 -3
+      vertex -112 112 0
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -115 115 -3
+      vertex -115 115 -6
+      vertex -115 -115 -6
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -115 115 -3
+      vertex -115 -115 -6
+      vertex -115 -115 -3
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -115 -115 -3
+      vertex -115 -115 -6
+      vertex 115 -115 -6
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex -115 -115 -3
+      vertex 115 -115 -6
+      vertex 115 -115 -3
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex 115 -115 -3
+      vertex 115 -115 -6
+      vertex 115 115 -6
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex 115 -115 -3
+      vertex 115 115 -6
+      vertex 115 115 -3
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex 115 115 -3
+      vertex 115 115 -6
+      vertex -115 115 -6
+    endloop
+  endfacet
+  facet normal 0 0 0
+    outer loop
+      vertex 115 115 -3
+      vertex -115 115 -6
+      vertex -115 115 -3
+    endloop
+  endfacet
+endsolid desk

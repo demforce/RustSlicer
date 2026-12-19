@@ -127,10 +127,24 @@ impl Mesh {
 <resources>"#,
             env!("CARGO_PKG_VERSION")
         )?;
-        object(out, 1, self.triangles(), self.seam_map())?;
+        object(
+            out,
+            1,
+            self.triangles(),
+            self.seam_map(),
+            self.facet_map(crate::mesh::PaintTarget::Support),
+            self.filament_map(),
+        )?;
         for (i, (_, corners)) in self.seam_boxes().enumerate() {
             let faces = BOX.map(|face| face.map(|v| corners[v]));
-            object(out, i + 2, &faces, &SeamMap::default())?;
+            object(
+                out,
+                i + 2,
+                &faces,
+                &SeamMap::default(),
+                &SeamMap::default(),
+                &Default::default(),
+            )?;
         }
         writeln!(out, r#"<object id="{root}" type="model"><components>"#)?;
         for i in 1..root {
@@ -190,7 +204,14 @@ impl std::fmt::Display for Matrix {
     }
 }
 
-fn object(out: &mut impl Write, id: usize, faces: &[Triangle], paint: &SeamMap) -> io::Result<()> {
+fn object(
+    out: &mut impl Write,
+    id: usize,
+    faces: &[Triangle],
+    paint: &SeamMap,
+    supports: &SeamMap,
+    colors: &crate::mesh::FilamentMap,
+) -> io::Result<()> {
     writeln!(out, r#"<object id="{id}" type="model"><mesh><vertices>"#)?;
     // Index in encounter order. Never reorder painted triangles or their vertices.
     let mut ids = HashMap::with_capacity(faces.len() / 2 + 2);
@@ -209,15 +230,62 @@ fn object(out: &mut impl Write, id: usize, faces: &[Triangle], paint: &SeamMap) 
         triangles.push(indices);
     }
     writeln!(out, "</vertices><triangles>")?;
+    // Import and export share a single limit for all annotation streams.
+    let mut digits = 0;
     let mut code = String::new();
     for (i, [a, b, c]) in triangles.into_iter().enumerate() {
         write!(out, r#"<triangle v1="{a}" v2="{b}" v3="{c}""#)?;
-        if paint.uniform(i) != Some(crate::mesh::SeamPaint::Clear) {
-            code.clear();
-            paint.write_code(i, &mut code);
-            write!(out, r#" paint_seam="{code}""#)?;
+        if let Some(code) = colors.code(i) {
+            digits += code.len();
+            write!(out, r#" paint_color="{code}""#)?;
+        }
+        for (name, paint) in [("paint_seam", paint), ("paint_supports", supports)] {
+            if paint.uniform(i) != Some(crate::mesh::SeamPaint::Clear) {
+                code.clear();
+                paint.write_code(i, &mut code);
+                digits += code.len();
+                write!(out, r#" {name}="{code}""#)?;
+            }
+        }
+        if digits > super::super::paint::MAX_NODES {
+            return Err(io::Error::other("Pittura 3MF troppo complessa."));
         }
         writeln!(out, "/>")?;
     }
     writeln!(out, "</triangles></mesh></object>")
+}
+
+impl Mesh {
+    // Sliced exports describe the one placed, compensated body. The geometry
+    // project exporter above owns the separate editable modifiers and pose.
+    pub(crate) fn write_slice_model(
+        out: &mut impl Write,
+        faces: &[Triangle],
+        [x, y]: [f64; 2],
+    ) -> io::Result<()> {
+        let z = -faces
+            .iter()
+            .flatten()
+            .map(|p| p[2])
+            .fold(f64::INFINITY, f64::min);
+        writeln!(
+            out,
+            r#"<model unit="millimeter" xml:lang="it-IT" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+<metadata name="Application">RustSlicer-{}</metadata>
+<metadata name="Title">SIMULATION ONLY - NOT FOR PRINTERS</metadata><resources>"#,
+            env!("CARGO_PKG_VERSION")
+        )?;
+        object(
+            out,
+            1,
+            faces,
+            &SeamMap::default(),
+            &SeamMap::default(),
+            &Default::default(),
+        )?;
+        writeln!(
+            out,
+            r#"</resources><build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 {x} {y} {z}"/></build></model>"#
+        )
+    }
 }

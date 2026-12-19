@@ -50,7 +50,7 @@ impl Plate {
         }
     }
 
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Cool => "cool_plate_temp",
             Self::Engineering => "eng_plate_temp",
@@ -82,6 +82,9 @@ pub struct Temperature {
     pub supports_chamber: bool,
     pub heat_chamber: bool,
     pub chamber: u16,
+    /// Profile inputs for G-code placeholders only.
+    pub chamber_minimum: u16,
+    pub softening: i32,
 }
 
 impl Default for Temperature {
@@ -100,6 +103,8 @@ impl Default for Temperature {
             supports_chamber: true,
             heat_chamber: false,
             chamber: 0,
+            chamber_minimum: 0,
+            softening: 100,
         }
     }
 }
@@ -116,7 +121,10 @@ impl Temperature {
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if self.chamber > Self::MAX || !self.nozzle.within(Targets::same(Self::MAX)) {
+        if self.chamber > Self::MAX
+            || self.chamber_minimum > Self::MAX
+            || !self.nozzle.within(Targets::same(Self::MAX))
+        {
             return Err("Temperatura di camera o ugello fuori intervallo.".into());
         }
         for plate in Plate::ALL {
@@ -137,6 +145,8 @@ impl Temperature {
                 | "support_chamber_temp_control"
                 | "activate_chamber_temp_control"
                 | "chamber_temperature"
+                | "chamber_minimal_temperature"
+                | "temperature_vitrification"
                 | "nozzle_temperature"
                 | "nozzle_temperature_initial_layer"
         ) || Self::bed_key(key).is_some()
@@ -167,6 +177,14 @@ impl Temperature {
             "support_chamber_temp_control" => self.supports_chamber = flag()?,
             "activate_chamber_temp_control" => self.heat_chamber = flag()?,
             "chamber_temperature" => self.chamber = degrees()?,
+            "chamber_minimal_temperature" => {
+                self.chamber_minimum = degrees()?;
+                return Ok(());
+            }
+            "temperature_vitrification" => {
+                self.softening = value.parse().map_err(|_| invalid())?;
+                return Ok(());
+            }
             _ => {
                 let bed = &mut self.beds[Self::bed_key(key).ok_or_else(invalid)? as usize];
                 if key.ends_with("_initial_layer") {

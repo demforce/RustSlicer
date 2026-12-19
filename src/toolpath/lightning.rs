@@ -235,3 +235,37 @@ impl Paths {
         Ok(())
     }
 }
+
+// Support lightning has its own forest. It must not depend on the model's
+// sparse pattern, multiline count, or any of the user-adjustable angles.
+#[derive(Default)]
+pub(super) struct Branches {
+    forest: trees::Forest,
+}
+
+impl Branches {
+    pub(super) fn project(
+        &mut self,
+        contour: &Region,
+        roof: &Region,
+        center: Coord,
+        radius: f64,
+        height: f64,
+        budget: &mut usize,
+    ) -> Result<MultiLineString, String> {
+        let local = |v: Coord| snap((v - center) * SCALE);
+        let radius = (radius * SCALE).floor().max(6.);
+        let tips = field::tips(&roof.map_coords(local), radius)?;
+        if tips.is_empty() && self.forest.is_empty() {
+            return Ok(MultiLineString(vec![]));
+        }
+        let boundary = trees::Boundary::new(contour.map_coords(local));
+        // Fixed 45 degree overhang, prune and straightening angles.
+        let step = (height * SCALE).floor();
+        self.forest.grow(&boundary, tips, radius, step, true)?;
+        let lines = self.forest.polylines(0., budget)?;
+        self.forest.prune(step);
+        self.forest.straighten(step);
+        Ok(lines.map_coords(|v| v / SCALE + center))
+    }
+}

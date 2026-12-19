@@ -14,7 +14,14 @@ fn value<T: ui::emath::Numeric>(u: &mut ui::Ui, name: &str, x: &mut T, min: f64,
 
 pub fn controls(u: &mut ui::Ui, c: &mut Cooling) {
     u.collapsing("Raffreddamento e ventilazione", |u| {
-        u.checkbox(&mut c.enabled, "Applica al G-code simulato");
+        u.collapsing("Ventola ausiliaria al cambio strato", |u| {
+            u.small("Questi valori regolano la rampa solo nei profili con uno script compatibile. La velocità finale è condivisa con il controllo automatico.");
+            value(u, "Strati iniziali", &mut c.auxiliary_first_layers, 0., 1000.);
+            value(u, "Velocità iniziale (%)", &mut c.auxiliary_first_speed, 0., 100.);
+            value(u, "Strato a piena velocità", &mut c.auxiliary_full_layer, 0., 1000.);
+            value(u, "Velocità finale (%)", &mut c.auxiliary_speed, 0., 100.);
+        });
+        u.checkbox(&mut c.enabled, "Raffreddamento automatico nel G-code simulato");
         if !c.enabled {
             return;
         }

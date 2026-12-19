@@ -28,6 +28,17 @@ fn amount(u: &mut ui::Ui, name: &str, v: &mut Amount, base: f64) {
 
 pub fn controls(u: &mut ui::Ui, cfg: &mut Dynamics) {
     u.collapsing("Accelerazione e jerk", |u| settings(u, cfg));
+    u.collapsing("Carico del piatto mobile", |u| {
+        let load = &mut cfg.load;
+        number(u, "Forza massima Y (N)", &mut load.force_y, 0.1, f64::MAX);
+        number(u, "Massa del piatto (g)", &mut load.bed_mass, 1., f64::MAX);
+        number(u, "Massa stampata massima (g)", &mut load.max_printed_mass, 1., f64::MAX);
+        u.small("Imposta la densità in Materiale e ritiro. Usa zero per disattivare un limite.");
+        u.small("Forza e massa del piatto determinano il limite Y in anteprima. Per usarlo nella simulazione inserisci M201 Y{round(curr_y_acceleration_limit)} in layer_change_gcode.");
+        if let Some(y) = cfg.limits.silent_y {
+            u.label(format!("Limite Y in modalità silenziosa dal profilo: {y} mm/s²"));
+        }
+    });
 }
 
 fn settings(u: &mut ui::Ui, cfg: &mut Dynamics) {

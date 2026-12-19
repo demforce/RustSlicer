@@ -499,3 +499,51 @@ fn signed_zeros_share_a_vertex_and_transformed_boxes_need_the_source_mesh() {
     let placed = source.oriented(pose).unwrap().unwrap();
     assert!(placed.to_3mf(Pose::default(), [0.; 2]).is_err());
 }
+
+#[test]
+fn segmentation_alias_is_independent_from_seam_and_duplicates_fail() {
+    let read = |attr| Model::from_3mf(&archive(&[(MAIN, &model(&part(1, attr), BUILD))]));
+    let m = read(r#"slic3rpe:mmu_segmentation="0FC" paint_seam="8""#).unwrap();
+    assert_eq!(m.mesh.filament_map().code(0), Some("0FC"));
+    assert_eq!(m.mesh.seam_map().uniform(0), Some(SeamPaint::Blocked));
+    assert!(read(r#"slic3rpe:mmu_segmentation="8" paint_color="4""#).is_err());
+    assert!(read(r#"paint_color="FFC""#).is_err());
+}
+
+#[test]
+fn support_paint_round_trips_independently_of_seams_and_materials() {
+    use orca_rust_core::mesh::PaintTarget::{Seam, Support};
+    for attr in ["paint_supports", "slic3rpe:custom_supports"] {
+        let body = part(
+            1,
+            &format!(r#"{attr}="40851" paint_seam="8" paint_color="4""#),
+        );
+        let m = Model::from_bytes(&archive(&[(MAIN, &model(&body, BUILD))]))
+            .unwrap()
+            .mesh;
+        assert_eq!(m.facet_map(Support).split_faces().collect::<Vec<_>>(), [0]);
+        assert_eq!(m.seam_map().uniform(0), Some(SeamPaint::Blocked));
+        assert_eq!(m.filament_map().code(0), Some("4"));
+        let data = m.facet_paint_json(Support);
+        assert!(m.decode_facet_paint(Seam, data.as_bytes()).is_err());
+        assert_eq!(
+            &m.decode_facet_paint(Support, data.as_bytes()).unwrap(),
+            m.facet_map(Support)
+        );
+        let pose = Pose {
+            instance_z: 90.,
+            ..Default::default()
+        };
+        let output = Model::from_bytes(&m.to_3mf(pose, [20., 20.]).unwrap()).unwrap();
+        let placed = output.mesh.oriented(output.pose).unwrap().unwrap();
+        assert_eq!(placed.facet_map(Support), m.facet_map(Support));
+        assert_eq!(placed.seam_map(), m.seam_map());
+        assert_eq!(placed.filament_map(), m.filament_map());
+    }
+    for attrs in [
+        r#"paint_supports="8" slic3rpe:custom_supports="4""#,
+        r#"paint_supports="43""#,
+    ] {
+        assert!(Model::from_bytes(&archive(&[(MAIN, &model(&part(1, attrs), BUILD))])).is_err());
+    }
+}

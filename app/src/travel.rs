@@ -72,8 +72,10 @@ pub fn controls(u: &mut ui::Ui, travel: &mut Travel) {
         if u.checkbox(&mut r.firmware, "Retrazione firmware (G10/G11)")
             .changed()
             && r.firmware
+            && r.wipe.enabled
         {
             r.wipe.enabled = false;
+            r.wipe.before = 100.;
         }
         if !r.firmware {
             number(u, "Lunghezza", &mut r.length, " mm", 0., f64::INFINITY);

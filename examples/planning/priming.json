@@ -1,0 +1,34 @@
+{
+  "filament_map": [
+    1,
+    1
+  ],
+  "enable_prime_tower": true,
+  "single_extruder_multi_material": true,
+  "wipe_tower_type": "type2",
+  "single_extruder_multi_material_priming": true,
+  "outer_wall_filament_id": 2,
+  "filament_colour": [
+    "#F2754E",
+    "#FFFFFF"
+  ],
+  "extruder_ams_count": [
+    "4#1"
+  ],
+  "extruder_max_nozzle_count": [
+    2
+  ],
+  "extruder_nozzle_stats": [
+    "Standard#1|High Flow#1"
+  ],
+  "nozzle_volume_type": [
+    "Hybrid"
+  ],
+  "extruder_variant_list": [
+    "Direct Drive Standard, Direct Drive High Flow"
+  ],
+  "filament_volume_map": [
+    1,
+    0
+  ]
+}

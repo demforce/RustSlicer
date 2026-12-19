@@ -804,11 +804,12 @@ fn support_patterns_and_width_overrides_stay_local() {
 #[test]
 fn invalid_support_options_do_not_replace_settings() {
     for (key, value) in [
-        ("support_type", "tree(manual)"),
+        ("support_type", "tree(invalid)"),
         ("tree_support_branch_angle", "61"),
         ("tree_support_wall_count", "3"),
+        ("support_base_pattern", "gyroid"),
         ("tree_support_top_rate", "0%"),
-        ("support_type", "normal(manual)"),
+        ("support_type", "normal(unsupported)"),
         ("support_style", "organic"),
         ("support_interface_top_layers", "-1"),
         ("support_interface_bottom_layers", "-2"),
@@ -6252,5 +6253,501 @@ fn collision_volume_under_a_bridge_removes_only_lower_support_material() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn overhang_seam_uses_the_pillar_even_when_wall_classification_is_off() {
+    let mesh = cantilever();
+    let mut profile = Profile::from_json(include_str!("../examples/seams.json")).unwrap();
+    for generator in ["classic", "arachne"] {
+        profile.put("wall_generator", generator);
+        for position in ["aligned", "aligned_back", "back", "nearest"] {
+            profile.put("seam_position", position);
+            let job = slice(&mesh, &profile);
+            let moves = &job.layers()[10].moves;
+            let wall = moves.iter().find(|m| m.seam).unwrap();
+            assert!(wall.from[0] < 14., "{generator} {position} {:?}", wall.from);
+            assert!(!moves.iter().any(|m| m.role == Role::Overhang));
+        }
+    }
+}
+
+#[test]
+fn bridge_and_narrow_pillar_use_the_shorter_connected_route() {
+    let mut profile = Profile::from_json(include_str!("../examples/roles.json")).unwrap();
+    profile.put("sparse_infill_density", "100%");
+    profile.put("resolution", "0.001");
+    for generator in ["classic", "arachne"] {
+        profile.put("wall_generator", generator);
+        for gap in ["0%", "10%"] {
+            profile.put("seam_gap", gap);
+            for detect in ["1", "0"] {
+                profile.put("detect_overhang_wall", detect);
+                let job = slice(&cantilever(), &profile);
+                let steps = &job.layers()[10].moves;
+                let start = steps.iter().position(|m| m.role == Role::Solid).unwrap();
+                let bridge = steps.iter().position(|m| m.role == Role::Bridge).unwrap();
+                assert!(start < bridge, "{generator} {gap} {detect}");
+                let next = job.layers()[11].moves.iter().find(|m| m.seam).unwrap();
+                assert!(next.from[0] > 25., "roof seam moved with the cantilever");
+                assert!(steps[bridge..].iter().all(|m| m.role == Role::Bridge));
+                let rings: Vec<_> = steps[start - 1..bridge]
+                    .windows(2)
+                    .filter(|p| !p[0].extrude)
+                    .map(|p| &p[1])
+                    .collect();
+                assert_eq!(rings.len(), 4);
+                assert!(rings.windows(2).all(|p| p[0].from[0] < p[1].from[0]));
+                assert!((rings[0].from[1] - 17.443).abs() < 0.001);
+                assert!(rings[3].width < rings[0].width);
+                assert!(steps.windows(2).all(|p| p[0].to == p[1].from));
+                let distance: f64 = steps[start - 1..bridge]
+                    .iter()
+                    .filter(|m| !m.extrude)
+                    .map(|m| (m.to[0] - m.from[0]).hypot(m.to[1] - m.from[1]))
+                    .sum();
+                assert!(distance < 4.2, "{distance}");
+                assert!(
+                    job.simulation_gcode()
+                        .contains("; ROLE 11 2.2 SolidInfill BridgeInfill")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn continuous_solid_raster_can_precede_a_bridge_without_reversing_rows() {
+    let mut profile = Profile::from_json(include_str!("../examples/roles.json")).unwrap();
+    profile.put("sparse_infill_density", "100%");
+    profile.put("seam_gap", "0%");
+    profile.put("detect_overhang_wall", "0");
+    for sign in [1., -1.] {
+        let mesh = support::from_faces(
+            cantilever()
+                .triangles()
+                .iter()
+                .map(|t| t.map(|[x, y, z]| [sign * (8. - y), 16. + sign * x, z]))
+                .collect(),
+        );
+        for generator in ["classic", "arachne"] {
+            profile.put("wall_generator", generator);
+            let job = slice(&mesh, &profile);
+            let pillar = &job.layers()[9].moves;
+            let center = pillar.iter().position(|m| m.role == Role::Solid).unwrap();
+            let transfers: Vec<_> = pillar[center..].iter().filter(|m| !m.extrude).collect();
+            assert_eq!(transfers.len(), 4);
+            assert!(
+                transfers
+                    .iter()
+                    .all(|m| (m.from[0] - m.to[0]).hypot(m.from[1] - m.to[1]) < 0.4)
+            );
+            let steps = &job.layers()[10].moves;
+            let fills: Vec<_> = steps
+                .iter()
+                .filter(|m| matches!(m.role, Role::Solid | Role::Bridge))
+                .collect();
+            assert_eq!(fills.first().unwrap().role, Role::Solid);
+            assert_eq!(fills.last().unwrap().role, Role::Bridge);
+            assert!(fills[0].to[0] < fills[0].from[0] - 7.);
+            assert!(steps.windows(2).all(|p| p[0].to == p[1].from));
+            assert!(steps.iter().filter(|m| !m.extrude).all(|m| m.from != m.to));
+        }
+    }
+}
+
+#[test]
+fn bridge_route_prices_the_nearest_seam_from_each_exit() {
+    let mesh = support::from_faces(
+        cantilever()
+            .triangles()
+            .iter()
+            .map(|t| t.map(|[x, y, z]| [16. - x, 8. - y, z]))
+            .collect(),
+    );
+    let mut profile = Profile::from_json(include_str!("../examples/roles.json")).unwrap();
+    profile.put("sparse_infill_density", "100%");
+    profile.put("resolution", "0.001");
+    profile.put("seam_gap", "0%");
+    profile.put("seam_position", "nearest");
+    for generator in ["classic", "arachne"] {
+        profile.put("wall_generator", generator);
+        for detect in ["1", "0"] {
+            profile.put("detect_overhang_wall", detect);
+            let job = slice(&mesh, &profile);
+            let paths = &job.layers()[10].moves;
+            let solid = paths.iter().position(|m| m.role == Role::Solid).unwrap();
+            let bridge = paths.iter().position(|m| m.role == Role::Bridge).unwrap();
+            assert!(bridge < solid, "{generator} {detect}");
+            let entry = paths[solid - 1].from;
+            let exit = paths.last().unwrap().to;
+            let runs = &paths[solid - 1..];
+            let length = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
+            assert_eq!(runs.iter().filter(|m| !m.extrude).count(), 4);
+            let travel: f64 = runs
+                .iter()
+                .filter(|m| !m.extrude)
+                .map(|m| length(m.from, m.to))
+                .sum();
+            assert!((travel - length(entry, exit)).abs() < 1e-6);
+            assert!(paths.windows(2).all(|p| p[0].to == p[1].from));
+            let next = &job.layers()[11].moves;
+            assert_eq!(next[0].from, exit);
+            assert!(length(next.iter().find(|m| m.seam).unwrap().from, exit) < 2.3);
+        }
+    }
+}
+
+#[test]
+fn mirrored_pillar_finishes_on_the_rings_before_returning_to_the_fixed_seam() {
+    let mesh = support::from_faces(
+        cantilever()
+            .triangles()
+            .iter()
+            .map(|t| t.map(|[x, y, z]| [16. - x, 8. - y, z]))
+            .collect(),
+    );
+    let mut profile = Profile::from_json(include_str!("../examples/roles.json")).unwrap();
+    profile.put("sparse_infill_density", "100%");
+    profile.put("resolution", "0.001");
+    profile.put("seam_gap", "0%");
+    profile.put("seam_position", "aligned");
+    for generator in ["classic", "arachne"] {
+        profile.put("wall_generator", generator);
+        for detect in ["1", "0"] {
+            profile.put("detect_overhang_wall", detect);
+            let job = slice(&mesh, &profile);
+            let steps = &job.layers()[10].moves;
+            let solid = steps.iter().position(|m| m.role == Role::Solid).unwrap();
+            let bridge = steps.iter().position(|m| m.role == Role::Bridge).unwrap();
+            assert!(bridge < solid, "{generator} {detect}");
+            assert!(
+                steps[solid..]
+                    .iter()
+                    .filter(|m| m.extrude)
+                    .all(|m| m.role == Role::Solid)
+            );
+            assert!(steps.windows(2).all(|p| p[0].to == p[1].from));
+            let next = &job.layers()[11].moves;
+            assert_eq!(steps.last().unwrap().to, next[0].from);
+            let seam = next.iter().find(|m| m.seam).unwrap().from;
+            let travel = |p: [f64; 2]| (p[0] - seam[0]).hypot(p[1] - seam[1]);
+            assert!(travel(next[0].from) < travel(steps[solid - 1].from));
+        }
+    }
+}
+
+#[test]
+fn reinforcement_with_zero_overlap_cannot_leave_a_second_bead_at_the_tip() {
+    let mesh = cantilever();
+    let mut profile = Profile::default();
+    profile.put("wall_loops", "1");
+    profile.put("extra_perimeters_on_overhangs", "1");
+    profile.put("infill_wall_overlap", "0%");
+    for generator in ["classic", "arachne"] {
+        profile.put("wall_generator", generator);
+        let job = slice(&mesh, &profile);
+        assert!(job.distance(Role::Overhang) > 270.);
+        assert_eq!(job.distance(Role::Bridge), 0.);
+    }
+}
+
+fn base_pattern(mesh: &Mesh, style: &str, pattern: &str) -> Job {
+    let mut profile = Profile::from_json(r#"{"enable_support":1,"support_style":"snug"}"#).unwrap();
+    if style.starts_with("tree") || style == "organic" {
+        profile.put("support_type", "tree(auto)");
+    }
+    profile.put("support_style", style);
+    profile.put("support_base_pattern", pattern);
+    slice(mesh, &profile)
+}
+
+#[test]
+fn support_base_fallbacks_match_their_effective_paths() {
+    let mesh = arch();
+    for style in ["snug", "organic"] {
+        let plain = base_pattern(&mesh, style, "rectilinear");
+        let lightning = base_pattern(&mesh, style, "lightning");
+        assert_eq!(lightning.simulation_gcode(), plain.simulation_gcode());
+        assert!(lightning.warning().unwrap().contains("Lightning"));
+        let hollow = base_pattern(&mesh, style, "hollow");
+        assert_eq!(
+            hollow.simulation_gcode(),
+            base_pattern(&mesh, style, "none").simulation_gcode()
+        );
+        if style == "organic" {
+            assert_eq!(
+                hollow.simulation_gcode(),
+                base_pattern(&mesh, style, "default").simulation_gcode()
+            );
+            assert_ne!(
+                hollow.distance(Role::Support),
+                plain.distance(Role::Support)
+            );
+        } else {
+            assert_eq!(hollow.simulation_gcode(), plain.simulation_gcode());
+            assert!(hollow.warning().unwrap().contains("Hollow"));
+        }
+    }
+}
+
+#[test]
+fn support_base_honeycomb_keeps_hexagons_aligned_and_contacts_separate() {
+    let mesh = arch();
+    let job = base_pattern(&mesh, "snug", "honeycomb");
+    let plain = base_pattern(&mesh, "snug", "default");
+    let rows = |job: &Job, i: usize| {
+        job.layers()[i]
+            .moves
+            .iter()
+            .filter(|m| m.role == Role::Support)
+            .map(|m| (m.from, m.to))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&job, 0), rows(&plain, 0));
+    assert_eq!(
+        job.distance(Role::SupportInterface),
+        plain.distance(Role::SupportInterface)
+    );
+    let hex = rows(&job, 1);
+    assert_eq!(hex, rows(&job, 2));
+    assert!(
+        hex.iter()
+            .any(|(a, b)| ((a[1] - b[1]).abs() - 2.5).abs() < 0.001
+                && ((a[0] - b[0]).abs() - 2.5 / 3f64.sqrt()).abs() < 0.001)
+    );
+    let length = hex
+        .iter()
+        .map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]))
+        .sum::<f64>();
+    assert!((length - 64.58).abs() < 1.0, "{length}");
+    assert!(
+        hex.iter()
+            .flat_map(|(a, b)| [a, b])
+            .all(|p| p[0] >= 14.52 && p[0] <= 25.48 && p[1] >= 10.17 && p[1] <= 17.83)
+    );
+}
+
+#[test]
+fn support_base_lightning_branches_do_not_replace_hybrid_shells() {
+    let mesh = shelf();
+    let hollow = base_pattern(&mesh, "tree_hybrid", "hollow");
+    let lightning = base_pattern(&mesh, "tree_hybrid", "lightning");
+    let hex = base_pattern(&mesh, "tree_hybrid", "honeycomb");
+    assert!(lightning.distance(Role::Support) > hollow.distance(Role::Support) + 1.);
+    assert_ne!(
+        hex.distance(Role::Support),
+        lightning.distance(Role::Support)
+    );
+    assert_eq!(
+        lightning.distance(Role::SupportInterface),
+        hollow.distance(Role::SupportInterface)
+    );
+    assert_eq!(
+        lightning.simulation_gcode(),
+        base_pattern(&mesh, "tree_hybrid", "lightning").simulation_gcode()
+    );
+}
+
+#[test]
+fn support_base_is_independent_of_model_infill_settings() {
+    let mesh = shelf();
+    for pattern in ["honeycomb", "lightning"] {
+        let mut p = Profile::from_json(
+            r#"{"enable_support":1,"support_type":"hybrid(auto)","support_style":"tree_hybrid"}"#,
+        )
+        .unwrap();
+        p.put("support_base_pattern", pattern);
+        let moves = |profile: &Profile| {
+            slice(&mesh, profile)
+                .layers()
+                .iter()
+                .map(|l| {
+                    l.moves
+                        .iter()
+                        .filter(|m| m.role == Role::Support)
+                        .map(|m| (m.from, m.to))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected = moves(&p);
+        assert!(expected[1].len() > 10);
+        p.put("support_type", "tree(auto)");
+        p.put("fill_multiline", "2");
+        p.put("lightning_overhang_angle", "35");
+        p.put("lightning_prune_angle", "20");
+        p.put("lightning_straightening_angle", "30");
+        p.put("tree_support_with_infill", "1");
+        assert_eq!(moves(&p), expected);
+        p.put("support_base_pattern_spacing", "1");
+        assert_ne!(moves(&p), expected);
+    }
+}
+
+#[test]
+fn support_base_honeycomb_varies_with_rotation_and_fills_sparse_raft() {
+    let mut p =
+        Profile::from_json(r#"{"raft_layers":4,"support_base_pattern":"honeycomb"}"#).unwrap();
+    let mesh = stock(2., false);
+    let paths = |profile: &Profile| {
+        slice(&mesh, profile).layers()[1]
+            .moves
+            .iter()
+            .filter(|m| m.role == Role::Support)
+            .map(|m| (m.from, m.to))
+            .collect::<Vec<_>>()
+    };
+    let hex = paths(&p);
+    assert!(
+        hex.iter()
+            .any(|(a, b)| (a[0] - b[0]).abs() > 0.5 && (a[1] - b[1]).abs() > 0.5)
+    );
+    p.put("support_angle", "30");
+    assert_ne!(paths(&p), hex);
+}
+
+#[test]
+fn support_base_hybrid_columns_allow_clearance_and_reinforce_first_contact() {
+    let job = base_pattern(&shelf(), "tree_hybrid", "honeycomb");
+    let span = |i: usize, role| {
+        job.layers()[i]
+            .moves
+            .iter()
+            .filter(|m| m.role == role)
+            .flat_map(|m| [m.to[0], m.from[0]])
+            .fold(0., f64::max)
+    };
+    assert!((span(1, Role::Support) - 26.171).abs() < 0.01);
+    assert!((span(6, Role::SupportInterface) - 26.171).abs() < 0.01);
+    let lengths: Vec<f64> = job.layers()[5..8]
+        .iter()
+        .map(|l| {
+            l.moves
+                .iter()
+                .filter(|m| m.role == Role::SupportInterface)
+                .map(|m| (m.from[0] - m.to[0]).hypot(m.from[1] - m.to[1]))
+                .sum()
+        })
+        .collect();
+    assert!(
+        lengths[0] > lengths[1] && lengths[1] == lengths[2],
+        "{lengths:?}"
+    );
+}
+
+#[test]
+fn automatic_support_only_receives_spill_when_not_pinned_or_protected() {
+    use serde_json::json;
+    let job = slice(
+        &arch(),
+        &Profile::from_json(r#"{"enable_support":1,"support_style":"snug","wall_loops":2}"#)
+            .unwrap(),
+    );
+    let mut cfg = json!({"filament_map":[1,1],"outer_wall_filament_id":2,"enable_prime_tower":1,
+        "single_extruder_multi_material":1,"support_interface_filament":2,"support_interface_not_for_body":0,
+        "flush_into_support":1,"wipe_tower_type":"type1"});
+    let credit = |cfg: &serde_json::Value| {
+        job.material_plan(cfg).unwrap()["credited_mm3"]
+            .as_f64()
+            .unwrap()
+    };
+    assert!(credit(&cfg) > 0.);
+    cfg["support_interface_not_for_body"] = json!(true);
+    assert_eq!(credit(&cfg), 0.);
+    cfg["support_interface_not_for_body"] = json!(false);
+    cfg["support_filament"] = json!(1);
+    assert_eq!(credit(&cfg), 0.);
+    cfg["support_filament"] = json!(0);
+    cfg["flush_into_support"] = json!(false);
+    assert_eq!(credit(&cfg), 0.);
+}
+
+#[test]
+fn manual_contacts_require_paint_or_enforced_layers_and_preserve_unpainted_bridges() {
+    use orca_rust_core::mesh::{PaintTarget::Support, SeamPaint};
+    for (mode, style) in [
+        ("normal", "snug"),
+        ("normal", "grid"),
+        ("tree", "organic"),
+        ("tree", "tree_slim"),
+    ] {
+        let mut mesh = arch();
+        let mut p = Profile::from_json(include_str!("../examples/supports.json")).unwrap();
+        p.put("support_type", &format!("{mode}(manual)"));
+        p.put("support_style", style);
+        let empty = slice(&mesh, &p);
+        assert_eq!(empty.distance(Role::Support), 0.);
+        assert_eq!(empty.distance(Role::SupportInterface), 0.);
+        assert!(empty.distance(Role::Bridge) > 0.);
+        mesh.paint_facet(Support, 12, SeamPaint::Enforced).unwrap(); // top face
+        assert_eq!(slice(&mesh, &p).distance(Role::Support), 0.);
+        for face in [4, 5] {
+            mesh.paint_facet(Support, face, SeamPaint::Enforced)
+                .unwrap();
+        }
+        let job = slice(&mesh, &p);
+        assert!(job.distance(Role::Support) > 0., "{mode} {style}");
+        assert!(job.layers().iter().skip(9).all(|l| {
+            l.moves
+                .iter()
+                .all(|m| !matches!(m.role, Role::Support | Role::SupportInterface))
+        }));
+        p.put("enable_support", "0");
+        assert_eq!(slice(&mesh, &p).distance(Role::Support), 0.);
+        p.put("enable_support", "1");
+        p.put("support_type", &format!("{mode}(auto)"));
+        for face in [4, 5] {
+            mesh.paint_facet(Support, face, SeamPaint::Blocked).unwrap();
+        }
+        assert_eq!(slice(&mesh, &p).distance(Role::Support), 0.);
+    }
+    let p = Profile::from_json(
+        r#"{"enable_support":1,"support_type":"normal(manual)","enforce_support_layers":11}"#,
+    )
+    .unwrap();
+    assert!(slice(&arch(), &p).distance(Role::Support) > 0.);
+}
+
+#[test]
+fn manual_paint_limits_contact_area_even_when_bridge_filter_is_on() {
+    use orca_rust_core::mesh::{PaintTarget::Support, Pose, SeamPaint};
+    let mut mesh = arch();
+    let mut p = Profile::from_json(include_str!("../examples/supports.json")).unwrap();
+    p.put("support_type", "normal(manual)");
+    p.put("bridge_no_support", "1");
+    mesh.paint_facet(Support, 4, SeamPaint::Enforced).unwrap();
+    let first = slice(&mesh, &p).distance(Role::SupportInterface);
+    let rotated = mesh
+        .oriented(Pose {
+            instance_z: 90.,
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert!(slice(&rotated, &p).distance(Role::SupportInterface) > 0.);
+    mesh.paint_facet(Support, 5, SeamPaint::Enforced).unwrap();
+    let both = slice(&mesh, &p).distance(Role::SupportInterface);
+    assert!(first > 0. && both > 1.5 * first, "{first} {both}");
+}
+
+#[test]
+fn legacy_manual_styles_keep_the_bridge_at_zero_top_gap() {
+    use orca_rust_core::mesh::{PaintTarget, SeamPaint};
+    let mut mesh = arch();
+    mesh.paint_facet(PaintTarget::Support, 4, SeamPaint::Enforced)
+        .unwrap();
+    for kind in ["normal", "tree"] {
+        let mut profile =
+            Profile::from_json(r#"{"enable_support":1,"support_top_z_distance":0}"#).unwrap();
+        profile.put("support_type", kind);
+        let job = slice(&mesh, &profile);
+        assert!(job.distance(Role::Bridge) > 0.);
+        profile.put("support_type", &format!("{kind}(manual)"));
+        assert_eq!(
+            job.simulation_gcode(),
+            slice(&mesh, &profile).simulation_gcode()
+        );
     }
 }

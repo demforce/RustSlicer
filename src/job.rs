@@ -1,11 +1,13 @@
+pub mod color;
 pub mod gcode;
+pub mod plate;
 use crate::profile::Motion;
 use crate::surface::{GapTarget, Ironing, Plane};
 use crate::toolpath::{Band, Geometry, Paths, Section, supports::Raft};
 use crate::walls::{Seam, WallSettings};
 use crate::{
     mesh::Mesh,
-    slice::{Layer, Point2, Volume, visit_layers},
+    slice::{Layer, LayerHeights, Point2, Volume, visit_layers},
 };
 use std::{collections::VecDeque, f64::consts::PI, rc::Rc, sync::Arc};
 
@@ -100,8 +102,13 @@ pub struct Process {
     pub density: u8,
     pub pattern: Infill,
     pub angle: f64,
-    pub top: u8,
-    pub bottom: u8,
+    pub top: usize,
+    pub bottom: usize,
+}
+impl Process {
+    /// Orca's coInt count is signed and cannot be negative. A project can
+    /// request more solid layers than the object actually contains.
+    pub const MAX_SHELL_LAYERS: usize = i32::MAX as usize;
 }
 impl Default for Process {
     fn default() -> Self {
@@ -186,7 +193,7 @@ pub struct Move {
     /// Side of the solid at this wall seam after any direction reversal.
     pub(crate) material_right: bool,
     pub small_perimeter: bool,
-    /// Extra bead depth for combined infill or a column spanning a raft gap.
+    /// Vertical adjustment for combined infill, a raft gap or a belt brim.
     pub extra_height: f32,
     /// Speed band for partly supported walls, 0 for normal speed.
     pub overhang: u8,
@@ -204,6 +211,7 @@ pub struct Move {
     pub(crate) internal_travel: bool,
     /// Separate continuous features that share an endpoint without travel.
     pub(crate) starts_path: bool,
+    pub(crate) filament: u8,
 }
 impl Move {
     pub fn contoured(&self) -> bool {
@@ -243,6 +251,7 @@ impl Move {
             spiral: None,
             contour: [0.; 2],
             internal_travel: false,
+            filament: 0,
             starts_path: false,
             material_right: false,
         }
@@ -297,17 +306,30 @@ impl PrintLayer {
 }
 #[derive(Debug)]
 pub struct Job {
-    labels: Option<gcode::Labels>,
+    frame: Option<crate::belt::Frame>,
+    object_index: usize,
+    program: gcode::Program,
+    preview: gcode::Preview,
+    labels: Vec<gcode::Labels>,
+    label_regions: Vec<geo::Polygon>,
     bed_mesh: Option<crate::bed::BedMesh>,
+    tower: Option<crate::bed::TowerPreview>,
     reach_warnings: Vec<String>,
+    paint: Vec<Vec<color::Span>>,
+    loads: Vec<crate::dynamics::LayerLoad>,
+    estimate: std::sync::OnceLock<gcode::Estimate>,
     usage: std::sync::OnceLock<crate::material::Usage>,
     layers: Vec<PrintLayer>,
+    // The optional flat spiral rim is a separate motion pass at the last Z.
+    physical_layers: usize,
     motion: Motion,
     scarf: crate::scarf::Scarf,
     reduced_layers: usize,
     unused_boxes: usize,
     blocked_seam: bool,
     model_height: f64,
+    build_volume: Volume,
+    model_bounds: geo::Rect,
     nozzle: f64,
 }
 // A deposited bead has a rectangular middle and two semicircular ends.
@@ -317,6 +339,16 @@ pub(crate) fn bead_pitch(width: f64, height: f64) -> f64 {
 }
 
 pub(crate) const MAX_MOVES: usize = 1_000_000;
+/// Process-only preset checks can inspect a draft without assigning hardware.
+/// Every actual job must also pass the physical nozzle check.
+pub(crate) fn validate_nozzle(height: f64, first: Option<f64>, nozzle: f64) -> Result<(), String> {
+    if height > nozzle || first.is_some_and(|h| h > nozzle) {
+        return Err(format!(
+            "Altezza strato superiore al diametro dell’ugello ({nozzle} mm). Scegli una stampante compatibile."
+        ));
+    }
+    Ok(())
+}
 pub(crate) fn validate_config(
     s: Settings,
     p: Process,
@@ -332,6 +364,7 @@ pub(crate) fn validate_config(
     if motion.dimensions.slicing.radius() > s.volume.x.max(s.volume.y) {
         return Err("Raggio di chiusura maggiore del piatto.".into());
     }
+    let widths = WallSettings::line_width_range(options.nozzle);
     let bridge = motion.surface.bridge;
     bridge.validate(options.nozzle)?;
     if (!bridge.thick || !motion.surface.external.thick)
@@ -342,8 +375,8 @@ pub(crate) fn validate_config(
     }
     let first_height = motion.first_height.unwrap_or(s.height);
     let first_width = motion.first_width.unwrap_or(s.width);
-    if !(0.02..=2.).contains(&first_height)
-        || !(0.15..=1.2).contains(&first_width)
+    if !LayerHeights::RANGE.contains(&first_height)
+        || !widths.contains(&first_width)
         || first_height > first_width
     {
         return Err("Primo strato non valido.".into());
@@ -363,7 +396,7 @@ pub(crate) fn validate_config(
     .into_iter()
     .flatten()
     {
-        if !(0.15..=1.2).contains(&width)
+        if !widths.contains(&width)
             || width < s.height
             || (motion.support.raft_layers == 0
                 && motion.first_width.is_none()
@@ -375,12 +408,13 @@ pub(crate) fn validate_config(
     if !(1..=10).contains(&p.walls)
         || p.density > 100
         || !(0.0..=180.).contains(&p.angle)
-        || p.top > 20
-        || p.bottom > 20
+        || p.top > Process::MAX_SHELL_LAYERS
+        || p.bottom > Process::MAX_SHELL_LAYERS
     {
         return Err("Parametri pareti, superfici o riempimento non validi.".into());
     }
-    if !(0.02..=2.).contains(&s.height) || !(0.15..=1.2).contains(&s.width) || s.height > s.width {
+    if !LayerHeights::RANGE.contains(&s.height) || !widths.contains(&s.width) || s.height > s.width
+    {
         return Err("Larghezza di estrusione non valida per questo strato.".into());
     }
     Raft::new(s, options.nozzle, motion)
@@ -467,11 +501,30 @@ impl Job {
     pub fn prepare_profile(
         mesh: &Mesh,
         s: Settings,
+        p: Process,
+        options: WallSettings,
+        motion: Motion,
+    ) -> Result<Self, String> {
+        Self::prepare_instance(mesh, s, p, options, motion, 0, &[])
+    }
+    fn prepare_instance(
+        mesh: &Mesh,
+        s: Settings,
         mut p: Process,
         mut options: WallSettings,
         mut motion: Motion,
+        object_index: usize,
+        owners: &[geo::Polygon],
     ) -> Result<Self, String> {
+        // Orca also computes the print footprint with default mesh settings
+        // when a start macro references it. No hardware probing is performed.
+        motion.probing.enabled |= motion.layer_changes.needs_mesh();
         let raft = validate_config(s, p, options, &motion)?;
+        validate_nozzle(s.height, motion.first_height, options.nozzle)?;
+        motion.details.normalize_tower();
+        if options.scarf.scope != crate::scarf::Scope::None {
+            motion.details.mark_scarf();
+        }
         if motion.vase.enabled {
             // Derive an effective process for this job only. Disabling vase
             // mode must restore the user's original shells and infill.
@@ -528,8 +581,50 @@ impl Job {
         let source = mesh;
         let compensated = mesh.compensated(motion.material.scale());
         let mesh = compensated.as_ref().unwrap_or(mesh);
+        motion.check_wrapping(mesh, s.position)?;
+        let physical = mesh;
+        let mut slicing_volume = s.volume;
+        let rotated = mesh.oriented(motion.belt.pose())?;
+        let mesh = rotated.as_ref().unwrap_or(mesh);
+        let mut frame = if motion.belt.enabled {
+            if !motion.bed.collisions().is_empty() {
+                return Err("Volumi anticollisione 3D non disponibili sul nastro.".into());
+            }
+            motion
+                .bed
+                .check_model(physical, s.volume, s.position, motion.belt.open_y())?;
+            let height = physical
+                .triangles()
+                .iter()
+                .flatten()
+                .map(|p| p[2] - physical.base())
+                .fold(0., f64::max);
+            if !s.volume.z.is_finite() || s.volume.z > 214_700. || height + raft.lift() > s.volume.z
+            {
+                return Err("Altezza del modello fuori volume.".into());
+            }
+            let max = motion.bed.bounds(s.volume).max();
+            // Slice Z can span the whole length of a part laid along the belt.
+            if rotated.is_some() {
+                slicing_volume.z = 214_700.;
+            }
+            motion.retraction.kind = crate::travel::Hop::Normal;
+            motion.gcode.arcs = gcode::ArcFitting::Disabled;
+            Some(
+                motion
+                    .belt
+                    .frame([max.x, max.y, s.volume.z])
+                    .placed(physical, mesh, s.position, height),
+            )
+        } else {
+            None
+        };
+        let belt_brim = !raised && motion.belt.brim(motion.adhesion);
+        if belt_brim && motion.vase.enabled {
+            return Err("Il brim sul nastro è incompatibile con la modalità vaso.".into());
+        }
         let mut heights = motion.heights;
-        if motion.material.z != 100. || motion.surface.contour.enabled {
+        if motion.material.z != 100. || motion.surface.contour.enabled || rotated.is_some() {
             // A compensated top normally falls between layer boundaries.
             // Orca selects the last layer by midpoint unless precision is requested.
             heights.precise.get_or_insert(false);
@@ -556,20 +651,26 @@ impl Job {
         let mut planes = crate::slice::plan_layers(
             mesh,
             Volume {
-                z: s.volume.z - raft.lift(),
+                z: slicing_volume.z - raft.lift(),
                 ..s.volume
             },
             s.position,
             s.height,
             first_height,
             heights,
-            &motion.bed,
+            match &frame {
+                Some(f) => crate::slice::LayerSpace::Belt(f),
+                None => crate::slice::LayerSpace::Plate(&motion.bed),
+            },
         )?;
         motion
             .bed
             .check_collision_model(mesh, s.position, raft.lift(), planes.extent)?;
-        let contour = if motion.surface.contour.enabled {
+        if motion.surface.contour.enabled {
             planes.contour(motion.surface.contour.minimum)?;
+        }
+        let mut leading_contacts = vec![];
+        if motion.surface.contour.enabled || rotated.is_some() {
             let minimum = if motion.dimensions.contour != 0. || heights.precise == Some(true) {
                 0.
             } else if options.generator == crate::walls::Generator::Arachne {
@@ -585,6 +686,21 @@ impl Job {
                 crate::walls::short_width(outer, bead_pitch(outer, s.height))
             };
             reduced_layers += planes.trim_tip(mesh, minimum);
+            if rotated.is_some() {
+                let lead = planes.trim_lead(mesh, minimum);
+                reduced_layers += lead.len();
+                // Even a tip too thin for an object wall participates in the
+                // belt contact footprint and sets the leading-edge cutoff.
+                if belt_brim && lead.len() > 0 {
+                    visit_layers(mesh, s.position, &lead, |layer, _| {
+                        let material = motion.dimensions.slicing.material(&layer.contours)?;
+                        leading_contacts.push((layer.top, layer.thickness, material));
+                        Ok(())
+                    })?;
+                }
+            }
+        }
+        let contour = if motion.surface.contour.enabled {
             Some(crate::contour::Index::new(
                 mesh,
                 s.position,
@@ -653,19 +769,30 @@ impl Job {
         let mut next = 0;
         // A directly exposed face can occur anywhere in the object, even
         // at 100% infill. Keep an extra neighbor for a partial last layer.
-        let depth = |count: u8, mm: f64| {
+        let covered = p.bottom >= planes.len() || p.top >= planes.len();
+        let depth = |count: usize, mm: f64| {
             if p.density == 100 || count == 0 {
                 1
             } else {
-                usize::from(count).max((mm / s.height).ceil() as usize + 1)
+                // Fully solid stacks only need adjacent faces and the
+                // second neighbor for expansion. Do not retain hundreds
+                // of layers for a deep HueForge floor on a thin model.
+                let limit = if covered { 2 } else { planes.len() };
+                count.max((mm / s.height).ceil() as usize + 1).min(limit)
             }
         };
         let above =
             depth(p.top, motion.surface.top.thickness) + usize::from(p.density < 100 && p.top > 0);
         let below = depth(p.bottom, motion.surface.bottom.thickness);
+        let deep_shell = above > 21 || below > 20;
+        let regional = motion.color.regional(mesh, motion.vase.enabled);
         let groups = crate::toolpath::combine::Groups::new(
             &planes,
-            motion.surface.combination_limit(p, options.nozzle, s.width),
+            if regional {
+                0.
+            } else {
+                motion.surface.combination_limit(p, options.nozzle, s.width)
+            },
             raised,
             above,
             below,
@@ -790,7 +917,7 @@ impl Job {
                 footprint.observe(
                     window.back().unwrap(),
                     motion.adhesion,
-                    raised,
+                    raised || motion.belt.enabled,
                     motion.dimensions.follow_brim,
                 );
             }
@@ -799,12 +926,18 @@ impl Job {
             }
             // Seam strings, body centering, cubic refinement below roofs and
             // support projection require upper sections before starting paths.
-            let needs_model = motion.support.enabled || bodies || octree || lightning || adaptive;
-            if fresh && (needs_model || plan_seams || align_paint) {
+            let needs_model = belt_brim
+                || regional
+                || motion.support.enabled
+                || bodies
+                || octree
+                || lightning
+                || adaptive;
+            if fresh && (needs_model || plan_seams || align_paint || deep_shell) {
                 let retained = window.back().unwrap().section.retained_points();
                 if let Some(left) = section_budget.checked_sub(retained) {
                     section_budget = left;
-                } else if needs_model {
+                } else if needs_model || deep_shell {
                     return Err("Troppe sezioni complesse da conservare.".into());
                 } else {
                     // Resume streaming with local starts if keeping the full
@@ -842,19 +975,56 @@ impl Job {
                     paths.prepare_octrees(mesh, s, p, &window, above)?;
                 }
             }
+            let mut regions = if regional {
+                Some(color::Regions::build(
+                    mesh,
+                    s.position,
+                    &planes,
+                    p,
+                    &motion,
+                    options.outer_width.unwrap_or(s.width),
+                    &window,
+                )?)
+            } else {
+                None
+            };
             let supports = if motion.support.enabled {
                 crate::toolpath::supports::plan(
                     &window,
                     s,
                     motion.support,
-                    motion.surface,
-                    p.bottom > 0,
-                    &motion.bed,
-                    raft.lift(),
+                    (motion.surface, p.bottom > 0),
+                    crate::toolpath::supports::Annotations::new(
+                        mesh,
+                        s.position,
+                        &planes,
+                        motion.support.tree.enabled,
+                    )?,
+                    (&motion.bed, raft.lift()),
+                    frame
+                        .as_ref()
+                        .and_then(|f| f.floor())
+                        .map(|b| b.shifted(motion.belt.support_offset)),
                 )?
             } else {
                 Vec::new()
             };
+            let mut brim = if belt_brim && let Some(floor) = frame.as_ref().and_then(|f| f.floor())
+            {
+                crate::toolpath::adhesion::belt::Plan::build(
+                    &window,
+                    &leading_contacts,
+                    floor,
+                    &motion,
+                    first_width,
+                    options.outer_width.unwrap_or(s.width),
+                )?
+            } else {
+                None
+            };
+            if let Some(plan) = &mut brim {
+                foundation = plan.prologue(&mut paths, &window)?;
+            }
             let mut shells = crate::toolpath::supports::Batch::default();
             if let Some(base) = supports.first() {
                 footprint.exclude_supports(base);
@@ -878,7 +1048,7 @@ impl Job {
                 let reusable_curl = curl
                     .as_ref()
                     .is_none_or(|state| state.reusable(band, motion.cooling.ramp_layers));
-                let moves = if contour.is_none() && reusable_curl && !bodies && !groups.enabled() && !motion.support.enabled && motion.surface.ironing == Ironing::Off
+                let moves = if !belt_brim && !regional && contour.is_none() && reusable_curl && !bodies && !groups.enabled() && !motion.support.enabled && motion.surface.ironing == Ironing::Off
                         && motion.surface.gap_target != GapTarget::TopBottom
                         && motion.surface.top_angle.is_none()
                         && !options.fuzzy.enabled()
@@ -914,7 +1084,8 @@ impl Job {
                     // The same section may be buried on one layer and exposed
                     // on another. Never put a ledge-specific plan in the cache.
                     let j = i - window[0].index;
-                    let ledge = if options.only_one_wall_top && p.top > 0 && i + 1 < n {
+                    let ledge = if !regional && options.only_one_wall_top && p.top > 0 && i + 1 < n
+                    {
                         band.ledge(
                             j.checked_sub(1).map(|k| &window[k]),
                             &window[j + 1],
@@ -928,6 +1099,9 @@ impl Job {
                     if precise {
                         modifiers.apply(&mut paths.seams, band, planes.mesh_z(i));
                     }
+                    if let Some(plan) = &mut brim {
+                        plan.layer(&mut paths, band, supports.get(i))?;
+                    }
                     if let Some(support) = supports.get(i) {
                         let mut config = motion.support;
                         if i == 0 && !raised && motion.first_width.is_some() {
@@ -939,13 +1113,22 @@ impl Job {
                     }
                     let model_start = paths.moves.len();
                     let start = i.saturating_sub(below) - window[0].index;
-                    if i >= first_turn {
+                    if let Some(regions) = regions.as_mut() {
+                        let end = (i + above + 1 - window[0].index).min(window.len());
+                        regions.emit(
+                            &mut paths,
+                            &window,
+                            start..end,
+                            i,
+                            p,
+                            layers.last().map_or(&[], |layer| &layer.moves),
+                        )?;
+                    } else if i >= first_turn {
                         vase.turn(&mut paths, band, i + 1 == n)?;
                     } else {
                         // The upper face of a multi-layer vase floor is
                         // exposed inside the vessel, even with no top shell.
-                        let floor =
-                            motion.vase.enabled && i > 0 && i + 1 == usize::from(p.bottom).min(n);
+                        let floor = motion.vase.enabled && i > 0 && i + 1 == p.bottom.min(n);
                         let end = if floor { i + 1 } else { i + above + 1 };
                         paths.layer(
                             band,
@@ -970,7 +1153,7 @@ impl Job {
                             band,
                             planes.mesh_z(i),
                             band.top + raft.lift(),
-                            s.volume.z,
+                            slicing_volume.z,
                         )?;
                     }
                     if motion.avoid_crossing && i < first_turn {
@@ -1088,20 +1271,33 @@ impl Job {
         if let Some(stack) = projection {
             stack.finish(emit)?;
         }
+        let base = foundation.len();
         if !foundation.is_empty() {
             foundation.append(&mut layers);
             layers = foundation;
         }
+        if belt_brim
+            && base > 0
+            && let Some(frame) = &mut frame
+        {
+            let shift = (layers[0].thickness - layers[0].z).max(0.);
+            frame.raise(shift);
+            for layer in &mut layers {
+                layer.z += shift;
+            }
+            wipe_routes.prepend(base);
+        }
+        let has_rim = vase.rim.is_some();
         if let Some(rim) = vase.rim {
             if layers.len() >= crate::slice::MAX_LAYERS {
                 return Err("Troppi strati compresa la chiusura del vaso.".into());
             }
             layers.push(rim);
         }
-        let bed_mesh = footprint.prepend(&mut paths, &mut layers, s, &motion, options)?;
+        let bed_mesh = footprint.prepend(&mut paths, &mut layers, s, &motion, options, owners)?;
         motion
             .bed
-            .check_paths(s.volume, &layers, options.fuzzy.enabled())?;
+            .check_paths(s.volume, &layers, options.fuzzy.enabled(), frame.as_ref())?;
         crate::travel::plan(
             &mut layers,
             &motion,
@@ -1110,11 +1306,64 @@ impl Job {
             paths.remaining,
             &wipe_routes,
         )?;
-        let job = Self {
-            labels: gcode::Labels::new(source, s.position, &motion),
+        let mut paint = if regional {
+            layers[base..]
+                .iter()
+                .map(|layer| {
+                    layer
+                        .moves
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, m)| m.extrude && m.filament != 0)
+                        .map(|(movement, m)| color::Span {
+                            movement,
+                            filament: m.filament,
+                            range: [0., 1.],
+                        })
+                        .collect()
+                })
+                .collect()
+        } else {
+            color::project(
+                mesh,
+                s.position,
+                &planes,
+                &layers[base..],
+                p,
+                motion.color,
+                options.outer_width.unwrap_or(s.width),
+            )?
+        };
+        if !paint.is_empty() && base > 0 {
+            paint.splice(0..0, (0..base).map(|_| Vec::new()));
+        }
+        let mut job = Self {
+            frame,
+            paint,
+            object_index,
+            loads: Vec::new(),
+            program: Default::default(),
+            labels: gcode::Labels::new(source, s.position, &motion, object_index)
+                .into_iter()
+                .collect(),
+            label_regions: Vec::new(),
+            preview: gcode::Preview::new(mesh, s.position, &motion.details)?,
             bed_mesh,
-            reach_warnings: motion.bed.reach_warnings(&layers),
+            tower: crate::bed::TowerPreview::estimate(
+                &motion,
+                mesh,
+                s,
+                options.nozzle,
+                layers.last().unwrap().z,
+            ),
+            reach_warnings: motion.bed.reach_warnings(
+                &layers,
+                s.volume,
+                motion.gcode.extruder_offset,
+            ),
+            estimate: Default::default(),
             usage: Default::default(),
+            physical_layers: layers.len() - usize::from(has_rim),
             layers,
             motion,
             scarf: options.scarf,
@@ -1122,21 +1371,57 @@ impl Job {
             unused_boxes: modifiers.unused(),
             blocked_seam: modifiers.blocked,
             model_height: s.height,
+            build_volume: s.volume,
+            model_bounds: if frame.is_some() {
+                physical.xy_bounds(s.position)
+            } else {
+                source.xy_bounds(s.position)
+            },
             nozzle: options.nozzle,
         };
         job.check_auto_speed()?;
+        job.prepare_loads()?;
+        job.check_layer_changes()?;
+        job.prepare_program(mesh, s)?;
         if !job.motion.bed.collisions().is_empty() {
             job.motion
                 .bed
-                .verify(job.motion.gcode.extruder_offset, &job.simulation_gcode())?;
+                .verify(job.motion.gcode.extruder_offset, &job.simulation_body())?;
         }
         Ok(job)
+    }
+    pub fn tower_preview(&self) -> Option<&crate::bed::TowerPreview> {
+        self.tower.as_ref()
     }
     pub fn bed_mesh(&self) -> Option<crate::bed::BedMesh> {
         self.bed_mesh
     }
     pub fn warning(&self) -> Option<String> {
         let mut warnings = self.reach_warnings.clone();
+        if self.frame.is_some() && self.motion.belt.purge {
+            warnings.push("La torre a nastro è stimata nel piano materiali. Il G-code non include spurghi nel prisma.".into());
+        }
+        if self.frame.is_some() {
+            warnings.push("Simulazione a nastro. Anteprima nel piano di taglio, G-code negli assi macchina. Il brim segue il nastro inclinato. I supporti sono ritagliati sul piano del nastro.".into());
+        }
+        if self.paint.iter().any(|layer| !layer.is_empty()) {
+            warnings.push("Colori applicati in anteprima e nel piano materiali. Il G-code di simulazione rimane a utensile singolo.".into());
+        }
+        if let Some(tower) = self.tower_preview() {
+            warnings.push(
+                "Torre di spurgo solo in anteprima. I percorsi di spurgo non sono simulati.".into(),
+            );
+            warnings.extend(tower.conflicts.iter().map(|message| message.to_string()));
+        }
+        if let Some(message) = self.motion.support.base_warning() {
+            warnings.push(message.into());
+        }
+        self.motion
+            .details
+            .warn(self.motion.temperature, &mut warnings);
+        if self.motion.dynamics.load.active() && self.motion.material.density == 0. {
+            warnings.push("Densità assente o nulla. Il carico stampato risulta nullo e i limiti di massa non sono verificabili.".into());
+        }
         if let Some(mesh) = self.bed_mesh {
             if !mesh.usable() {
                 warnings.push("Griglia di sondaggio vuota. Controlla margine e limiti XY.".into());
@@ -1162,6 +1447,9 @@ impl Job {
             warnings.push("Almeno un perimetro è interamente bloccato. Per quel perimetro si usa la giunzione automatica.".to_string());
         }
         (!warnings.is_empty()).then(|| warnings.join(" "))
+    }
+    pub fn painted(&self, layer: usize) -> &[color::Span] {
+        self.paint.get(layer).map_or(&[], Vec::as_slice)
     }
     pub fn layers(&self) -> &[PrintLayer] {
         &self.layers

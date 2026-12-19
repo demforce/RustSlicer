@@ -14,7 +14,12 @@ pub(crate) struct Labels {
 }
 
 impl Labels {
-    pub(crate) fn new(mesh: &Mesh, offset: [f64; 2], motion: &Motion) -> Option<Self> {
+    pub(crate) fn new(
+        mesh: &Mesh,
+        offset: [f64; 2],
+        motion: &Motion,
+        index: usize,
+    ) -> Option<Self> {
         let options = motion.gcode;
         let flavor = motion.dynamics.flavor;
         let exclude = options.exclude_object && flavor != Flavor::Repetier;
@@ -24,11 +29,11 @@ impl Labels {
         let name = mesh.object_name();
         let mut labels = Labels::default();
         if options.label_objects {
-            labels.comment = format!("; printing object {name} id:0 copy 0\n");
-            labels.stop_comment = format!("; stop printing object {name} id:0 copy 0\n");
+            labels.comment = format!("; printing object {name} id:{index} copy 0\n");
+            labels.stop_comment = format!("; stop printing object {name} id:{index} copy 0\n");
         }
         if exclude {
-            let id = instance_name(name);
+            let id = instance_name(name, index);
             match flavor {
                 Flavor::Klipper => {
                     let center = mesh.xy_bounds(offset).center();
@@ -55,11 +60,11 @@ impl Labels {
                 }
                 Flavor::Marlin | Flavor::Marlin2 | Flavor::RepRapFirmware => {
                     labels.header = if flavor == Flavor::RepRapFirmware {
-                        format!("M486 S0 A\"{id}\"\nM486 S-1\n")
+                        format!("M486 S{index} A\"{id}\"\nM486 S-1\n")
                     } else {
-                        format!("M486 S0\nM486 A{id}\nM486 S-1\n")
+                        format!("M486 S{index}\nM486 A{id}\nM486 S-1\n")
                     };
-                    labels.start = "M486 S0\n".into();
+                    labels.start = format!("M486 S{index}\n");
                     labels.end.push_str("M486 S-1\n");
                 }
                 Flavor::Repetier => unreachable!(),
@@ -69,7 +74,7 @@ impl Labels {
     }
 }
 
-fn instance_name(name: &str) -> String {
+fn instance_name(name: &str, index: usize) -> String {
     let mut tag = String::new();
     let mut delimiter = false;
     for c in name.chars() {
@@ -85,9 +90,9 @@ fn instance_name(name: &str) -> String {
     }
     let stem = tag.trim_matches('_');
     if stem.is_empty() {
-        "id_0_copy_0".into()
+        format!("id_{index}_copy_0")
     } else {
-        format!("{stem}_id_0_copy_0")
+        format!("{stem}_id_{index}_copy_0")
     }
 }
 

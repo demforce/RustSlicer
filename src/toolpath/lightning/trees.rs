@@ -99,6 +99,10 @@ impl Boundary {
 type Locator = RTree<GeomWithData<[i64; 2], usize>>;
 
 impl Forest {
+    pub(super) fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
     fn add(&mut self, p: Coord, parent: Option<usize>) -> usize {
         let id = self.nodes.len();
         self.nodes.push(Node {
@@ -431,7 +435,7 @@ impl Forest {
         for line in &mut lines {
             line.0.reverse();
             let mut cut = trim;
-            while line.0.len() > 1 {
+            while cut > 0. && line.0.len() > 1 {
                 let last = line.0.len() - 1;
                 let v = line.0[last - 1] - line.0[last];
                 let length = norm(v).floor();

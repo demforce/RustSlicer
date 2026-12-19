@@ -80,7 +80,13 @@ fn rising_wall_is_continuous_even_with_layer_retraction_and_scarf_requested() {
     assert!(!spiral.contains("start scarf"));
     // The only remaining pullback is the terminal one after the rim.
     assert_eq!(spiral.matches(" E-").count(), 1);
-    assert!(spiral.lines().last().unwrap().starts_with("G1 E-"));
+    // Orca keeps the requested scarf flag in metadata even in vase mode.
+    let (motion, metadata) = spiral.split_once("; CONFIG_BLOCK_START\n").unwrap();
+    assert!(motion.lines().last().unwrap().starts_with("G1 E-"));
+    assert_eq!(
+        metadata,
+        "; has_scarf_joint_seam = 1\n; CONFIG_BLOCK_END\n\n"
+    );
 }
 
 #[test]
@@ -222,4 +228,28 @@ fn incompatible_vase_profiles_are_rejected_without_overwriting_settings() {
         assert_eq!(p.density, 100);
         assert_eq!(w, WallSettings::default());
     }
+}
+
+#[test]
+fn flat_rim_does_not_repeat_layer_hooks_or_allow_an_extra_pause() {
+    let mesh = support::stock(2., false);
+    let hooks = json!({"before_layer_change_gcode":"; BEFORE {total_layer_count}",
+                       "layer_change_gcode":"; AFTER {layer_num} {total_layer_count} {layer_z}"});
+    let code = slice(&mesh, hooks.clone()).unwrap().simulation_gcode();
+    assert_eq!(code.matches("; BEFORE 10").count(), 10);
+    assert_eq!(code.matches("; AFTER ").count(), 10);
+    assert!(code.contains("; AFTER 9 10 2\n"));
+    let rim = code.split_once(";LAYER:10\n").unwrap().1;
+    assert!(!rim.contains("; BEFORE") && !rim.contains("; AFTER"));
+    assert!(
+        slice(
+            &mesh,
+            json!({"machine_pause_gcode":"M0","pause_layers":[11]})
+        )
+        .is_err()
+    );
+    let mut absolute = hooks;
+    absolute["use_relative_e_distances"] = json!(0);
+    let code = slice(&mesh, absolute).unwrap().simulation_gcode();
+    assert_eq!(code.matches("; AFTER ").count(), 10);
 }

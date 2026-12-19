@@ -85,6 +85,8 @@ pub(crate) struct Geometry {
 }
 
 pub(crate) struct Section {
+    physical: Option<Rc<Section>>,
+    plan: (f64, u8, Option<f64>),
     spans: Vec<counterbore::Span>,
     pub rings: Vec<Vec<Point2>>,
     material: Region,
@@ -345,6 +347,12 @@ impl Section {
         shell * std::f64::consts::SQRT_2
     }
 
+    pub(crate) fn body(&self) -> &Region {
+        &self.material
+    }
+    fn support_outline(&self) -> &Region {
+        self.physical.as_deref().unwrap_or(self).outline()
+    }
     fn outline(&self) -> &Region {
         self.before_foot.as_ref().unwrap_or(&self.material)
     }
@@ -530,6 +538,8 @@ impl Section {
             None
         };
         Ok(Self {
+            physical: None,
+            plan: (width, loops, solid_width),
             nominal_tangent,
             paired: Default::default(),
             spans: counterbores.map_or_else(Vec::new, |plan| plan.spans),
@@ -559,6 +569,40 @@ pub(crate) struct Band {
     pub top: f64,
     pub thickness: f64,
     pub section: Rc<Section>,
+}
+
+impl Band {
+    pub(crate) fn partition(&self, material: Region) -> Result<Band, String> {
+        let section = if material == self.section.material {
+            Rc::clone(&self.section)
+        } else {
+            let s = &self.section;
+            let (width, loops, solid) = s.plan;
+            let count = if material.0.is_empty() { 0 } else { loops };
+            let mut section = Section::new(
+                vec![],
+                width,
+                s.pitch,
+                count,
+                s.options,
+                solid,
+                Geometry {
+                    material,
+                    before_foot: None,
+                    counterbores: None,
+                },
+            )?;
+            section.physical = Some(Rc::clone(s));
+            Rc::new(section)
+        };
+        Ok(Self {
+            section,
+            index: self.index,
+            top: self.top,
+            thickness: self.thickness,
+            extra_solid: self.extra_solid,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -597,6 +641,15 @@ pub(crate) struct Paths {
     pub remaining: usize,
     pub moves: Vec<Move>,
 }
+enum Solid<'a> {
+    Face(Role),
+    Interior {
+        depth: combine::Depth,
+        fill_start: usize,
+        next_seam: Option<&'a Band>,
+    },
+}
+
 enum RasterLayout<'a> {
     Sparse(&'a Band),
     Centered,
@@ -649,6 +702,7 @@ impl Paths {
             role,
             extrude: role != Role::Travel,
             internal_travel: false,
+            filament: 0,
             starts_path: false,
             material_right: false,
         });
@@ -1101,11 +1155,14 @@ impl Paths {
         &mut self,
         current: &Band,
         region: &Region,
-        role: Role,
+        solid: Solid<'_>,
         base_angle: f64,
         extra: Option<&extra::Extra>,
-        depth: combine::Depth,
     ) -> Result<(), String> {
+        let (role, depth) = match solid {
+            Solid::Face(role) => (role, combine::Depth::single(current)),
+            Solid::Interior { depth, .. } => (Role::Solid, depth),
+        };
         if self.combination.collecting() || region.0.is_empty() {
             return Ok(());
         }
@@ -1160,6 +1217,20 @@ impl Paths {
             surface.face_overlap
         };
         let start = self.moves.len();
+        let bridge = match solid {
+            Solid::Interior {
+                fill_start,
+                next_seam,
+                ..
+            } if matches!(self.combination, combine::Stage::Off)
+                && matches!(&region.0[..], [p] if p.interiors().is_empty()) =>
+            {
+                narrow::Sweep::new(&self.moves[fill_start..start], Role::Bridge)
+                    .map(|sweep| (fill_start, sweep, next_seam))
+            }
+            _ => None,
+        };
+        let mut rings_first = false;
         let mut regular = Cow::Borrowed(region);
         let mut partial = None;
         let bores = corners::Bores::new(current);
@@ -1171,9 +1242,35 @@ impl Paths {
             let mut keep = None;
             let raster_angle = (!matches!(pattern, Pattern::Plane(_))).then_some(angle);
             for (i, polygon) in region.iter().enumerate() {
+                let gap = s.options.nozzle * s.options.seam_gap / 100.;
+                let mut routed = false;
                 let fitted = corners::split(&bores, polygon, width, pitch, depth.height)
                     .or_else(|| {
-                        narrow_tracks(polygon, pitch, width, depth.height, raster_angle, 0.)
+                        let mut tracks =
+                            narrow_tracks(polygon, pitch, width, depth.height, raster_angle, 0.)?;
+                        if let Some((index, sweep, next)) = bridge
+                            && tracks.iter().all(Track::closed)
+                        {
+                            routed = true;
+                            rings_first = sweep.rings_first(
+                                &mut tracks,
+                                gap,
+                                &self.moves[index + 1..start],
+                                self.frames.center(),
+                                |from| self.seams.single_entry(next?, from),
+                            );
+                            if rings_first {
+                                self.last = sweep.from;
+                            }
+                        } else if let [axis, rings @ ..] = tracks.as_mut_slice()
+                            && !axis.closed()
+                            && !rings.is_empty()
+                            && rings.iter().all(Track::closed)
+                        {
+                            narrow::route_rings(rings, *axis.points.last().unwrap(), gap);
+                            routed = true;
+                        }
+                        Some(tracks)
                     })
                     .or_else(|| narrow::single_strip(polygon, pitch, width, s.options))
                     .or_else(|| {
@@ -1211,7 +1308,9 @@ impl Paths {
                         }
                     }
                     for mut track in tracks {
-                        walls::trim_end(&mut track, s.options.nozzle * s.options.seam_gap / 100.);
+                        if !routed {
+                            walls::trim_end(&mut track, gap);
+                        }
                         self.push(track.points[0], Role::Travel)?;
                         let first = self.moves.len();
                         for (&point, w) in track.points[1..].iter().zip(track.widths) {
@@ -1326,6 +1425,18 @@ impl Paths {
             }
         }
         depth.mark(&mut self.moves[start..], current.thickness);
+        if let Some((index, sweep, _)) = bridge
+            && (rings_first || sweep.raster_first(&self.moves[start..]))
+        {
+            // Keep the solid footprint and depth calculation isolated from
+            // the bridge. Only the initial travels change their origins.
+            if !rings_first {
+                self.moves[start].from = sweep.from;
+            }
+            self.moves[index].from = self.last;
+            self.moves[index..].rotate_left(start - index);
+            self.last = sweep.end;
+        }
         self.nominal = nominal;
         Ok(())
     }
@@ -1350,7 +1461,10 @@ impl Paths {
         let reach = s.bridge_reach(nominal);
         let mut claimed = MultiPolygon(vec![]);
         for island in exposed {
-            let span = MultiPolygon(vec![island.clone()]);
+            let mut span = MultiPolygon(vec![island.clone()]);
+            // A sub-micron reversal from the shell difference can turn
+            // into a full anchor-length spike under a mitered offset.
+            crate::dimensions::clean_offset(&mut span);
             // The roof of an enclosed recess grows into its backing
             // by distance. A miter reaches too far into square corners
             // and replaces the solid beads that belong there.
@@ -1378,22 +1492,28 @@ impl Paths {
             if mask.0.is_empty() {
                 continue;
             }
+            crate::dimensions::clean_offset(&mut mask);
             if let Some(contacts) = &contacts {
+                // Keep sub-micron slivers along slanted cuts from
+                // splitting the wall overlap into disconnected lines.
+                let padded;
+                let path = if mask
+                    .iter()
+                    .any(|p| walls::box_bounds(p.exterior()).is_none())
+                {
+                    padded = walls::inset(&mask, -2. * EPS);
+                    &padded
+                } else {
+                    &mask
+                };
                 let angle = if ext.angle > 0. && !self.surface.bridge.relative {
                     ext.angle
                 } else {
                     contacts.angle(island) + ext.angle
                 };
-                self.bridge_lines(current, &mask, Role::Bridge, angle, ext.second, extra)?;
+                self.bridge_lines(current, path, Role::Bridge, angle, ext.second, extra)?;
             } else {
-                self.solid_region(
-                    current,
-                    &mask,
-                    Role::Bottom,
-                    base_angle,
-                    extra,
-                    combine::Depth::single(current),
-                )?;
+                self.solid_region(current, &mask, Solid::Face(Role::Bottom), base_angle, extra)?;
             }
             claimed = if claimed.0.is_empty() {
                 mask
@@ -1515,7 +1635,9 @@ impl Paths {
         current: &Band,
         region: &Region,
         selection: Option<&Region>,
-    ) -> Result<Region, String> {
+        chain: bool,
+    ) -> Result<(Region, Option<Track>), String> {
+        let mut pending = None;
         let old = self.nominal;
         let width = self.surface.internal_width.unwrap_or(old);
         let pitch = current.section.pitch + width - old;
@@ -1569,6 +1691,13 @@ impl Paths {
                     for part in mask.clip(&ring, false) {
                         self.anchor_path(part.0.into_iter().map(Point2::from).collect(), options)?;
                     }
+                } else if chain
+                    && ring.0.len() == 1
+                    && polygon.interiors().is_empty()
+                    && walls::box_bounds(path).is_some()
+                    && band > EPS
+                {
+                    pending = Some(Track::uniform(points, self.nominal));
                 } else {
                     self.anchor_path(points, options)?;
                 }
@@ -1576,11 +1705,60 @@ impl Paths {
         }
         self.nominal = old;
         let interior = walls::inset(region, pitch);
-        Ok(if let Some(mask) = selection {
+        let sparse = if let Some(mask) = selection {
             interior.union(&region.difference(mask))
         } else {
             interior
-        })
+        };
+        Ok((sparse, pending))
+    }
+
+    // Chain a single bridge support loop with a rectilinear sweep. Compare
+    // both orders using the loop's canonical cut, then project its actual
+    // start onto the closest edge, as for a non-perimeter extrusion loop.
+    fn chain_anchor(
+        &mut self,
+        start: usize,
+        mut ring: Track,
+        options: WallSettings,
+    ) -> Result<(), String> {
+        let old = self.nominal;
+        self.nominal = ring.widths[0];
+        let stroke = &self.moves[start..];
+        let last = self.last;
+        let mut insert_before = false;
+        if let [travel, rows @ ..] = stroke
+            && travel.role == Role::Travel
+            && !rows.is_empty()
+        {
+            let origin = travel.from;
+            let entry = travel.to;
+            // Use the rightmost vertex on the lowest scan line, independent
+            // of the polygon kernel's arbitrary starting index.
+            let cut = *ring
+                .points
+                .iter()
+                .min_by(|a, b| a[1].total_cmp(&b[1]).then_with(|| b[0].total_cmp(&a[0])))
+                .unwrap();
+            let first = length(origin, cut) + length(cut, entry);
+            let second = length(origin, entry) + length(last, cut);
+            // Preserve the original ordering of disconnected strokes.
+            insert_before = first <= second + EPS || rows.iter().any(|m| m.role != Role::Sparse);
+            if insert_before {
+                self.last = origin;
+            }
+        }
+        seams::cut_nearest(&mut ring, self.last);
+        let before = self.moves.len();
+        self.emit_anchor(ring, options)?;
+        if insert_before {
+            self.moves[start].from = self.last;
+            let count = self.moves.len() - before;
+            self.moves[start..].rotate_right(count);
+            self.last = last;
+        }
+        self.nominal = old;
+        Ok(())
     }
 
     fn anchor_path(&mut self, points: Vec<Point2>, options: WallSettings) -> Result<(), String> {
@@ -1598,8 +1776,12 @@ impl Paths {
                 .unwrap();
             track.points[..n].rotate_left(nearest);
             track.points[n] = track.points[0];
-            walls::trim_end(&mut track, options.nozzle * options.seam_gap / 100.);
         }
+        self.emit_anchor(track, options)
+    }
+
+    fn emit_anchor(&mut self, mut track: Track, options: WallSettings) -> Result<(), String> {
+        walls::trim_end(&mut track, options.nozzle * options.seam_gap / 100.);
         self.push(track.points[0], Role::Travel)?;
         for point in &track.points[1..] {
             self.push(*point, Role::Solid)?;
@@ -1645,7 +1827,7 @@ impl Paths {
             neighbors
                 .clone()
                 .find(|b| b.index + 1 == current.index)
-                .map(|b| b.section.outline())
+                .map(|b| b.section.support_outline())
         } else {
             None
         };
@@ -1782,6 +1964,7 @@ impl Paths {
         let solid = if full { Some(fill) } else { partial.as_ref() };
         let mut iron = MultiPolygon(vec![]);
         if let Some(region) = solid {
+            let fill_start = self.moves.len();
             // Partition the solid mask. A single-layer membrane gets the
             // bottom treatment, and neither face is printed again as core.
             let mut inside = Cow::Borrowed(region);
@@ -1817,29 +2000,47 @@ impl Paths {
                 if role == Role::Bottom
                     && let Some(lower) = adjacent
                 {
-                    let backing = bottom_limit.map(|border| region.difference(border));
-                    let claim = self.external_bottom(
-                        current,
-                        &exposed,
-                        lower.outline(),
-                        backing.as_ref().unwrap_or(region),
-                        base,
-                        extra.as_ref(),
-                    )?;
-                    if let Some(sparse) = core.as_mut() {
-                        *sparse = sparse.difference(&claim);
+                    // A change of region can expose a floor over a different
+                    // material. Reserve actual air gaps for bridge generation
+                    // and fill the supported remainder after bridge anchors.
+                    let support = lower.support_outline();
+                    let gap = if lower.physical.is_some() {
+                        Cow::Owned(exposed.difference(support))
+                    } else {
+                        Cow::Borrowed(exposed.as_ref())
+                    };
+                    if !gap.0.is_empty() {
+                        let backing = bottom_limit.map(|border| region.difference(border));
+                        let claim = self.external_bottom(
+                            current,
+                            &gap,
+                            support,
+                            backing.as_ref().unwrap_or(region),
+                            base,
+                            extra.as_ref(),
+                        )?;
+                        if let Some(sparse) = core.as_mut() {
+                            *sparse = sparse.difference(&claim);
+                        }
+                        if lower.physical.is_some() {
+                            let rest = exposed.difference(&claim);
+                            if !rest.0.is_empty() {
+                                self.solid_region(
+                                    current,
+                                    &rest,
+                                    Solid::Face(role),
+                                    base,
+                                    extra.as_ref(),
+                                )?;
+                            }
+                            inside = Cow::Owned(inside.difference(&claim.union(exposed.as_ref())));
+                        } else {
+                            inside = Cow::Owned(inside.difference(&claim));
+                        }
+                        continue;
                     }
-                    inside = Cow::Owned(inside.difference(&claim));
-                    continue;
                 }
-                self.solid_region(
-                    current,
-                    &exposed,
-                    role,
-                    base,
-                    extra.as_ref(),
-                    combine::Depth::single(current),
-                )?;
+                self.solid_region(current, &exposed, Solid::Face(role), base, extra.as_ref())?;
                 if surface.ironing != Ironing::Off
                     && (role != Role::Top || surface.top.density > 0.)
                     && (surface.ironing == Ironing::Solid
@@ -1940,8 +2141,32 @@ impl Paths {
                 return Ok(());
             }
             if !inside.0.is_empty() {
+                // Evaluate the next seam from each possible exit only when
+                // the current solid is the last operation on this layer.
+                let next_seam = if full
+                    && fill_start < self.moves.len()
+                    && deferred.is_empty()
+                    && !s.options.infill_first
+                    && surface.ironing == Ironing::Off
+                    && let Some(next) = next_layer
+                    && next.section.outline() == s.outline()
+                {
+                    Some(next)
+                } else {
+                    None
+                };
                 for (part, depth) in self.combination.split(current, Role::Solid, &inside) {
-                    self.solid_region(current, &part, Role::Solid, base, extra.as_ref(), depth)?;
+                    self.solid_region(
+                        current,
+                        &part,
+                        Solid::Interior {
+                            depth,
+                            fill_start,
+                            next_seam,
+                        },
+                        base,
+                        extra.as_ref(),
+                    )?;
                     // A lower layer in a combined group may be empty
                     // here. Only iron the material actually deposited.
                     if surface.ironing == Ironing::Solid {
@@ -1977,6 +2202,7 @@ impl Paths {
             let original_overlap = self.surface.overlap;
             self.surface.overlap = sparse_overlap;
             let surface = self.surface;
+            let mut pending = None;
             let anchored = if let Some(next) = next_layer
                 && let Some(target) = internal::roof(next, neighbors, n, p, surface)
             {
@@ -1996,7 +2222,7 @@ impl Paths {
                     && !Rc::ptr_eq(s, &next.section)
                     && below.is_some_and(|b| !Rc::ptr_eq(b, s) && b.outline() != s.outline())
                     && s.outline() != next.section.outline()
-                    && (next.index + usize::from(p.top) >= n
+                    && (next.index + p.top >= n
                         || at_top
                             .is_some_and(|last| last.top - next.top + EPS < surface.top.thickness));
                 if !next.extra_solid && !sloped_roof && plan != *region {
@@ -2024,13 +2250,19 @@ impl Paths {
                     if selection.0.is_empty() {
                         None
                     } else {
-                        Some(self.anchor(current, &expanded, Some(&selection))?)
+                        Some(self.anchor(current, &expanded, Some(&selection), false)?.0)
                     }
                 } else if plan == *region {
-                    Some(self.anchor(current, &expanded, None)?)
+                    let chain = matches!(p.pattern, Infill::Rectilinear | Infill::Aligned)
+                        && surface.multiline == 1
+                        && matches!(self.combination, combine::Stage::Off)
+                        && s.layout.is_none();
+                    let (interior, ring) = self.anchor(current, &expanded, None, chain)?;
+                    pending = ring;
+                    Some(interior)
                 } else {
                     let selection = s.expand(&plan, surface.overlap, extra.as_ref());
-                    Some(self.anchor(current, &expanded, Some(&selection))?)
+                    Some(self.anchor(current, &expanded, Some(&selection), false)?.0)
                 };
                 // Orca plans bridges before the support loop and before
                 // combining sparse layers. Inclined and curved strokes
@@ -2068,6 +2300,7 @@ impl Paths {
                                 result.as_ref().unwrap_or(&expanded)
                             },
                             combine::Depth::single(current),
+                            false,
                         )?;
                         (self.last, self.remaining) = saved;
                         Some(Rc::from(self.moves.split_off(start)))
@@ -2086,10 +2319,14 @@ impl Paths {
                 self.surface.overlap = original_overlap;
                 return Ok(());
             }
+            let start = self.moves.len();
             if p.density > 0 {
                 for (part, depth) in self.combination.split(current, Role::Sparse, sparse) {
-                    self.sparse_pass(current, p, &part, depth)?;
+                    self.sparse_pass(current, p, &part, depth, pending.is_some())?;
                 }
+            }
+            if let Some(ring) = pending {
+                self.chain_anchor(start, ring, s.options)?;
             }
             self.surface.overlap = original_overlap;
         }
@@ -2143,6 +2380,7 @@ impl Paths {
         p: Process,
         sparse: &Region,
         depth: combine::Depth,
+        chain: bool,
     ) -> Result<(), String> {
         let surface = self.surface;
         let sparse_angle = self.rotations.sparse.get(current.index).copied();
@@ -2204,9 +2442,15 @@ impl Paths {
                 self.multiline(sparse, &bands, current)?;
             }
             Infill::Rectilinear | Infill::Aligned => {
+                // A fixed raster and its support ring need the same endpoint
+                // order for equivalent angles such as 0 and 180 degrees.
                 self.raster_rows(
                     sparse,
-                    direction,
+                    if chain {
+                        direction.rem_euclid(180.)
+                    } else {
+                        direction
+                    },
                     spacing,
                     Role::Sparse,
                     Some(bead),
@@ -2497,22 +2741,40 @@ impl Paths {
                 );
             let concave =
                 solid_face && polygon.interiors().is_empty() && !polygon.exterior().is_convex();
-            let fixed_bridge = role.is_bridge()
-                && dense
-                && sin.abs().min(cos.abs()) < EPS
+            let fixed_bridge = dense
                 && polygon.interiors().is_empty()
-                && (walls::box_bounds(polygon.exterior()).is_some()
-                    || role == Role::InternalBridge && concave);
+                && (role == Role::Bridge
+                    || role == Role::InternalBridge
+                        && sin.abs().min(cos.abs()) < EPS
+                        && (walls::box_bounds(polygon.exterior()).is_some() || concave));
             let origin =
                 center[1] * cos - center[0] * sin + if fixed_bridge { spacing * 0.5 } else { 0. };
-            let first = ((low + bead_pitch * 0.5 - origin - EPS) / spacing).ceil();
+            let mut first = ((low + bead_pitch * 0.5 - origin - EPS) / spacing).ceil();
+            let mut last = ((high - bead_pitch * 0.5 - origin + EPS) / spacing).floor();
+            // The first and last lines must cross the inner contour. The
+            // bounding box alone can admit another row at a slanted tip.
+            if fixed_bridge
+                && role == Role::Bridge
+                && first < last
+                && walls::box_bounds(polygon.exterior()).is_none()
+            {
+                let inner = walls::inset(&MultiPolygon(vec![polygon.clone()]), 0.5 * bead_pitch);
+                let mut start = f64::INFINITY;
+                let mut end = f64::NEG_INFINITY;
+                for p in inner.iter().flat_map(|part| &part.exterior().0) {
+                    let t = p.y * cos - p.x * sin;
+                    start = start.min(t);
+                    end = end.max(t);
+                }
+                if start < end {
+                    first = ((start - origin - EPS) / spacing).ceil();
+                    last = ((end - origin + EPS) / spacing).floor();
+                }
+            }
             // An external strip narrower than a grid cell still needs
             // a centerline when the fixed grid misses it entirely.
-            let fixed_bridge = fixed_bridge
-                && (role == Role::InternalBridge
-                    || origin + first * spacing <= high - bead_pitch * 0.5 + EPS);
+            let fixed_bridge = fixed_bridge && (role == Role::InternalBridge || first <= last);
             let rows = if shared || fixed_bridge {
-                let last = ((high - bead_pitch * 0.5 - origin + EPS) / spacing).floor();
                 (last - first + 1.).max(0.)
             } else if solid_support {
                 // Solid rows start half a pitch either side of the center.

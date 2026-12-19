@@ -2,7 +2,9 @@
 //! once per camera change. Painting reuses that buffer and never changes
 //! print orientation, source triangle order or the STL on disk.
 use eframe::egui::{self as ui, Color32};
-use orca_rust_core::mesh::{Mesh, Point, Pose, SeamBrush, SeamMap, SeamPaint, Triangle};
+use orca_rust_core::mesh::{
+    FilamentMap, Mesh, PaintTarget, Point, Pose, SeamBrush, SeamMap, SeamPaint, Triangle,
+};
 use orca_rust_desktop::Session;
 use std::{fs::OpenOptions, io::Write, path::Path};
 
@@ -129,7 +131,12 @@ impl View {
         }
     }
 
-    fn dab(&self, mesh: &Mesh, brush: SeamBrush) -> Result<Option<SeamMap>, String> {
+    fn dab(
+        &self,
+        mesh: &Mesh,
+        target: PaintTarget,
+        brush: SeamBrush,
+    ) -> Result<Option<SeamMap>, String> {
         let scale = self.projection.scale;
         let [w, h] = self.camera.size;
         let range = |i: usize, limit: usize| {
@@ -146,7 +153,8 @@ impl View {
                 }
             }
         }
-        mesh.paint_stroke(
+        mesh.facet_stroke(
+            target,
             brush,
             faces,
             |p| {
@@ -160,8 +168,10 @@ impl View {
         )
     }
 
-    fn image(&self, mesh: &Mesh) -> ui::ColorImage {
-        let paint = mesh.seam_paint();
+    fn image(&self, mesh: &Mesh, channel: Option<PaintTarget>) -> ui::ColorImage {
+        let materials = channel.is_none();
+        let target = channel.unwrap_or_default();
+        let paint = mesh.facet_map(target).labels();
         let w = self.camera.size[0];
         let mut pixels: Vec<_> = self
             .ids
@@ -177,14 +187,34 @@ impl View {
                 if (i % w > 0 && self.ids[i - 1] != id) || (i >= w && self.ids[i - w] != id) {
                     return Color32::from_rgb(56, 74, 90);
                 }
+                if materials {
+                    return paint_color(SeamPaint::Clear);
+                }
                 paint_color(paint.get(id as usize).copied().unwrap_or_default())
             })
             .collect();
-        for id in mesh.seam_map().split_faces() {
+        if materials {
+            for id in mesh.filament_map().faces() {
+                if self.hover == Some(id) {
+                    continue;
+                }
+                mesh.visit_filament_face(id, |t, slot| {
+                    if slot != 0 {
+                        self.projection.raster(t, self.camera.size, |j, _| {
+                            if self.ids[j] == id as u32 {
+                                pixels[j] = filament_color(slot);
+                            }
+                        });
+                    }
+                });
+            }
+            return ui::ColorImage::new(self.camera.size, pixels);
+        }
+        for id in mesh.facet_map(target).split_faces() {
             if self.hover == Some(id) {
                 continue;
             }
-            mesh.visit_seam_face(id, |t, c| {
+            mesh.visit_painted_face(target, id, |t, c| {
                 if c != SeamPaint::Clear {
                     self.projection.raster(t, self.camera.size, |j, _| {
                         if self.ids[j] == id as u32 {
@@ -198,7 +228,16 @@ impl View {
     }
 }
 
+pub fn filament_color(slot: u8) -> Color32 {
+    ui::ecolor::Hsva::new((f32::from(slot) * 0.618_034).fract(), 0.76, 0.98, 1.).into()
+}
+
 pub struct Editor {
+    channel: Option<PaintTarget>,
+    support_history: Vec<SeamMap>,
+    support_file: String,
+    slot: u8,
+    colors: Vec<FilamentMap>,
     pub open: bool,
     angles: [f64; 2],
     brush: SeamPaint,
@@ -214,6 +253,11 @@ pub struct Editor {
 impl Default for Editor {
     fn default() -> Self {
         Self {
+            channel: Some(PaintTarget::Seam),
+            support_history: Vec::new(),
+            support_file: "supporti.json".into(),
+            slot: 2,
+            colors: Vec::new(),
             open: false,
             angles: [30., 20.],
             brush: SeamPaint::Enforced,
@@ -228,11 +272,11 @@ impl Default for Editor {
     }
 }
 
-fn remember(history: &mut Vec<SeamMap>, session: &Session) {
+fn remember<T>(history: &mut Vec<T>, map: T) {
     if history.len() >= 16 {
         history.remove(0);
     }
-    history.push(session.source_mesh().unwrap().seam_map().clone());
+    history.push(map);
 }
 
 impl Editor {
@@ -243,29 +287,70 @@ impl Editor {
     ) -> Result<Option<String>, String> {
         let mut message = None;
         let mut changed = false;
+        let previous = self.channel;
         u.horizontal_wrapped(|u| {
-            u.strong("Dipingi giunzioni");
-            for (brush, label, color) in [
-                (SeamPaint::Enforced, "Forza", Color32::LIGHT_GREEN),
-                (SeamPaint::Blocked, "Blocca", Color32::LIGHT_RED),
-                (SeamPaint::Clear, "Gomma", Color32::LIGHT_BLUE),
-            ] {
-                u.selectable_value(
-                    &mut self.brush,
-                    brush,
-                    ui::RichText::new(label).color(color),
-                );
+            u.selectable_value(&mut self.channel, Some(PaintTarget::Seam), "Giunzioni");
+            u.selectable_value(&mut self.channel, Some(PaintTarget::Support), "Supporti");
+            u.selectable_value(&mut self.channel, None, "Filamenti");
+        });
+        if self.channel != previous {
+            self.view = None;
+            self.circle = false;
+            self.stroke = false;
+            self.last = None;
+        }
+        let target = self.channel.unwrap_or_default();
+        let (history, file) = match target {
+            PaintTarget::Support => {
+                u.small("Dipingi la parte inferiore degli sbalzi. Attiva Genera supporti e scegli Manuali per limitare i contatti alle zone forzate.");
+                (&mut self.support_history, &mut self.support_file)
             }
-            if u.add_enabled(!self.history.is_empty(), ui::Button::new("Annulla"))
-                .clicked()
-            {
-                session.set_seam_paint(self.history.pop().unwrap())?;
-                changed = true;
-            }
-            if u.button("Cancella tutto").clicked() {
-                remember(&mut self.history, session);
-                session.set_seam_paint(Vec::new())?;
-                changed = true;
+            PaintTarget::Seam => (&mut self.history, &mut self.file),
+        };
+        u.horizontal_wrapped(|u| {
+            if self.channel.is_none() {
+                u.add(ui::Slider::new(&mut self.slot, 1..=32).text("Filamento"));
+                u.colored_label(filament_color(self.slot), "██");
+                if u.add_enabled(!self.colors.is_empty(), ui::Button::new("Annulla"))
+                    .clicked()
+                {
+                    session.set_filament_paint(self.colors.pop().unwrap())?;
+                    changed = true;
+                }
+                if u.button("Cancella colori").clicked() {
+                    remember(
+                        &mut self.colors,
+                        session.source_mesh().unwrap().filament_map().clone(),
+                    );
+                    session.set_filament_paint(FilamentMap::default())?;
+                    changed = true;
+                }
+            } else {
+                for (brush, label, color) in [
+                    (SeamPaint::Enforced, "Forza", Color32::LIGHT_GREEN),
+                    (SeamPaint::Blocked, "Blocca", Color32::LIGHT_RED),
+                    (SeamPaint::Clear, "Gomma", Color32::LIGHT_BLUE),
+                ] {
+                    u.selectable_value(
+                        &mut self.brush,
+                        brush,
+                        ui::RichText::new(label).color(color),
+                    );
+                }
+                if u.add_enabled(!history.is_empty(), ui::Button::new("Annulla"))
+                    .clicked()
+                {
+                    session.set_facet_paint(target, history.pop().unwrap())?;
+                    changed = true;
+                }
+                if u.button("Cancella tutto").clicked() {
+                    remember(
+                        history,
+                        session.source_mesh().unwrap().facet_map(target).clone(),
+                    );
+                    session.set_facet_paint(target, Vec::new())?;
+                    changed = true;
+                }
             }
             if u.button("Fine").clicked() {
                 self.open = false;
@@ -274,6 +359,12 @@ impl Editor {
         })
         .inner?;
         u.horizontal_wrapped(|u| {
+            if self.channel.is_none() {
+                u.small(
+                    "Facce intere · Colori indicativi per numero di filamento · Salva nel 3MF.",
+                );
+                return;
+            }
             u.selectable_value(&mut self.circle, false, "Faccia intera");
             u.selectable_value(&mut self.circle, true, "Cerchio");
             if self.circle {
@@ -299,16 +390,25 @@ impl Editor {
             );
         });
         u.horizontal_wrapped(|u| {
-            u.text_edit_singleline(&mut self.file);
-            let file = Path::new(self.file.trim());
+            if self.channel.is_none() {
+                return Ok(());
+            }
+            u.text_edit_singleline(file);
+            let file = Path::new(file.trim());
             if u.button("Apri pittura").clicked() {
-                let labels = session.source_mesh().unwrap().read_seam_paint(file)?;
-                remember(&mut self.history, session);
-                session.set_seam_paint(labels)?;
+                let labels = session
+                    .source_mesh()
+                    .unwrap()
+                    .read_facet_paint(target, file)?;
+                remember(
+                    history,
+                    session.source_mesh().unwrap().facet_map(target).clone(),
+                );
+                session.set_facet_paint(target, labels)?;
                 changed = true;
             }
             if u.button("Salva nuovo JSON").clicked() {
-                let text = session.source_mesh().unwrap().seam_paint_json();
+                let text = session.source_mesh().unwrap().facet_paint_json(target);
                 OpenOptions::new()
                     .create_new(true)
                     .write(true)
@@ -360,7 +460,18 @@ impl Editor {
         } else if let (Some(i), Some(p)) = (hit, pos) {
             let color = if erase { SeamPaint::Clear } else { self.brush };
             let mesh = session.mesh().unwrap();
-            if self.circle {
+            if self.channel.is_none() {
+                let mut map = mesh.filament_map().clone();
+                map.set(i, if erase { 0 } else { self.slot })?;
+                if mesh.filament_map() != &map {
+                    if !self.stroke {
+                        remember(&mut self.colors, mesh.filament_map().clone());
+                    }
+                    session.set_filament_paint(map)?;
+                    self.stroke = response.dragged();
+                    changed = true;
+                }
+            } else if self.circle {
                 let to = p.map(|x| x / view.projection.scale);
                 let brush = SeamBrush {
                     from: self.last.unwrap_or(to),
@@ -369,28 +480,34 @@ impl Editor {
                     color,
                 };
                 if self.last != Some(to)
-                    && let Some(map) = view.dab(mesh, brush)?
+                    && let Some(map) = view.dab(mesh, target, brush)?
                 {
                     if !self.stroke {
-                        remember(&mut self.history, session);
+                        remember(
+                            history,
+                            session.source_mesh().unwrap().facet_map(target).clone(),
+                        );
                     }
-                    session.set_seam_paint(map)?;
+                    session.set_facet_paint(target, map)?;
                     self.stroke = response.dragged();
                     changed = true;
                 }
                 self.last = response.dragged().then_some(to);
-            } else if mesh.seam_map().uniform(i) != Some(color) {
+            } else if mesh.facet_map(target).uniform(i) != Some(color) {
                 if !self.stroke {
-                    remember(&mut self.history, session);
+                    remember(
+                        history,
+                        session.source_mesh().unwrap().facet_map(target).clone(),
+                    );
                 }
                 self.stroke = response.dragged();
-                session.paint_face(i, color)?;
+                session.paint_facet(target, i, color)?;
                 changed = true;
             }
         }
         if changed || hover != view.hover || view.texture.is_none() {
             view.hover = hover;
-            let image = view.image(session.mesh().unwrap());
+            let image = view.image(session.mesh().unwrap(), self.channel);
             let opts = ui::TextureOptions::NEAREST;
             if let Some(texture) = &mut view.texture {
                 texture.set(image, opts);
@@ -413,11 +530,27 @@ impl Editor {
             painter.circle_stroke(cursor, r, ui::Stroke::new(1.5, paint_color(self.brush)));
         }
         if let Some(i) = hit {
-            let label = match session.mesh().unwrap().seam_map().uniform(i) {
-                Some(SeamPaint::Enforced) => "forzata",
-                Some(SeamPaint::Blocked) => "bloccata",
-                Some(SeamPaint::Clear) => "libera",
-                None => "suddivisa",
+            let mesh = session.mesh().unwrap();
+            let label = if self.channel.is_none() {
+                let mut slots = std::collections::BTreeSet::new();
+                mesh.visit_filament_face(i, |_, slot| {
+                    slots.insert(slot);
+                });
+                if slots.len() > 1 {
+                    "suddivisa".into()
+                } else if slots.contains(&0) {
+                    "libera".into()
+                } else {
+                    format!("filamento {}", slots.first().unwrap())
+                }
+            } else {
+                match mesh.facet_map(target).uniform(i) {
+                    Some(SeamPaint::Enforced) => "forzata",
+                    Some(SeamPaint::Blocked) => "bloccata",
+                    Some(SeamPaint::Clear) => "libera",
+                    None => "suddivisa",
+                }
+                .to_owned()
             };
             u.painter().text(
                 rect.left_top() + ui::vec2(8., 6.),
@@ -428,7 +561,7 @@ impl Editor {
             );
         }
         if changed {
-            message = Some("Pittura aggiornata. Affetta per vedere le giunzioni.".into());
+            message = Some("Pittura aggiornata. Affetta per aggiornare l’anteprima.".into());
         }
         Ok(message)
     }
@@ -443,8 +576,25 @@ mod tests {
 
     #[test]
     fn primary_click_paints_a_visible_face_and_secondary_erases() {
+        click_and_erase(Some(PaintTarget::Seam));
+    }
+
+    #[test]
+    fn primary_click_paints_a_filament_and_secondary_restores_the_default() {
+        click_and_erase(None);
+    }
+
+    #[test]
+    fn support_click_and_erase_leave_the_seam_channel_unchanged() {
+        click_and_erase(Some(PaintTarget::Support));
+    }
+
+    fn click_and_erase(channel: Option<PaintTarget>) {
+        let materials = channel.is_none();
+        let target = channel.unwrap_or_default();
         let ctx = ui::Context::default();
         let mut editor = Editor {
+            channel,
             angles: [0., 0.],
             ..Default::default()
         };
@@ -475,7 +625,22 @@ mod tests {
                     editor.show(u, &mut session).unwrap();
                 });
             });
-            session.mesh().unwrap().seam_paint().to_vec()
+            let m = session.mesh().unwrap();
+            assert_eq!(
+                m.filament_map(),
+                session.source_mesh().unwrap().filament_map()
+            );
+            assert_eq!(
+                m.facet_map(target),
+                session.source_mesh().unwrap().facet_map(target)
+            );
+            if target == PaintTarget::Support {
+                assert!(m.seam_paint().is_empty());
+            }
+            (
+                m.facet_map(target).labels().to_vec(),
+                m.filament_map().clone(),
+            )
         };
         render(Vec::new());
         for (button, count) in [
@@ -489,10 +654,15 @@ mod tests {
                 modifiers: Default::default(),
             };
             render(vec![ui::Event::PointerMoved(pos), click(true)]);
-            let labels = render(vec![click(false)]);
+            let (labels, colors) = render(vec![click(false)]);
+            assert_eq!(colors.faces().count(), if materials { count } else { 0 });
+            for i in colors.faces() {
+                assert!(i < 2);
+                assert_eq!(colors.code(i), Some("8"));
+            }
             assert_eq!(
                 labels.iter().filter(|&&c| c == SeamPaint::Enforced).count(),
-                count
+                if materials { 0 } else { count }
             );
             assert!(labels.iter().skip(2).all(|&c| c == SeamPaint::Clear));
         }
@@ -516,11 +686,11 @@ mod tests {
             radius: 0.65,
             color: SeamPaint::Blocked,
         };
-        let empty = view.image(&mesh);
-        let painted = view.dab(&mesh, brush).unwrap().unwrap();
+        let empty = view.image(&mesh, Some(PaintTarget::Seam));
+        let painted = view.dab(&mesh, PaintTarget::Seam, brush).unwrap().unwrap();
         assert_eq!(painted.split_faces().collect::<Vec<_>>(), [0, 1]);
         mesh.set_seam_paint(painted).unwrap();
-        let image = view.image(&mesh);
+        let image = view.image(&mesh, Some(PaintTarget::Seam));
         for x in [57, 70, 90, 103] {
             assert_eq!(image.pixels[80 * 160 + x], Color32::LIGHT_RED);
         }
@@ -528,6 +698,7 @@ mod tests {
         let erased = view
             .dab(
                 &mesh,
+                PaintTarget::Seam,
                 SeamBrush {
                     color: SeamPaint::Clear,
                     ..brush
@@ -536,7 +707,10 @@ mod tests {
             .unwrap()
             .unwrap();
         mesh.set_seam_paint(erased).unwrap();
-        assert_eq!(view.image(&mesh).pixels, empty.pixels);
+        assert_eq!(
+            view.image(&mesh, Some(PaintTarget::Seam)).pixels,
+            empty.pixels
+        );
     }
 
     #[test]
@@ -564,7 +738,7 @@ mod tests {
         assert_ne!(top.ids[80 * 160 + 24], EMPTY);
         assert_eq!(front.ids[0], EMPTY);
         assert_eq!(
-            front.image(&mesh).pixels[80 * 160 + 40],
+            front.image(&mesh, Some(PaintTarget::Seam)).pixels[80 * 160 + 40],
             Color32::LIGHT_GREEN
         );
     }

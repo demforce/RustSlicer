@@ -1,15 +1,92 @@
 use orca_rust_core::{
     job::{Job, Process, Role, Settings},
     mesh::{Model, SeamBox, SeamTarget},
-    profile::{Profile, supported},
+    profile::{ConflictChoice, Profile, supported},
     slice::Volume,
     walls::WallSettings,
 };
-use std::io::Read;
+use std::{io::Read, path::Path};
 fn inspect() -> Result<(), String> {
     let input = std::env::args_os()
         .nth(1)
         .ok_or("Uso: cargo run --example inspect -- <file.stl|file.3mf>")?;
+    if input == "--heads" {
+        let path = std::env::args_os()
+            .nth(2)
+            .ok_or("Indica un profilo JSON.")?;
+        let mut profile =
+            Profile::from_json(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)?;
+        if let Some(mode) = std::env::args().nth(3) {
+            profile.put("imex_parallel_mode", &mode);
+        }
+        println!(
+            "{}",
+            profile
+                .head_plan(Volume {
+                    x: 220.,
+                    y: 220.,
+                    z: 250.
+                })?
+                .report()
+        );
+        return Ok(());
+    }
+    if input == "--integrations" {
+        let path = std::env::args_os()
+            .nth(2)
+            .ok_or("Indicare il percorso del profilo JSON.")?;
+        let profile =
+            Profile::from_json(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)?;
+        println!("{}", profile.integrations()?.report());
+        return Ok(());
+    }
+    if input == "--list-options" {
+        use orca_rust_core::profile::{CATALOG, Details};
+        for row in CATALOG.lines() {
+            let (key, _) = row.split_once('\t').unwrap();
+            let status = if orca_rust_core::profile::presets::supports(key) {
+                "preset"
+            } else if orca_rust_core::profile::resin::metadata(key)
+                || orca_rust_core::profile::integrations::supports(key)
+                || Details::supports(key)
+                    && !key.starts_with("extruder_clearance_")
+                    && !matches!(
+                        key,
+                        "print_sequence"
+                            | "combine_brims"
+                            | "nozzle_height"
+                            | "enable_prime_tower"
+                            | "prime_tower_brim_width"
+                            | "prime_tower_width"
+                            | "wipe_tower_cone_angle"
+                            | "wipe_tower_extra_rib_length"
+                            | "wipe_tower_rib_width"
+                            | "wipe_tower_rotation_angle"
+                            | "wipe_tower_type"
+                            | "wipe_tower_wall_type"
+                            | "wipe_tower_x"
+                            | "wipe_tower_y"
+                            | "thumbnails"
+                            | "machine_load_filament_time"
+                            | "thumbnails_format"
+                            | "use_3mf"
+                            | "best_object_pos"
+                            | "timelapse_type"
+                            | "farthest_point_timelapse"
+                            | "wrapping_detection_layers"
+                            | "enable_wrapping_detection"
+                    )
+            {
+                "profile"
+            } else if supported(key) {
+                "active"
+            } else {
+                "inactive"
+            };
+            println!("{row}\t{status}");
+        }
+        return Ok(());
+    }
     let file = std::fs::File::open(&input).map_err(|e| e.to_string())?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("Serve un file STL o 3MF regolare.".into());
@@ -24,7 +101,9 @@ fn inspect() -> Result<(), String> {
         position,
     } = Model::from_file_bytes(&buffer, std::path::Path::new(&input))?;
     if position.is_some() {
-        eprintln!("3MF: geometria e giunzioni importate. Profilo di stampa incorporato ignorato.");
+        eprintln!(
+            "3MF: geometria, colori e giunzioni importate. Profilo di stampa incorporato ignorato."
+        );
     }
     let mut boxes = Vec::new();
     let mut export = None;
@@ -40,7 +119,17 @@ fn inspect() -> Result<(), String> {
     };
     let mut process = Process::default();
     let mut walls = WallSettings::default();
+    let mut resin = false;
+    let mut mask_layer = None;
+    let mut materials = None;
     let mut profile = Profile::default();
+    let mut simulation_dir = None;
+    let mut library: Option<orca_rust_core::profile::PresetLibrary> = None;
+    let mut refresh = false;
+    let mut auto_printer = false;
+    let mut shared = false;
+    let mut corrections = Vec::new();
+    let mut switch = None;
     let mut changes = Vec::new();
     let mut center = false;
     let mut arrange = false;
@@ -52,6 +141,22 @@ fn inspect() -> Result<(), String> {
             .to_str()
             .and_then(|f| f.strip_prefix("--"))
             .ok_or("Opzione non valida")?;
+        if flag == "sla-plan" {
+            resin = true;
+            continue;
+        }
+        if flag == "shared-filaments" {
+            shared = true;
+            continue;
+        }
+        if flag == "auto-printer" {
+            auto_printer = true;
+            continue;
+        }
+        if flag == "refresh-presets" {
+            refresh = true;
+            continue;
+        }
         if flag == "center-on-bed" {
             center = true;
             continue;
@@ -84,6 +189,14 @@ fn inspect() -> Result<(), String> {
             continue;
         }
         let key = match name.as_str() {
+            "sla_mask_layer" => {
+                mask_layer = Some(
+                    value
+                        .parse::<usize>()
+                        .map_err(|_| "Numero di strato SLA non valido.")?,
+                );
+                continue;
+            }
             "arrange" => {
                 arrange = match value.as_str() {
                     "0" => false,
@@ -92,10 +205,46 @@ fn inspect() -> Result<(), String> {
                 };
                 continue;
             }
+            "simulation_dir" => {
+                if !Path::new(&value).is_dir() || simulation_dir.replace(value).is_some() {
+                    return Err("Indica una sola cartella di destinazione esistente.".into());
+                }
+                continue;
+            }
             "export_3mf" => {
                 if export.replace(value).is_some() {
                     return Err("Specifica un solo file 3MF di uscita.".into());
                 }
+                continue;
+            }
+            "paint_color" => {
+                let input: std::collections::BTreeMap<usize, serde_json::Value> =
+                    serde_json::from_slice(&std::fs::read(value).map_err(|e| e.to_string())?)
+                        .map_err(|e| e.to_string())?;
+                let mut map = mesh.filament_map().clone();
+                for (face, value) in input {
+                    if face >= mesh.face_count() {
+                        return Err("Indice della faccia fuori dai limiti del modello.".into());
+                    }
+                    if let Some(code) = value.as_str() {
+                        map.set_code(face, code)?;
+                    } else {
+                        map.set(
+                            face,
+                            value
+                                .as_u64()
+                                .and_then(|x| x.try_into().ok())
+                                .ok_or("Numero di filamento non valido.")?,
+                        )?;
+                    }
+                }
+                mesh.set_filament_paint(map)?;
+                continue;
+            }
+            "support_paint" => {
+                let target = orca_rust_core::mesh::PaintTarget::Support;
+                let paint = mesh.read_facet_paint(target, std::path::Path::new(&value))?;
+                mesh.set_facet_paint(target, paint)?;
                 continue;
             }
             "seam_paint" => {
@@ -128,9 +277,55 @@ fn inspect() -> Result<(), String> {
                 });
                 continue;
             }
+            "switch_printer" => {
+                switch = Some(value);
+                continue;
+            }
+            "preset_vendor" => {
+                if library.is_some() {
+                    return Err("Indica un solo catalogo prima di --preset-library.".into());
+                }
+                library = Some(orca_rust_core::profile::PresetLibrary::from_vendor(&value)?);
+                continue;
+            }
+            "preset_library" => {
+                let text = std::fs::read_to_string(&value).map_err(|e| format!("{value}: {e}"))?;
+                library.get_or_insert_default().add_json(&text)?;
+                continue;
+            }
+            "material_plan" => {
+                let text = std::fs::read_to_string(value).map_err(|e| e.to_string())?;
+                materials = Some(
+                    serde_json::from_str(&text).map_err(|e| format!("Profilo materiali: {e}"))?,
+                );
+                continue;
+            }
             "profile" => {
                 let text = std::fs::read_to_string(value).map_err(|e| e.to_string())?;
                 profile = Profile::from_json(&text)?;
+                continue;
+            }
+            "resolve_conflict" => {
+                corrections.push(match value.as_str() {
+                    "firmware" => ConflictChoice::Firmware,
+                    "wipe" => ConflictChoice::Wipe,
+                    "relative" => ConflictChoice::Relative,
+                    "fan-defaults" => ConflictChoice::FanDefaults,
+                    "fan-cap" => ConflictChoice::FanCap,
+                    "bed-height" => ConflictChoice::BedHeight,
+                    "layer-fit" => ConflictChoice::LayerFit,
+                    "shrink-z-default" => ConflictChoice::ShrinkZDefault,
+                    "shrink-z-xy" => ConflictChoice::ShrinkZFromXY,
+                    "bed-first" => ConflictChoice::BedFirst,
+                    "support-current"=>ConflictChoice::SupportCurrent,
+                    "cut-default" => ConflictChoice::CutDefault,
+                    "absolute" => ConflictChoice::Absolute,
+                    _ => {
+                        return Err(
+                            "Usa --resolve-conflict firmware, wipe, relative, absolute, fan-defaults, fan-cap, cut-default, bed-height, layer-fit, shrink-z-default, shrink-z-xy, bed-first o support-current.".into(),
+                        );
+                    }
+                });
                 continue;
             }
             "walls" => "wall_loops",
@@ -139,15 +334,119 @@ fn inspect() -> Result<(), String> {
             "top" => "top_shell_layers",
             "bottom" => "bottom_shell_layers",
             "pattern" => "sparse_infill_pattern",
+            key if orca_rust_core::profile::integrations::supports(key)
+                && !matches!(key, "plugins" | "post_process" | "slicing_pipeline_plugin") =>
+            {
+                return Err(format!("Impostare {key} nel file JSON tramite --profile."));
+            }
             key if supported(key) => key,
             _ => return Err(format!("Opzione non supportata: {key}")),
         };
         changes.push((key.to_owned(), value));
     }
-    for (key, value) in changes {
-        profile.put(&key, &value);
+    if shared {
+        library
+            .as_mut()
+            .ok_or("Indica --preset-vendor.")?
+            .set_shared_filaments(true)?;
+    }
+    if auto_printer
+        && (resin || mask_layer.is_some() || refresh || switch.is_some() || library.is_none())
+    {
+        return Err(
+            "--auto-printer richiede una libreria di preset FFF e una nuova selezione.".into(),
+        );
+    }
+    if resin || mask_layer.is_some() {
+        if !corrections.is_empty()
+            || resin && mask_layer.is_some()
+            || arrange
+            || explicit_xy
+            || refresh
+            || switch.is_some()
+            || library.is_some()
+            || materials.is_some()
+            || simulation_dir.is_some()
+            || export.is_some()
+            || !boxes.is_empty()
+        {
+            return Err("Usa --sla-plan o --sla-mask-layer N separatamente con un modello centrato e un profilo piatto.".into());
+        }
+        for (key, value) in changes {
+            profile.put(&key, &value);
+        }
+        let placed = mesh.oriented(pose)?;
+        let plan = profile.resin_plan(placed.as_ref().unwrap_or(&mesh), mask_layer)?;
+        eprintln!(
+            "Anteprima SLA di un solido centrato. Supporti stimati. Nessun foro di drenaggio automatico."
+        );
+        if let Some(keys) = plan.report["ignored"].as_array()
+            && !keys.is_empty()
+        {
+            eprintln!("Chiavi ignorate nel piano SLA: {}", plan.report["ignored"]);
+        }
+        if let Some(mask) = plan.mask {
+            use image::ImageEncoder;
+            image::codecs::png::PngEncoder::new(std::io::stdout().lock())
+                .write_image(
+                    &mask,
+                    mask.width(),
+                    mask.height(),
+                    image::ExtendedColorType::L8,
+                )
+                .map_err(|e| e.to_string())?;
+        } else {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&plan.report).map_err(|e| e.to_string())?
+            );
+        }
+        return Ok(());
+    }
+    if refresh || switch.is_some() {
+        let lib = library
+            .as_ref()
+            .ok_or("Serve --preset-library per aggiornare il progetto.")?;
+        if refresh {
+            profile = lib.refresh(&profile)?;
+        }
+        if let Some(target) = switch {
+            profile = lib.switch_printer(&profile, &target)?;
+        }
+        for (key, value) in changes {
+            profile.edit_project(&key, &serde_json::Value::String(value).to_string())?;
+        }
+    } else {
+        for (key, value) in changes {
+            profile.put(&key, &value);
+        }
+        if let Some(library) = library {
+            if auto_printer {
+                let chosen = library.auto_printer(&profile)?;
+                eprintln!("Stampante selezionata: {}", chosen.name);
+                profile.put("printer_settings_id", &chosen.name);
+                if let Some(material) = chosen.filament {
+                    eprintln!("Filamento selezionato: {material}");
+                    profile.put("filament_settings_id", &material);
+                }
+            }
+            profile = library.resolve(&profile)?;
+        }
+    }
+    for choice in corrections {
+        profile.resolve_conflict(choice)?;
+        eprintln!("Correzione profilo: {}", choice.label());
     }
     let (motion, inactive) = profile.apply(&mut settings, &mut process, &mut walls)?;
+    for warning in motion.details.preset_warnings() {
+        eprintln!("Avviso preset: {warning}");
+    }
+    for (name, value) in motion.details.entries() {
+        eprintln!("Profilo {name} = {}", value.join(", ").escape_default());
+    }
+    if motion.details.hardness() > 0 {
+        eprintln!("Durezza ugello: {} HRC", motion.details.hardness());
+    }
     if !inactive.is_empty() {
         eprintln!(
             "Chiavi senza effetto sulla simulazione: {}",
@@ -170,7 +469,7 @@ fn inspect() -> Result<(), String> {
     let placed = mesh.oriented(pose)?;
     if arrange {
         settings.position =
-            motion.arranged_position(placed.as_ref().unwrap_or(&mesh), settings.volume);
+            motion.try_arranged_position(placed.as_ref().unwrap_or(&mesh), settings.volume)?;
     } else if center {
         settings.position = motion.bed.centered(
             placed.as_ref().unwrap_or(&mesh),
@@ -180,7 +479,7 @@ fn inspect() -> Result<(), String> {
     }
     if let Some(path) = export {
         mesh.save_3mf(std::path::Path::new(&path), pose, settings.position)?;
-        eprintln!("Salvato {path} con geometria e giunzioni, senza profili o G-code.");
+        eprintln!("Salvato {path} con geometria, colori e giunzioni, senza profili o G-code.");
         return Ok(());
     }
     let job = Job::prepare_profile(
@@ -190,6 +489,23 @@ fn inspect() -> Result<(), String> {
         walls,
         motion,
     )?;
+    if materials.is_some() && (export.is_some() || simulation_dir.is_some()) {
+        return Err("Il piano materiali richiede una chiamata separata dalle esportazioni.".into());
+    }
+    if let Some(profile) = materials {
+        let plan = job.material_plan(&profile)?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&plan).map_err(|e| e.to_string())?
+        );
+        return Ok(());
+    }
+    if let Some(t) = job.tower_preview() {
+        eprintln!(
+            "Torre stimata {:.4} × {:.4} mm · bordo {:.4} mm · dislivello massimo {:.4} mm",
+            t.width, t.depth, t.brim, t.allowed_rise
+        );
+    }
     if let Some(message) = job.warning() {
         eprintln!("{message}");
     }
@@ -217,7 +533,31 @@ fn inspect() -> Result<(), String> {
     ] {
         eprintln!("{}: {:.2} mm", role.label(), job.distance(role));
     }
-    print!("{}", job.simulation_gcode());
+    if job.reports_time() {
+        let estimate = job.estimate();
+        eprintln!("Durata stimata [s] = {:.6}", estimate.seconds);
+        eprintln!("Costo totale = {:.6}", estimate.total_cost);
+    }
+    if let Some(dir) = simulation_dir {
+        let name = job.suggested_filename(Path::new(&input))?;
+        let path = Path::new(&dir).join(&name);
+        job.save_simulation(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        eprintln!("Nome G-code = {name}");
+    } else {
+        if job.has_filename_format() {
+            match job.suggested_filename(Path::new(&input)) {
+                Ok(name) => eprintln!("Nome G-code = {name}"),
+                Err(why) => eprintln!("Nome G-code non disponibile: {why}"),
+            }
+        }
+        if job.uses_3mf() {
+            eprintln!(
+                "Per il pacchetto .gcode.3mf usa --simulation-dir. Su stdout viene scritto il G-code di simulazione."
+            );
+        }
+        print!("{}", job.simulation_gcode());
+    }
     Ok(())
 }
 fn main() -> std::process::ExitCode {

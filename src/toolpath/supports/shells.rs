@@ -199,7 +199,7 @@ impl Batch {
         width: f64,
         opt: Support,
     ) -> Option<Prepared> {
-        if !opt.tree.enabled || opt.tree.infill || rayon::current_num_threads() == 1 {
+        if !opt.tree.enabled || opt.filled_branches() || rayon::current_num_threads() == 1 {
             return None;
         }
         if self.0.is_empty() {

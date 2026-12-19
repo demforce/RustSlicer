@@ -1,9 +1,10 @@
 //! Route a run of short strokes at the end of a solid region as nested
 //! beads, leaving the wider part of the same island on its normal raster.
-use super::{Region, Track, narrow_tracks, walls};
+use super::{Move, Point2, Region, Role, Track, length, narrow_tracks, seams, walls};
 use geo::{
     Area, BooleanOps, BoundingRect, Contains, Coord, IsConvex, Line, MapCoords, MultiPolygon,
     Polygon, Rect,
+    line_intersection::{LineIntersection, line_intersection},
 };
 
 mod rows;
@@ -457,4 +458,172 @@ pub(super) fn single_strip(
         ends.map(Into::into).to_vec(),
         width + spacing - pitch,
     )])
+}
+
+// A single continuous sweep can move as a unit. Keep its entry and exit
+// fixed so that neither bridge anchoring nor raster direction changes.
+#[derive(Clone, Copy)]
+pub(super) struct Sweep {
+    pub from: Point2,
+    entry: Point2,
+    pub end: Point2,
+}
+
+impl Sweep {
+    pub fn new(moves: &[Move], role: Role) -> Option<Self> {
+        let [travel, rows @ ..] = moves else {
+            return None;
+        };
+        if travel.role != Role::Travel || !rows.iter().all(|m| m.role == role) {
+            return None;
+        }
+        Some(Self {
+            from: travel.from,
+            entry: travel.to,
+            end: rows.last()?.to,
+        })
+    }
+
+    fn shorter(self, to_solid: f64, exit: Point2, after: f64) -> bool {
+        let transfer = length(exit, self.entry);
+        transfer > TOL && to_solid + transfer < length(self.from, self.entry) + after - TOL
+    }
+
+    pub fn raster_first(self, moves: &[Move]) -> bool {
+        let Some(solid) = Self::new(moves, Role::Solid) else {
+            return false;
+        };
+        let to_solid = length(self.from, solid.entry);
+        to_solid > TOL && self.shorter(to_solid, solid.end, length(self.end, solid.entry))
+    }
+
+    // Orca chains entities before opening the loops for printing. For an
+    // even rectangular sweep, reconstruct its nominal monotonic endpoints
+    // independently of the supported side chosen by the raster planner.
+    fn compatible_sweep(self, rows: &[Move], rings: &[Track], center: Point2) -> bool {
+        if rows.len() < 3 || rows.len() % 4 != 3 {
+            return false;
+        }
+        let first = &rows[0];
+        let dx = first.to[0] - first.from[0];
+        let dy = first.to[1] - first.from[1];
+        let angle = if dy.abs() < TOL {
+            0.
+        } else {
+            dy.atan2(dx).rem_euclid(std::f64::consts::PI)
+        };
+        let (sin, cos) = angle.sin_cos();
+        let project = |[x, y]: Point2| [x * cos + y * sin, y * cos - x * sin];
+        let [x, y] = project(self.entry);
+        let [u, v] = project(self.end);
+        if (x - u).abs() > TOL || (y - v).abs() < TOL {
+            return false;
+        }
+        let hi = x.max(project(first.to)[0]);
+        let at = |t: f64| [hi * cos - t * sin, hi * sin + t * cos];
+        let (entry, exit) = (at(y.min(v)), at(y.max(v)));
+        // When the supported pass already has the nominal orientation,
+        // compare the actual routes directly. Otherwise require the
+        // nominal order to agree before overriding the local choice.
+        if length(self.entry, entry) <= TOL && length(self.end, exit) <= TOL {
+            return true;
+        }
+        // Closed concentric lines are first cut at the vertex closest
+        // to the model origin. Resolve corner ties in sweep order.
+        let cut = |ring: &Track| {
+            *ring
+                .points
+                .iter()
+                .min_by(|&&a, &&b| {
+                    let key = |p| (length(p, center) / TOL).round();
+                    key(a)
+                        .total_cmp(&key(b))
+                        .then_with(|| b[0].total_cmp(&a[0]))
+                        .then_with(|| b[1].total_cmp(&a[1]))
+                })
+                .unwrap()
+        };
+        let outer = cut(&rings[0]);
+        let inner = cut(rings.last().unwrap());
+        length(self.from, entry) + length(exit, outer)
+            < length(self.from, outer) + length(inner, entry)
+    }
+
+    // Compare both routes with actual cuts and trimmed endpoints.
+    pub fn rings_first(
+        self,
+        rings: &mut [Track],
+        gap: f64,
+        rows: &[Move],
+        center: Point2,
+        next: impl Fn(Point2) -> Option<Point2>,
+    ) -> bool {
+        // narrow_tracks may return the nested rectangles in either order.
+        if rings[0].length() < rings.last().unwrap().length() {
+            rings.reverse();
+        }
+        let next_after_bridge = next(self.end);
+        let compare_return =
+            next_after_bridge.is_some() && self.compatible_sweep(rows, rings, center);
+        let mut before = rings.to_vec();
+        let (to_rings, exit) = route_rings(&mut before, self.from, gap);
+        let (after, end) = if compare_return && gap == 0. {
+            direct_rings(rings, self.end)
+        } else {
+            route_rings(rings, self.end, gap)
+        };
+        if compare_return
+            && let (Some(a), Some(b)) = (next(end), next_after_bridge)
+            && length(self.from, self.entry) + after + length(end, a)
+                < to_rings + length(exit, self.entry) + length(self.end, b) - TOL
+        {
+            return false;
+        }
+        if self.shorter(to_rings, exit, after) {
+            rings.swap_with_slice(&mut before);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+// A closed loop leaves the nozzle at its cut. For nested rectangles
+// without a gap a straight transfer to the innermost loop can visit
+// every loop on the way. Keep cuts on the original segments, including
+// the usual snap to nearby corners, and charge the actual travel.
+fn direct_rings(paths: &mut [Track], from: Point2) -> (f64, Point2) {
+    let end = seams::project(paths.last().unwrap(), from).point;
+    let route = Line::new(from, end);
+    let mut last = from;
+    let mut cost = 0.;
+    for path in paths {
+        let target = path
+            .points
+            .windows(2)
+            .find_map(|p| match line_intersection(route, Line::new(p[0], p[1])) {
+                Some(LineIntersection::SinglePoint { intersection, .. }) => {
+                    Some(intersection.into())
+                }
+                _ => None,
+            })
+            .unwrap_or(last);
+        seams::cut_nearest(path, target);
+        cost += length(last, path.points[0]);
+        last = path.points[0];
+    }
+    (cost, last)
+}
+
+// Enter each non-perimeter loop at the projection of the previous exit,
+// including the seam gap. A central open bead keeps its original direction.
+pub(super) fn route_rings(paths: &mut [Track], mut last: Point2, gap: f64) -> (f64, Point2) {
+    let mut cost = 0.;
+    for ring in paths {
+        seams::cut_nearest(ring, last);
+        walls::trim_end(ring, gap);
+        cost += length(last, ring.points[0]);
+        last = *ring.points.last().unwrap();
+    }
+    (cost, last)
 }

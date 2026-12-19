@@ -1,0 +1,12 @@
+{
+  "filament_map": [1, 1],
+  "filament_colour": ["#F2754E", "#FFFFFF"],
+  "outer_wall_filament_id": 2,
+  "enable_prime_tower": true,
+  "wipe_tower_type": "type1",
+  "single_extruder_multi_material": true,
+  "printable_area": ["0x0", "200x0", "200x200", "0x200"],
+  "start_end_points": ["120x-3", "97x230"],
+  "bed_exclude_area": ["0x0", "20x0", "20x28", "0x28"],
+  "change_filament_gcode": "; {if previous_extruder < 0}Avvio{else}Cambio da T[previous_extruder]{endif} a T[next_extruder] alla quota {toolchange_z}\n; Passaggio X{travel_point_2_x} Y{travel_point_2_y}\nT[next_extruder]"
+}

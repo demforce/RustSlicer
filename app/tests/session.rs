@@ -273,6 +273,17 @@ fn slicing_and_output_controls_invalidate_the_preview() {
     assert!(session.job().is_none());
     session.prepare().unwrap();
     assert!(session.job().unwrap().simulation_gcode().contains("M82 ;"));
+    gcode.line_numbers = true;
+    session.set_gcode(gcode);
+    assert!(session.job().is_none());
+    session.prepare().unwrap();
+    assert!(
+        session
+            .job()
+            .unwrap()
+            .simulation_gcode()
+            .starts_with("N1 ; SIMULATION ONLY")
+    );
     let mut dimensions = session.dimensions();
     dimensions.slicing.mode = SlicingMode::CloseHoles;
     session.set_dimensions(dimensions);
@@ -1486,4 +1497,303 @@ fn automatic_bridge_speed_updates_after_editing_the_flow_model() {
     let fixed = session.job().unwrap().simulation_gcode();
     assert_ne!(original, fixed);
     assert!(fixed.contains(" F1909.859"));
+}
+
+#[test]
+fn bed_load_preview_and_export_follow_session_limits() {
+    use orca_rust_core::profile::Profile;
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    let profile = Profile::from_json(include_str!("../../examples/bed_load.json")).unwrap();
+    assert!(session.apply_profile(&profile).unwrap().is_empty());
+    session.prepare().unwrap();
+    let job = session.job().unwrap();
+    assert_eq!(job.layer_load(0).unwrap().acceleration_y, 1800.);
+    let second = job.layer_load(1).unwrap();
+    assert!(second.previous_g > 0. && second.acceleration_y < 1500.);
+    assert!(job.simulation_gcode().contains("M201 Y1800\n"));
+    let mut dynamics = session.dynamics();
+    dynamics.load.max_printed_mass = second.previous_g;
+    session.set_dynamics(dynamics);
+    assert!(session.job().is_none());
+    assert!(
+        session
+            .prepare()
+            .unwrap_err()
+            .contains("machine_max_printed_mass")
+    );
+    assert!(session.job().is_none());
+    dynamics.load.max_printed_mass = 0.;
+    session.set_dynamics(dynamics);
+    session.prepare().unwrap();
+    assert_eq!(session.job().unwrap().layer_load(1), Some(second));
+}
+
+#[test]
+fn layer_fan_follows_profile_and_desktop_edits() {
+    use orca_rust_core::profile::Profile;
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    let profile = Profile::from_json(include_str!("../../examples/auxiliary.json")).unwrap();
+    assert!(session.apply_profile(&profile).unwrap().is_empty());
+    session.prepare().unwrap();
+    assert!(
+        session
+            .job()
+            .unwrap()
+            .simulation_gcode()
+            .contains("M106 P2 S31.875")
+    );
+    let mut fan = session.cooling();
+    fan.auxiliary_first_speed = 40.;
+    session.set_cooling(fan);
+    assert!(session.job().is_none());
+    session.set_filament_vendor("Bambu Lab");
+    session.prepare().unwrap();
+    assert_eq!(session.filament_vendor(), "Bambu Lab");
+    assert!(
+        session
+            .job()
+            .unwrap()
+            .simulation_gcode()
+            .contains("true 0.4\nM106 P2 S102\n")
+    );
+    let mut temperature = session.temperature();
+    temperature.chamber_minimum = 36;
+    session.set_temperature(temperature);
+    assert!(session.job().is_none());
+    session.prepare().unwrap();
+    assert!(
+        !session
+            .job()
+            .unwrap()
+            .simulation_gcode()
+            .contains("M106 P2")
+    );
+}
+
+#[test]
+fn role_changes_follow_pressure_edits_and_report_preparation_errors() {
+    use orca_rust_core::profile::Profile;
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    let mut profile = Profile::from_json(include_str!("../../examples/roles.json")).unwrap();
+    assert!(session.apply_profile(&profile).unwrap().is_empty());
+    session.prepare().unwrap();
+    assert!(
+        session
+            .job()
+            .unwrap()
+            .simulation_gcode()
+            .contains("M900 K0.03\n")
+    );
+    let mut pressure = session.pressure().clone();
+    pressure.value = 0.08;
+    session.set_flow_controls(session.small_area().clone(), pressure);
+    assert!(session.job().is_none());
+    session.prepare().unwrap();
+    assert!(
+        session
+            .job()
+            .unwrap()
+            .simulation_gcode()
+            .contains("M900 K0.06\n")
+    );
+    profile.put("process_change_extrusion_role_gcode", "M900 K{1/0}");
+    assert!(session.apply_profile(&profile).unwrap().is_empty());
+    let err = session.prepare().unwrap_err();
+    assert!(err.contains("process_change_extrusion_role_gcode"));
+    assert!(session.job().is_none());
+}
+
+#[test]
+fn material_details_follow_the_applied_profile_and_reject_invalid_updates() {
+    use orca_rust_core::profile::Profile;
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    let mut p = Profile::from_json(include_str!("../../examples/identity.json")).unwrap();
+    assert!(session.apply_profile(&p).unwrap().is_empty());
+    assert_eq!(session.profile_details().hardness(), 55);
+    assert_eq!(session.profile_details().colour(), Some("#287FC6"));
+    session.prepare().unwrap();
+    p.put("nozzle_hrc", "501");
+    assert!(session.apply_profile(&p).is_err());
+    assert!(session.job().is_some());
+    assert_eq!(session.profile_details().hardness(), 55);
+    p.put("nozzle_hrc", "20");
+    assert!(session.apply_profile(&p).unwrap().is_empty());
+    assert!(session.job().is_none());
+    session.prepare().unwrap();
+    assert!(session.job().unwrap().warning().unwrap().contains("HRC"));
+}
+
+#[test]
+fn resolved_profiles_show_advisory_compatibility_and_invalidate_the_preview() {
+    use orca_rust_core::profile::{PresetLibrary, Profile};
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    let library = PresetLibrary::from_json(include_str!("../../examples/presets.json")).unwrap();
+    let mut selection = Profile::default();
+    selection.put("printer_settings_id", "Workshop 0.4");
+    let mut result = library.resolve(&selection).unwrap();
+    assert!(session.apply_profile(&result).unwrap().is_empty());
+    assert_eq!(session.profile_details().colour(), Some("#287FC6"));
+    assert!(session.profile_details().preset_warnings().is_empty());
+    session.prepare().unwrap();
+    result.put("compatible_prints", "Draft");
+    assert!(session.apply_profile(&result).unwrap().is_empty());
+    assert!(session.job().is_none());
+    assert_eq!(session.profile_details().preset_warnings().len(), 1);
+    session.prepare().unwrap();
+    assert!(
+        session
+            .job()
+            .unwrap()
+            .warning()
+            .unwrap()
+            .contains("Quality")
+    );
+}
+
+#[test]
+fn export_profile_reaches_the_prepared_job() {
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    let profile =
+        orca_rust_core::profile::Profile::from_json(include_str!("../../examples/export.json"))
+            .unwrap();
+    assert!(session.apply_profile(&profile).unwrap().is_empty());
+    session.prepare().unwrap();
+    let job = session.job().unwrap();
+    assert!(job.reports_time() && job.has_filename_format());
+    let name = job
+        .suggested_filename(std::path::Path::new("desk.stl"))
+        .unwrap();
+    assert!(name.starts_with("desk_PLA_0.2_") && name.ends_with(".simulation.gcode"));
+    assert!(job.simulation_gcode().contains("M117 Pausa allo strato 3"));
+}
+
+#[test]
+fn project_material_and_mapping_errors_keep_the_preview() {
+    use orca_rust_core::profile::Profile;
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    let mut profile =
+        Profile::from_json(include_str!("../../examples/filament-project.json")).unwrap();
+    assert!(session.apply_profile(&profile).unwrap().is_empty());
+    assert_eq!(
+        session.profile_details().palette(),
+        ["#2354B8", "#A84197", "#E87930"]
+    );
+    assert!(session.profile_details().gradient());
+    session.prepare().unwrap();
+    profile.put("filament_printable", "2");
+    assert!(session.apply_profile(&profile).is_err());
+    assert!(session.job().is_some() && session.profile_details().gradient());
+}
+
+#[test]
+fn material_draft_analyzes_the_prepared_paths_without_replacing_the_job() {
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    session.prepare().unwrap();
+    let job = session.job().unwrap();
+    let code = job.simulation_gcode();
+    let profile = orca_rust_core::profile::Profile::from_json(include_str!(
+        "../../examples/planning/grouping.json"
+    ))
+    .unwrap();
+    let plan = profile.material_plan(job).unwrap();
+    assert_eq!(plan["grouping"]["status"], "dynamic");
+    assert!(plan["grouping"]["ranges"].as_array().unwrap().len() >= 2);
+    assert_eq!(session.job().unwrap().simulation_gcode(), code);
+}
+
+#[test]
+fn copies_use_the_draft_profile_and_leave_the_preview_alone() {
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    session.prepare().unwrap();
+    let preview = session.job().unwrap().simulation_gcode();
+    let profile=orca_rust_core::profile::Profile::from_json(r#"{"print_sequence":"by object","printing_by_object_gcode":"M117 next {current_object_idx}"}"#).unwrap();
+    let (plate, ignored) = session.copies(&profile, 3, [22., 0.]).unwrap();
+    assert!(ignored.is_empty());
+    assert_eq!(plate.passes().len(), 3);
+    assert!(plate.simulation_gcode().contains("M117 next 2"));
+    assert!(session.copies(&profile, 3, [0., 0.]).is_err());
+    assert_eq!(session.job().unwrap().simulation_gcode(), preview);
+}
+
+#[test]
+fn head_profile_updates_the_plate_and_preserves_a_valid_job_on_error() {
+    use orca_rust_core::profile::Profile;
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    let mut profile =
+        Profile::from_json(include_str!("../../examples/planning/heads.json")).unwrap();
+    profile.put("imex_parallel_mode", "mirror");
+    assert!(session.apply_profile(&profile).unwrap().is_empty());
+    assert_eq!(
+        session
+            .bed()
+            .head_plan()
+            .unwrap()
+            .layout
+            .available
+            .unwrap()
+            .width(),
+        120.
+    );
+    session.prepare().unwrap();
+    let job = session.job().unwrap().simulation_gcode();
+    assert!(job.contains("SET_PRINT_MODE MODE=MIRROR"));
+    profile.put("imex_nozzle_clearance_x", "200");
+    assert!(session.apply_profile(&profile).is_err());
+    assert_eq!(session.job().unwrap().simulation_gcode(), job);
+    session.apply_profile(&Profile::default()).unwrap();
+    assert!(session.bed().head_plan().is_none());
+    assert!(session.job().is_none());
+}
+
+#[test]
+fn wide_nozzle_and_syringe_survive_import_and_rejected_edits() {
+    use orca_rust_core::profile::Profile;
+    let mut session = Session::new(SETTINGS);
+    session
+        .import(&encode_mesh(support::frame(10., 0., 48., None)))
+        .unwrap();
+    let mut p=Profile::from_json(r#"{"nozzle_diameter":[4],"filament_diameter":[31.22],"line_width":"120%","layer_height":2.5,"max_layer_height":3,"support_line_width":"120%"}"#).unwrap();
+    session.apply_profile(&p).unwrap();
+    session.prepare().unwrap();
+    assert_eq!(session.job().unwrap().layers().len(), 4);
+    p.put("line_width", "501%");
+    assert!(session.apply_profile(&p).is_err());
+    assert_eq!(session.walls().nozzle, 4.);
+    assert_eq!(session.settings().width, 4.8);
+    assert_eq!(session.support().width, Some(4.8));
+    assert_eq!(session.heights().max, 3.);
+    assert_eq!(session.filament_diameter(), 31.22);
+    assert!(session.job().is_some());
+}
+
+#[test]
+fn deep_shells_survive_preview_and_invalid_import() {
+    use orca_rust_core::profile::Profile;
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    let p = Profile::from_json(
+        r#"{"bottom_shell_layers":"999","top_shell_layers":"30","sparse_infill_density":"0%"}"#,
+    )
+    .unwrap();
+    session.apply_profile(&p).unwrap();
+    session.prepare().unwrap();
+    let current = session.process();
+    assert_eq!((current.bottom, current.top), (999, 30));
+    for n in ["-1", "2147483648", "21.5"] {
+        let mut bad = p.clone();
+        bad.put("bottom_shell_layers", n);
+        assert!(session.apply_profile(&bad).is_err());
+        assert_eq!(session.process(), current);
+        assert!(session.job().is_some());
+    }
 }

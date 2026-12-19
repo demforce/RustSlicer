@@ -200,6 +200,16 @@ impl Bed {
         &self.collisions
     }
 
+    pub(crate) fn translate_collisions(&mut self, [x, y]: [f64; 2]) {
+        use geo::Translate;
+        if x != 0. || y != 0. {
+            for prism in std::sync::Arc::make_mut(&mut self.collisions) {
+                prism.footprint.translate_mut(x, y);
+                prism.bounds = prism.footprint.bounding_rect().unwrap();
+            }
+        }
+    }
+
     pub(crate) fn configure(
         &mut self,
         mode: &str,

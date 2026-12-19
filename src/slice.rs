@@ -43,9 +43,12 @@ impl Default for LayerHeights {
 }
 
 impl LayerHeights {
+    pub const MAX_HEIGHT: f64 = crate::walls::WallSettings::MAX_NOZZLE;
+    pub const RANGE: std::ops::RangeInclusive<f64> = 0.02..=Self::MAX_HEIGHT;
+
     pub(crate) fn validate(self) -> Result<(), String> {
-        if !(0.0..=2.).contains(&self.min)
-            || !(0.0..=2.).contains(&self.max)
+        if !(0.0..=Self::MAX_HEIGHT).contains(&self.min)
+            || !(0.0..=Self::MAX_HEIGHT).contains(&self.max)
             || (self.max > 0. && self.max < self.min)
         {
             return Err("Limiti di altezza strato non validi.".into());
@@ -88,7 +91,7 @@ pub fn contours(
         height,
         height,
         LayerHeights::default(),
-        &crate::bed::Bed::default(),
+        LayerSpace::Plate(&crate::bed::Bed::default()),
     )?;
     visit_layers(mesh, offset, &planes, |layer, _| {
         layers.push(layer);
@@ -113,7 +116,147 @@ pub(crate) struct Planes {
     pub extent: f64,
     pub prism: bool,
 }
+fn is_prism(mesh: &Mesh, bottom: f64, top: f64) -> bool {
+    // For a two-level extrusion every side projects to a single XY
+    // segment. The diagonal seam moves with Z but the contour does not.
+    mesh.triangles().iter().all(|face| {
+        let [a, b, c] = face.map(|p| p[2]);
+        [a, b, c].iter().all(|&z| z == bottom || z == top)
+            && (a == b && b == c || (0..3).any(|i| face[i][..2] == face[(i + 1) % 3][..2]))
+    })
+}
+
 impl Planes {
+    /// Sampling grid in mesh coordinates for SLA cavity construction.
+    /// Split at horizontal faces so that a step or an air gap between
+    /// shells cannot disappear between two adjacent sample heights.
+    pub(crate) fn hollow(mesh: &Mesh, pitch: f64, height: f64) -> Result<Self, String> {
+        let bottom = mesh.base();
+        let mut edges = std::collections::BTreeSet::new();
+        for face in mesh.triangles() {
+            let z = face[0][2];
+            if face[1][2] == z && face[2][2] == z {
+                edges.insert(((z - bottom) * SCALE).round() as i64);
+                if edges.len() > MAX_LAYERS {
+                    return Err("Troppe sezioni per lo svuotamento SLA.".into());
+                }
+            }
+        }
+        let mut samples = Vec::new();
+        let mut low = 0.;
+        let prism = is_prism(mesh, bottom, bottom + height);
+        for high in edges.into_iter().map(|z| z as f64 / SCALE).chain([height]) {
+            let high = high.min(height);
+            if high - low <= 1e-6 {
+                continue;
+            }
+            let n = if prism {
+                1
+            } else {
+                ((high - low) / pitch).ceil() as usize
+            };
+            if n > MAX_LAYERS - samples.len() {
+                return Err("Troppe sezioni per lo svuotamento SLA.".into());
+            }
+            let h = (high - low) / n as f64;
+            for i in 1..=n {
+                let top = low + i as f64 * h;
+                samples.push((bottom, top - h / 2., top, h));
+            }
+            low = high;
+        }
+        Ok(Self {
+            samples,
+            nominal: pitch,
+            extent: height,
+            prism,
+        })
+    }
+
+    /// Sample the bottom of the model on the pad grid, independent of the
+    /// thicker first exposure. A prism needs just one cross-section.
+    pub(crate) fn footprint(mesh: &Mesh, step: f64, height: f64) -> Result<Self, String> {
+        let bottom = mesh.base();
+        let top = mesh
+            .triangles()
+            .iter()
+            .flatten()
+            .map(|p| p[2])
+            .fold(bottom, f64::max);
+        let extent = top - bottom;
+        let prism = is_prism(mesh, bottom, top);
+        let range = extent.min(height);
+        let n = if prism {
+            1
+        } else {
+            (range / step).ceil() as usize
+        };
+        if n == 0 || n > MAX_LAYERS {
+            return Err("Troppi strati o impronta SLA vuota.".into());
+        }
+        // A horizontal face is assigned to the lower slice by the contour
+        // engine, so sample just inside the mesh at the bottom boundary.
+        let samples = (0..n)
+            .map(|i| {
+                let z = if prism {
+                    extent * 0.5
+                } else if i == 0 {
+                    1e-10_f64.min(range * 0.5)
+                } else {
+                    i as f64 * step
+                };
+                (bottom, z, z, step)
+            })
+            .collect();
+        Ok(Self {
+            samples,
+            nominal: step,
+            extent,
+            prism,
+        })
+    }
+
+    /// SLA uses a fixed integer grid. Unlike the fused-filament path,
+    /// only complete regular layers are scheduled after the first one.
+    pub(crate) fn resin(
+        mesh: &Mesh,
+        first: f64,
+        step: f64,
+        limit: f64,
+        lift: f64,
+    ) -> Result<Self, String> {
+        let bottom = mesh.base() - lift;
+        let top = mesh
+            .triangles()
+            .iter()
+            .flatten()
+            .map(|p| p[2])
+            .fold(bottom, f64::max);
+        let extent = top - bottom;
+        if extent <= 0. || extent > limit || first > limit || first * 0.5 >= extent {
+            return Err("Altezza del modello o del primo strato SLA fuori volume.".into());
+        }
+        let scaled = |v: f64| (v * SCALE).round() as i64;
+        let n = 1 + (scaled(extent) - scaled(first)).max(0) / scaled(step);
+        if n > MAX_LAYERS as i64 {
+            return Err("Troppi strati SLA.".into());
+        }
+        let samples = (0..n)
+            .map(|i| {
+                let h = if i == 0 { first } else { step };
+                let top = (scaled(first) + i * scaled(step)) as f64 / SCALE;
+                let mid = top as f32 - h as f32 / 2.;
+                (bottom, f64::from(mid), top, h)
+            })
+            .collect();
+        Ok(Self {
+            samples,
+            nominal: step,
+            extent,
+            prism: lift == 0. && is_prism(mesh, bottom, top),
+        })
+    }
+
     /// Keep the first layer centered to protect adhesion. Above it the
     /// sampling plane tracks the lower face, including precise-Z changes.
     pub fn contour(&mut self, minimum: f64) -> Result<(), String> {
@@ -133,12 +276,28 @@ impl Planes {
     /// feature. This bound is monotone even for overhangs. Never drop
     /// an internal layer or turn an unprintable job into an empty one.
     pub fn trim_tip(&mut self, mesh: &Mesh, minimum: f64) -> usize {
+        self.trim_end(mesh, minimum, false)
+    }
+
+    /// The leading edge of an inclined part can also be too narrow.
+    /// Keep the original sampling heights to preserve the world placement.
+    pub fn trim_lead(&mut self, mesh: &Mesh, minimum: f64) -> Self {
+        let n = self.trim_end(mesh, minimum, true);
+        Self {
+            samples: self.samples.drain(..n).collect(),
+            nominal: self.nominal,
+            extent: self.extent,
+            prism: self.prism,
+        }
+    }
+
+    fn trim_end(&mut self, mesh: &Mesh, minimum: f64, lead: bool) -> usize {
         let n = self.len();
         if n < 2 {
             return 0;
         }
         let fits = |&(bottom, z, _, _): &(f64, f64, f64, f64)| {
-            if below(self.extent, z) {
+            if !lead && below(self.extent, z) {
                 return false;
             }
             if self.prism || minimum == 0. {
@@ -149,7 +308,7 @@ impl Planes {
             for tri in mesh.triangles() {
                 let vertices = tri
                     .iter()
-                    .filter(|v| !below(v[2] - bottom, z))
+                    .filter(|v| below(v[2] - bottom, z) == lead)
                     .map(|v| [v[0], v[1]]);
                 let cut = facet_segment(tri, bottom, z, [0.; 2]);
                 for p in vertices.chain(cut.into_iter().flatten()) {
@@ -164,6 +323,13 @@ impl Planes {
             }
             false
         };
+        if lead {
+            if fits(&self.samples[0]) {
+                return 0;
+            }
+            let skip = 1 + self.samples[1..n - 1].partition_point(|p| !fits(p));
+            return skip;
+        }
         if fits(&self.samples[n - 1]) {
             return 0;
         }
@@ -183,6 +349,11 @@ impl Planes {
     }
 }
 
+pub(crate) enum LayerSpace<'a> {
+    Plate(&'a crate::bed::Bed),
+    Belt(&'a crate::belt::Frame),
+}
+
 pub(crate) fn plan_layers(
     mesh: &Mesh,
     volume: Volume,
@@ -190,22 +361,46 @@ pub(crate) fn plan_layers(
     height: f64,
     first_height: f64,
     heights: LayerHeights,
-    bed: &crate::bed::Bed,
+    space: LayerSpace,
 ) -> Result<Planes, String> {
-    if !(0.02..=2.).contains(&first_height)
+    if !LayerHeights::RANGE.contains(&first_height)
         || !height.is_finite()
-        || !(0.02..=2.).contains(&height)
+        || !LayerHeights::RANGE.contains(&height)
         || offset.iter().any(|x| !x.is_finite())
         || !volume.z.is_finite()
         || volume.z <= 0.
         || volume.z > 214_700.
-        || [volume.x, volume.y]
-            .iter()
-            .any(|x| !x.is_finite() || *x <= 0. || *x > 1_000.)
+        || !(volume.x > 0. && volume.x <= 1000.)
+        || !(volume.y > 0.
+            && volume.y
+                <= if matches!(space, LayerSpace::Belt(_)) {
+                    crate::bed::BELT_LENGTH_LIMIT
+                } else {
+                    1000.
+                })
     {
         return Err("Volume, posizione o altezza strato non validi.".into());
     }
-    bed.check_model(mesh, volume, offset)?;
+    // Inclined slicing checks the unrotated part before planning layers.
+    let lead = match space {
+        LayerSpace::Plate(bed) => {
+            bed.check_model(mesh, volume, offset, false)?;
+            0.
+        }
+        LayerSpace::Belt(frame) => frame.lead(mesh, offset),
+    };
+    // Omit empty leading layers, retaining the phase of the slicing grid
+    // anchored at the lowest floor. Sample at the center of a full bead.
+    let (start_z, first_height) = if lead > 0. {
+        if lead < first_height / 2. {
+            (-lead, first_height - lead)
+        } else {
+            let start = (first_height - lead + height / 2.).rem_euclid(height) - height / 2.;
+            (start, start + height)
+        }
+    } else {
+        (0., first_height)
+    };
     let bottom = mesh.base();
     let top = mesh
         .triangles()
@@ -254,7 +449,7 @@ pub(crate) fn plan_layers(
     }
     let planes: Vec<_> = (0..n)
         .map(|i| {
-            let start = if i == 0 { 0. } else { boundary(i - 1) };
+            let start = if i == 0 { start_z } else { boundary(i - 1) };
             let end = boundary(i);
             let mid = start + (end - start) / 2.;
             let z = if i == 0 && mid >= extent {
@@ -265,13 +460,7 @@ pub(crate) fn plan_layers(
             (bottom, z, end, end - start)
         })
         .collect();
-    // For a two-level extrusion every side projects to a single XY
-    // segment. The diagonal seam moves with Z but the contour does not.
-    let prism = mesh.triangles().iter().all(|face| {
-        let [a, b, c] = face.map(|p| p[2]);
-        [a, b, c].iter().all(|&z| z == bottom || z == top)
-            && (a == b && b == c || (0..3).any(|i| face[i][..2] == face[(i + 1) % 3][..2]))
-    });
+    let prism = is_prism(mesh, bottom, top);
     Ok(Planes {
         prism,
         samples: planes,

@@ -9,3 +9,6 @@ publish = false
 orca-rust-core = { path = ".." }
 eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
 wgpu = { version = "=27.0.1", default-features = false, features = ["gles", "vulkan", "dx12", "metal"] }
+geo = { version = "0.31", default-features = false, features = ["earcutr"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+resvg = { version = "=0.45.1", default-features = false, features = ["text", "system-fonts"] }

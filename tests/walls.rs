@@ -253,7 +253,7 @@ fn profile_roundtrip_and_motion_limits() {
             .lines()
             .filter(|r| supported(r.split('\t').next().unwrap()))
             .count(),
-        463
+        882
     );
     let mut profile=Profile::from_json(r#"{"filament_max_volumetric_speed":["1.0"],"outer_wall_speed":["90"],"wall_generator":"classic","initial_layer_print_height":0.3,"initial_layer_line_width":"125%","support_filament":"1","machine_start_gcode":"G28"}"#).unwrap();
     profile.edit("wall_loops", "2").unwrap();
@@ -263,7 +263,11 @@ fn profile_roundtrip_and_motion_limits() {
         .unwrap()
         .apply(&mut s, &mut p, &mut w)
         .unwrap();
-    assert_eq!(ignored, ["machine_start_gcode", "support_filament"]);
+    assert_eq!(ignored, ["machine_start_gcode"]);
+    assert_eq!(
+        motion.details.filament_assignments().next(),
+        Some(("support_filament", 1, 1))
+    );
     assert_eq!(w.generator, Generator::Classic);
     assert_eq!(p.walls, 2);
     let job = Job::prepare_profile(&stock(2., false), s, p, w, motion).unwrap();

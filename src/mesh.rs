@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
+mod filaments;
 mod paint;
+pub use filaments::FilamentMap;
 mod threemf;
-pub use paint::{SeamBrush, SeamMap, SeamPaint};
+pub use paint::{PaintTarget, SeamBrush, SeamMap, SeamPaint};
 pub use threemf::Model;
 
 /// Rigid rotations in degrees around the center of the original bounding box.
@@ -13,7 +15,7 @@ pub struct Pose {
     pub instance_z: f64,
 }
 
-fn rotation(degrees: f64) -> (f64, f64) {
+pub(crate) fn rotation(degrees: f64) -> (f64, f64) {
     // Exact quarter turns keep horizontal faces on a single slicing plane.
     match degrees.rem_euclid(360.) {
         0. => (0., 1.),
@@ -27,14 +29,16 @@ fn rotation(degrees: f64) -> (f64, f64) {
 pub type Point = [f64; 3];
 pub type Triangle = [Point; 3];
 const MAX_BYTES: usize = 64 * 1024 * 1024;
-const MAX_FACES: usize = 500_000;
+pub(crate) const MAX_FACES: usize = 500_000;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Mesh {
     name: String,
     faces: Vec<Triangle>,
     modifiers: Vec<Modifier>,
     paint: SeamMap,
+    supports: SeamMap,
+    filaments: FilamentMap,
     bounds: geo::Rect,
     base: f64,
     pub(crate) instance_z: f64,
@@ -80,7 +84,7 @@ impl SeamBox {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Modifier {
     spec: SeamBox,
     corners: [Point; 8],
@@ -124,6 +128,26 @@ impl Mesh {
 
 impl Mesh {
     pub fn from_stl(data: &[u8]) -> Result<Self, String> {
+        Self::validate(Self::read_stl(data)?)
+    }
+
+    /// A decorative bed STL may contain open sheets. Keep these out of the
+    /// validated, manifold Mesh type used for slicing.
+    pub fn display_stl(data: &[u8]) -> Result<Vec<Triangle>, String> {
+        let faces = Self::read_stl(data)?;
+        if faces.is_empty()
+            || faces
+                .iter()
+                .flatten()
+                .flatten()
+                .any(|v| !v.is_finite() || v.abs() > 1e6)
+        {
+            return Err("STL del piatto vuoto o con coordinate non valide.".into());
+        }
+        Ok(faces)
+    }
+
+    fn read_stl(data: &[u8]) -> Result<Vec<Triangle>, String> {
         if data.len() > MAX_BYTES {
             return Err("File STL troppo grande.".into());
         }
@@ -151,7 +175,7 @@ impl Mesh {
             }
             _ => parse_ascii(data)?,
         };
-        Self::validate(faces)
+        Ok(faces)
     }
 
     pub fn object_name(&self) -> &str {
@@ -272,6 +296,8 @@ impl Mesh {
             name: self.name.clone(),
             modifiers: self.transform_modifiers(transform),
             paint: self.paint.clone(),
+            supports: self.supports.clone(),
+            filaments: self.filaments.clone(),
             bounds: geo::Rect::new(lo, hi),
             base,
             instance_z,
@@ -292,7 +318,18 @@ impl Mesh {
             name: self.name.clone(),
             modifiers: self.transform_modifiers(transform),
             paint: self.paint.clone(),
-            bounds: geo::Rect::new(self.bounds.min() * scale[0], self.bounds.max() * scale[0]),
+            supports: self.supports.clone(),
+            filaments: self.filaments.clone(),
+            bounds: geo::Rect::new(
+                [
+                    self.bounds.min().x * scale[0],
+                    self.bounds.min().y * scale[1],
+                ],
+                [
+                    self.bounds.max().x * scale[0],
+                    self.bounds.max().y * scale[1],
+                ],
+            ),
             base: 0.,
             instance_z: self.instance_z,
             shells: self.shells.clone(),
@@ -307,6 +344,40 @@ impl Mesh {
     // and when indexing triangles for 3MF.
     fn vertex_key(p: Point) -> [u64; 3] {
         p.map(|x| if x == 0. { 0 } else { x.to_bits() })
+    }
+
+    // The positions are bed coordinates, so compensate the translation
+    // before applying the common material scale to the assembled mesh.
+    pub(crate) fn assemble(
+        parts: &[crate::job::plate::Instance<'_>],
+        scale: Point,
+    ) -> Result<Self, String> {
+        let count = parts.iter().map(|p| p.mesh.face_count()).sum();
+        let mut faces = Vec::with_capacity(count);
+        let mut paint = SeamMap::default();
+        let mut supports = SeamMap::default();
+        let mut filaments = FilamentMap::default();
+        for part in parts {
+            let m = part.mesh;
+            if !m.modifiers.is_empty() {
+                return Err("I volumi di giunzione richiedono la stampa per oggetto.".into());
+            }
+            let [dx, dy] = part.position;
+            paint.append_at(&m.paint, faces.len(), count)?;
+            supports.append_at(&m.supports, faces.len(), count)?;
+            filaments.append_at(&m.filaments, faces.len())?;
+            faces.extend(
+                m.faces
+                    .iter()
+                    .map(|t| t.map(|[x, y, z]| [x + dx / scale[0], y + dy / scale[1], z - m.base])),
+            );
+        }
+        let mut mesh = Self::validate(faces)?;
+        mesh.name = "Piatto".into();
+        mesh.paint = paint;
+        mesh.supports = supports;
+        mesh.filaments = filaments;
+        Ok(mesh)
     }
 
     fn validate(faces: Vec<Triangle>) -> Result<Self, String> {
@@ -390,6 +461,8 @@ impl Mesh {
             name: String::new(),
             modifiers: Vec::new(),
             paint: SeamMap::default(),
+            supports: SeamMap::default(),
+            filaments: FilamentMap::default(),
             instance_z: 0.,
             shells: (shells > 1).then(|| {
                 for i in 0..parents.len() {

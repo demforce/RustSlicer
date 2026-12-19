@@ -186,3 +186,44 @@ fn precise_z_preserves_the_sparse_lattice_and_half_step_bridge_phase() {
         assert!(count >= 3);
     }
 }
+
+#[test]
+fn syringe_feed_uses_piston_area_and_preserves_deposited_volume() {
+    let mesh = stock(2., false);
+    let reference = prepare(&mesh, json!({})).unwrap().usage();
+    for diameter in [25.4_f64, 31.22, 100.] {
+        let job = prepare(
+            &mesh,
+            json!({"filament_diameter":[diameter],"use_relative_e_distances":0}),
+        )
+        .unwrap();
+        let usage = job.usage();
+        close(usage.volume_cm3, reference.volume_cm3);
+        close(usage.length, reference.length * (1.75 / diameter).powi(2));
+        let code = job.simulation_gcode();
+        let last = code
+            .lines()
+            .rev()
+            .filter(|s| s.starts_with("G1 X"))
+            .find_map(|s| {
+                s.split_whitespace()
+                    .find_map(|w| w.strip_prefix('E')?.parse::<f64>().ok())
+            })
+            .unwrap();
+        close(last, usage.length);
+    }
+    for diameter in [0., 0.49, 100.01, 1e99] {
+        assert!(prepare(&mesh, json!({"filament_diameter":diameter})).is_err());
+    }
+}
+
+#[test]
+fn transition_estimate_accepts_the_same_piston_sizes_as_slicing() {
+    for (diameter, valid) in [(31.22, true), (100., true), (100.01, false)] {
+        let config = json!({"filament_map":[1,2],"filament_diameter":[25.4,diameter]});
+        assert_eq!(
+            orca_rust_core::job::gcode::Estimate::transitions(&config, "T0\nT1").is_ok(),
+            valid
+        );
+    }
+}
