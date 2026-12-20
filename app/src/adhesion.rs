@@ -1,5 +1,7 @@
+mod painted;
 use eframe::egui as ui;
 use orca_rust_core::adhesion::{Adhesion, Brim};
+pub use painted::Editor;
 
 fn mm(u: &mut ui::Ui, name: &str, value: &mut f64, max: f64) {
     u.horizontal(|u| {
@@ -13,7 +15,14 @@ fn mm(u: &mut ui::Ui, name: &str, value: &mut f64, max: f64) {
     });
 }
 
-pub fn controls(u: &mut ui::Ui, a: &mut Adhesion, raft: bool) {
+pub fn controls(
+    u: &mut ui::Ui,
+    a: &mut Adhesion,
+    raft: bool,
+    editor: &mut Editor,
+    session: &mut orca_rust_desktop::Session,
+) -> Result<bool, String> {
+    let mut result = Ok(false);
     u.collapsing("Adesione al piatto", |u| {
         u.strong("Brim");
         if raft {
@@ -27,6 +36,7 @@ pub fn controls(u: &mut ui::Ui, a: &mut Adhesion, raft: bool) {
                 (Brim::Inner, "Interno"),
                 (Brim::Both, "Esterno e interno"),
                 (Brim::Ears, "Dischi agli angoli"),
+                (Brim::Painted, "Dischi manuali"),
             ] {
                 if u.radio_value(&mut a.brim, v, text).changed()
                     && a.width == 0.
@@ -36,7 +46,12 @@ pub fn controls(u: &mut ui::Ui, a: &mut Adhesion, raft: bool) {
                 }
             }
             if a.brim != Brim::Off {
-                if a.brim != Brim::Auto {
+                if a.brim == Brim::Painted {
+                    result = editor.controls(u, session);
+                    if !a.outer_only {
+                        mm(u, "Larghezza nei fori", &mut a.width, 100.);
+                    }
+                } else if a.brim != Brim::Auto {
                     mm(u, "Larghezza", &mut a.width, 100.);
                 }
                 mm(u, "Distanza dal modello", &mut a.gap, 2.);
@@ -44,6 +59,8 @@ pub fn controls(u: &mut ui::Ui, a: &mut Adhesion, raft: bool) {
                 if a.brim == Brim::Ears {
                     u.add(ui::Slider::new(&mut a.ears_angle, 0.0..=180.).text("Angolo massimo °"));
                     mm(u, "Semplificazione", &mut a.ears_length, f64::MAX);
+                }
+                if matches!(a.brim, Brim::Painted | Brim::Ears) {
                     u.checkbox(&mut a.outer_only, "Solo sul profilo esterno");
                 }
             }
@@ -76,4 +93,5 @@ pub fn controls(u: &mut ui::Ui, a: &mut Adhesion, raft: bool) {
             u.checkbox(&mut a.single, "Un solo anello dopo il primo strato");
         }
     });
+    result
 }

@@ -41,6 +41,29 @@ fn extend(
         let radius = 4. * ring.path.widths[site.vertex];
         let t = ring.candidates[site.vertex].tangent;
         let p = site.point(layers);
+        // On an isolated, repeated hub the corresponding vertex is the
+        // nearest point. If it is too exposed, SeamPlacer tries the best
+        // nearby candidate. Four-contact loops may match open paths
+        // instead, so keep their tangent and branch checks below.
+        if ring.junction.is_some()
+            && ring.candidates.len() > 4
+            && let [next] = layers[z].as_slice()
+            && next.junction.is_some()
+            && next.start.is_none()
+            && ring.path.points == next.path.points
+        {
+            let vertex =
+                if next.candidates[site.vertex].cost < next.candidates[next.best].cost + limit {
+                    site.vertex
+                } else {
+                    next.best
+                };
+            if length(p, next.path.points[vertex]) <= radius {
+                site = Site { z, ring: 0, vertex };
+                result.push(site);
+                continue;
+            }
+        }
         let Some((_, _, ring, vertex)) = indices[z]
             .locate_within_distance(p, radius * radius)
             .filter_map(|item| {
@@ -66,7 +89,7 @@ fn extend(
     }
 }
 
-const SHARP: f64 = 55_f64.to_radians();
+pub(super) const SHARP: f64 = 55_f64.to_radians();
 
 fn smooth(
     sites: &[Site],
@@ -238,7 +261,7 @@ pub(super) fn align(
         for (r, ring) in rings.iter().enumerate() {
             let best = ring.candidates[ring.best].cost;
             seeds.push((
-                best,
+                best + ring.seed_overhang,
                 Site {
                     z,
                     ring: r,
@@ -292,6 +315,34 @@ pub(super) fn align(
                 let start = place(*site, layers, fitted.as_ref().map(|p| p[i]));
                 layers[site.z][site.ring].start = Some(start);
             }
+        }
+    }
+
+    // A short remnant of a seam string can have one noisy sample on
+    // the opposite side of a junction. Bridge it only between identical
+    // cuts and within the same tolerance as a normal continuation.
+    for z in 1..layers.len() - 1 {
+        let ([a], [b], [c]) = (
+            layers[z - 1].as_slice(),
+            layers[z].as_slice(),
+            layers[z + 1].as_slice(),
+        ) else {
+            continue;
+        };
+        if b.junction.is_none()
+            || b.start.is_some()
+            || a.path.points != b.path.points
+            || b.path.points != c.path.points
+        {
+            continue;
+        }
+        let at = a.chosen();
+        if at.point == c.chosen().point
+            && at.point == b.path.points[at.edge]
+            && length(at.point, b.chosen().point) > b.path.widths[b.best] * 0.25
+            && b.candidates[at.edge].cost <= b.candidates[b.best].cost + limit
+        {
+            layers[z][0].best = at.edge;
         }
     }
 

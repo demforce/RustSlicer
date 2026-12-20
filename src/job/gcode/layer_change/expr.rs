@@ -60,10 +60,39 @@ fn accessor(name: &str, index: Option<&str>, scope: Scope) -> Option<Expr> {
     if scope.setup() && matches!(name, "layer_num" | "layer_z" | "max_layer_z") {
         return None;
     }
-    // Supported startup commands cannot move Z. At filament startup
-    // Orca's position vector still holds the initial writer position.
-    if name == "position" && scope == Scope::First && index == Some("2") {
-        return Some(Expr::Constant(Float(0.)));
+    if scope.lifecycle() && name == "is_extruder_used" {
+        let used = match index? {
+            "initial_tool"
+            | "initial_extruder"
+            | "initial_no_support_extruder"
+            | "current_extruder" => true,
+            slot => {
+                let id = slot.parse::<u8>().ok()?;
+                if id >= 64 || slot != id.to_string() {
+                    return None;
+                }
+                id == 0
+            }
+        };
+        return Some(Expr::Constant(Bool(used)));
+    }
+    if scope.lifecycle() && name == "outer_wall_volumetric_speed" && index.is_none() {
+        return Some(Expr::OuterFlow);
+    }
+    if scope.lifecycle()
+        && index.is_none()
+        && let Some((field, axis @ ("0" | "1"))) = name.rsplit_once('_')
+        && matches!(
+            field,
+            "first_layer_print_min" | "first_layer_print_max" | "first_layer_print_size"
+        )
+    {
+        return accessor(field, Some(axis), scope);
+    }
+    // Orca does not replay custom startup moves into the writer position.
+    // Its Z coordinate at filament start and machine end includes z_offset.
+    if name == "position" && matches!(scope, Scope::First | Scope::Finish) && index == Some("2") {
+        return Some(Expr::Read(|c| Float(c.z + c.motion.gcode.z_offset)));
     }
     if (scope.lifecycle() || matches!(scope, Scope::Before | Scope::Layer))
         && let Some(i @ 0..=1) = index.and_then(|s| s.parse::<usize>().ok())
@@ -109,6 +138,25 @@ fn accessor(name: &str, index: Option<&str>, scope: Scope) -> Option<Expr> {
         return (field.vector || index.is_none()).then_some(Expr::Detail(field, 0));
     }
     let read: Read = match name {
+        "timestamp" if scope.lifecycle() && index.is_none() => {
+            |c| Text(&c.frame.unwrap().timestamp)
+        }
+        "year" if scope.lifecycle() && index.is_none() => |c| Int(c.frame.unwrap().stamp.year()),
+        "month" if scope.lifecycle() && index.is_none() => {
+            |c| Int(c.frame.unwrap().stamp.month() as i32)
+        }
+        "day" if scope.lifecycle() && index.is_none() => {
+            |c| Int(c.frame.unwrap().stamp.day().into())
+        }
+        "hour" if scope.lifecycle() && index.is_none() => {
+            |c| Int(c.frame.unwrap().stamp.hour().into())
+        }
+        "minute" if scope.lifecycle() && index.is_none() => {
+            |c| Int(c.frame.unwrap().stamp.minute().into())
+        }
+        "second" if scope.lifecycle() && index.is_none() => {
+            |c| Int(c.frame.unwrap().stamp.second().into())
+        }
         "imex_mode" if index.is_none() => {
             |c| Text(c.motion.bed.head_plan().map_or("", |p| p.mode.as_str()))
         }
@@ -172,7 +220,33 @@ fn accessor(name: &str, index: Option<&str>, scope: Scope) -> Option<Expr> {
         "temperature_vitrification" => |c| Int(c.motion.temperature.softening),
         "chamber_temperature" => |c| Int(c.motion.temperature.chamber.into()),
         "chamber_minimal_temperature" => |c| Int(c.motion.temperature.chamber_minimum.into()),
+        "filament_diameter" if scope.lifecycle() => |c| Float(c.motion.filament_diameter),
         "nozzle_diameter_at_nozzle_id" | "nozzle_diameter" => |c| Float(c.nozzle),
+        "retraction_length" if scope.lifecycle() => |c| {
+            Float(
+                if c.motion.layer_changes.has_retraction_length || c.motion.retraction.length > 0. {
+                    c.motion.retraction.length
+                } else {
+                    0.8
+                },
+            )
+        },
+        "retract_restart_extra" if scope.lifecycle() => {
+            |c| Float(c.motion.retraction.restart_extra)
+        }
+        "retraction_speed" if scope.lifecycle() => |c| Float(c.motion.retraction.speed),
+        "deretraction_speed" if scope.lifecycle() => |c| Float(c.motion.retraction.restart_speed),
+        "machine_max_speed_x" if scope.lifecycle() => |c| Float(c.motion.dynamics.limits.speed[0]),
+        "machine_max_speed_y" if scope.lifecycle() => |c| Float(c.motion.dynamics.limits.speed[1]),
+        "machine_max_speed_z" if scope.lifecycle() => |c| Float(c.motion.dynamics.limits.speed[2]),
+        "machine_max_speed_e" if scope.lifecycle() => |c| Float(c.motion.dynamics.limits.speed[3]),
+        "hot_plate_temp_initial_layer" if scope.lifecycle() => |c| {
+            Int(
+                c.motion.temperature.beds[crate::temperature::Plate::HighTemp as usize]
+                    .first
+                    .into(),
+            )
+        },
         _ if index.is_some() => return None,
         "long_retraction_when_cut" => {
             |c| Bool(c.motion.details.tool_value("long_retractions_when_cut") == "1")
@@ -216,9 +290,10 @@ fn accessor(name: &str, index: Option<&str>, scope: Scope) -> Option<Expr> {
         "layer_num" => |c| Int(c.index),
         "layer_height" => |c| Float(c.job.model_height),
         "initial_layer_print_height" | "first_layer_height" => |c| Float(c.job.layers[0].thickness),
-        "printable_height" | "max_print_height" if scope.lifecycle() => {
-            |c| Float(c.frame.unwrap().height)
-        }
+        "printable_height" if scope.lifecycle() => |c| Float(c.frame.unwrap().height),
+        // GCode.cpp registers the legacy alias as ConfigOptionInt.
+        // This changes both rounding and the result of integer division.
+        "max_print_height" if scope.lifecycle() => |c| Int(c.frame.unwrap().height.round() as i32),
         "in_head_wrap_detect_zone" if scope.lifecycle() => |c| Bool(c.frame.unwrap().in_zone),
         "timelapse_inline_photo" if scope == Scope::Snapshot => |c| Bool(c.inline),
         "farthest_point_timelapse_enabled" if scope == Scope::Snapshot => {
@@ -239,6 +314,7 @@ fn accessor(name: &str, index: Option<&str>, scope: Scope) -> Option<Expr> {
         {
             |_| Int(0)
         }
+        "curr_bed_type" if scope.lifecycle() => |c| Text(c.motion.temperature.plate.name()),
         "z_offset" => |c| Float(c.motion.gcode.z_offset),
         "parallel_printheads_count" if index.is_none() => {
             |c| Int(c.motion.bed.head_plan().map_or(1, |p| p.count as i32))
@@ -246,15 +322,17 @@ fn accessor(name: &str, index: Option<&str>, scope: Scope) -> Option<Expr> {
         "initial_layer_speed" if scope.lifecycle() => {
             |c| Float(c.motion.first_speed.unwrap_or(30.))
         }
-        "hot_plate_temp_initial_layer" if scope.lifecycle() => |c| {
-            Int(
-                c.motion.temperature.beds[crate::temperature::Plate::HighTemp as usize]
-                    .first
-                    .into(),
-            )
-        },
         "belt_slice_rotation_angle" if scope.lifecycle() && index.is_none() => {
             |c| Float(c.motion.belt.angle)
+        }
+        "machine_max_acceleration_extruding" if scope == Scope::Start => {
+            |c| Float(c.motion.dynamics.limits.extruding)
+        }
+        "machine_max_acceleration_retracting" if scope == Scope::Start => {
+            |c| Float(c.motion.dynamics.limits.retracting)
+        }
+        "machine_max_acceleration_travel" if scope == Scope::Start => {
+            |c| Float(c.motion.dynamics.limits.travel)
         }
         "travel_speed" => |c| Float(c.motion.travel),
         "total_layer_count" => |c| Int(c.layers as i32),
@@ -361,6 +439,8 @@ pub(super) enum Expr {
     Bounds(bool, usize, usize),
     Literal(Box<str>),
     Read(Read),
+    OuterFlow,
+    Select(Box<Self>, Box<Self>, Box<Self>),
     Matches(Box<Self>, regex_lite::Regex, bool),
     Binary(Op, Box<Self>, Box<Self>),
     Not(Box<Self>),
@@ -434,6 +514,15 @@ impl Expr {
                 Some(Float(
                     [min[*axis], max[*axis], max[*axis] - min[*axis]][*which],
                 ))
+            }
+            Self::OuterFlow => Some(Float(c?.motion.script_outer_flow(c?.job.model_height)?)),
+            Self::Select(test, yes, no) => {
+                let branch = if test.evaluate(c, vars)?.boolean()? {
+                    yes
+                } else {
+                    no
+                };
+                branch.evaluate(c, vars)
             }
             Self::Read(read) => Some(read(c?)),
             Self::Literal(s) => Some(Text(s)),
@@ -652,7 +741,11 @@ impl<'a> Parser<'a> {
                 && let Expr::Detail(field, _) = &value
                 && matches!(
                     field.name,
-                    "printer_notes" | "printer_model" | "filament_type" | "print_settings_id"
+                    "printer_notes"
+                        | "printer_model"
+                        | "filament_type"
+                        | "print_settings_id"
+                        | "filament_settings_id"
                 )
             {
                 let inverted = self.take("!~");

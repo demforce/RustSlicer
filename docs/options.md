@@ -27,7 +27,39 @@ Le [notifiche di cambio strato e le macro di stampa](verification.md#notifiche-d
 
 Il gruppo [pressure advance e temperature](verification.md#pressure-advance-e-temperature-negli-script) copre 209 dichiarazioni in più, comprese tutte le 74 assegnate al pressure advance. Sulle 585 assegnazioni migliorano altri 50 script, 42 all’avvio del filamento e 8 prima del cambio strato.
 
-L’[analisi degli script dichiarati](../scripts/hook_backlog.py) individua 1.155 campi ancora inattivi su 8.001. Prima dei movimenti restano 75 casi. Iniziare dai 17 campi di soli commenti con condizioni, poi dalle 14 chiamate a macro e dai 19 script termici. Verificare anche la ventola della stazione di parcheggio e gli altri 24 casi. Tenere per ultimi i 1.080 campi che contengono movimenti o azzeramenti degli assi, i cambi di utensile nello stesso strato e i movimenti simultanei.
+Le [condizioni nei commenti e le zone del piatto](verification.md#condizioni-nei-commenti-e-zone-del-piatto) coprono altre 52 dichiarazioni. Il [parcheggio a fine stampa](verification.md#parcheggio-a-fine-stampa) ne aggiunge 320 e porta il totale a 7.218 su 8.001. Sulle 585 simulazioni gli script di fine macchina inattivi scendono da 366 a 278.
+
+Lo [spurgo prima del primo strato](verification.md#spurgo-prima-del-primo-strato) attiva 141 delle 173 dichiarazioni candidate e altre 6 con M191 o M900, per un totale di 7.365 su 8.001. Restano 32 dichiarazioni nel gruppo dei movimenti lineari.
+
+Le [macro di avvio dei produttori](verification.md#macro-di-avvio-dei-produttori) coprono altre 72 dichiarazioni, 36 Creality, 24 RatRig e 12 Flashforge. Il parser accetta 7.437 dichiarazioni su 8.001. Restano 564 campi inattivi in 282 sequenze approssimative, tra cui 346 campi di avvio macchina.
+
+Il [sollevamento iniziale e il parcheggio con segno positivo](verification.md#sollevamento-iniziale-e-parcheggio-con-segno-positivo) coprono 9 dichiarazioni prima del cambio strato e 29 a fine stampa. Rimangono inattivi 3 dei 31 casi con segno positivo. Il parser accetta 7.475 campi su 8.001. I 526 rimanenti si distribuiscono in 267 sequenze approssimative.
+
+La [portata di spurgo e le temperature per utensile](verification.md#portata-di-spurgo-e-temperature-per-utensile) coprono altre 15 dichiarazioni di avvio e 9 di fine stampa. Il parser accetta 7.499 campi su 8.001. Restano 502 dichiarazioni inattive in 258 sequenze approssimative. Di queste, 29 dichiarazioni leggono la portata della parete esterna e 15 verificano quali utensili sono attivi.
+
+Il [livellamento prima dello spurgo](verification.md#livellamento-prima-dello-spurgo) aggiunge 59 dichiarazioni, comprese 2 che richiedevano solo il nome del piatto. Gli avvii macchina riconosciuti salgono a 448 su 720 e il totale a 7.558 su 8.001. Le 443 dichiarazioni inattive si distribuiscono in 240 sequenze approssimative. Di queste dichiarazioni, 94 includono comandi di livellamento.
+
+Lo [spurgo ad arco e l’acquisizione Creality](verification.md#spurgo-ad-arco-e-acquisizione-creality) coprono 28 avvii SeeMeCNC, 18 Wanhao France e 8 script di acquisizione. Il parser riconosce 7.612 dichiarazioni su 8.001. Ne restano 389 in 237 sequenze approssimative.
+
+Il [parcheggio elicoidale](verification.md#parcheggio-elicoidale) e le condizioni di fine stampa coprono 14 dichiarazioni macchina e 9 di avvio filamento. Il parser accetta 7.635 dichiarazioni su 8.001. Ne restano 366 in 229 sequenze approssimative. Di queste, 226 riguardano l’avvio macchina.
+
+La [pulizia del filamento e il parcheggio per asse](verification.md#pulizia-del-filamento-e-parcheggio-per-asse) coprono le ultime 23 dichiarazioni filamento e 6 script macchina. Il parser riconosce 7.664 campi su 8.001. I 337 campi inattivi comprendono 224 avvii macchina e 79 parcheggi. Rimangono 220 sequenze approssimative.
+
+Il [parcheggio e lo scarico tramite firmware](verification.md#parcheggio-e-scarico-tramite-firmware) coprono i 18 parcheggi individuati e altri 27 script di chiusura. Il parser riconosce 580 dichiarazioni di fine stampa su 614 e 7.709 campi su 8.001. Ne restano 292 in 190 sequenze approssimative.
+
+La [pulizia e lo spurgo all’avvio](verification.md#pulizia-e-spurgo-allavvio) coprono i 22 avvii individuati e altri 9 script. Il parser riconosce 527 avvii macchina su 720 e 7.740 campi su 8.001. Ne restano 261 in 176 sequenze approssimative.
+
+Lo [spurgo relativo Sovol](verification.md#spurgo-relativo-sovol) e le sequenze MagicMaker, FlyingBear, Artillery e Goofoo aggiungono 21 avvii. Il parser ne riconosce 548 su 720 e accetta 7.761 dichiarazioni su 8.001. Ne restano 240 in 164 sequenze approssimative.
+
+Gli [offset di origine e le macro RepRap](verification.md#offset-di-origine-e-macro-reprap) coprono 12 delle 14 dichiarazioni individuate con una riga mancante e i 7 avvii Dremel e Flashforge. Il parser accetta 564 avvii su 720 e 583 chiusure su 614. Sul totale di 8.001 dichiarazioni ne riconosce 7.780. Restano 221 dichiarazioni in 148 sequenze approssimative.
+
+Lo [spurgo Qidi e la calibrazione della portata](verification.md#spurgo-e-calibrazione-qidi) coprono sei dei sette avvii Qidi, altri tre avvii e una chiusura. Il settimo profilo Qidi usa una variabile che OrcaSlicer 2.5.4 rifiuta. Il parser accetta 573 avvii su 720 e 584 chiusure su 614. Riconosce 7.790 dichiarazioni su 8.001. Ne restano 211 in 138 sequenze approssimative.
+
+Il [riscaldamento tramite firmware](verification.md#riscaldamento-e-pulizia-tramite-firmware) copre i cinque avvii brevi Artillery X3, Meltingplot e LONGER. Con DeltaMaker e la chiusura Vyper il parser riconosce 579 avvii su 720 e 585 chiusure su 614. Riconosce 7.797 dichiarazioni su 8.001. Restano 204 dichiarazioni in 132 sequenze approssimative.
+
+Lo [spurgo Anycubic e il riscaldamento Raise3D](verification.md#spurgo-e-temperature-prima-dello-strato) completano le 484 dichiarazioni prima del cambio strato. Il parser riconosce 7.803 dichiarazioni su 8.001. Le 198 rimanenti si raggruppano in 129 sequenze approssimative. Per i [sei cambi di strato ancora inattivi](../scripts/pending_layer_audit.py), cinque Qidi richiedono i movimenti di ripresa e Prusa INDX usa `used_tools`, rifiutata dal riferimento sul cubo a un utensile.
+
+Per i sei FLSun il [rapporto sugli script](../scripts/hook_backlog.py) con `--features` riporta in `purge_radii_mm` la riga e i raggi iniziale e finale di ogni arco. Tre profili hanno raggi uguali, uno presenta scarti inferiori a 0,001 mm e due uno scarto di 20 mm. Verificare il controllo delle collisioni prima di abilitare gli archi. Le colonne `compiled_omissions` e `compiled_pairs` riportano le righe omesse dalle sole copie di prova.
 
 I [supporti manuali e dipinti](verification.md#supporti-manuali-e-dipinti) portano i preset importabili a 11.660 su 12.212. Tutti i 19 processi e le 8 macchine recuperate generano percorsi senza avvisi sul cubo. L’[analisi degli utensili](../scripts/preset_tool_audit.py) ha identificato 211 macchine e 15 processi per la prova successiva.
 

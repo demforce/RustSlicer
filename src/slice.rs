@@ -1,4 +1,18 @@
-use crate::mesh::{Mesh, Triangle};
+mod brush;
+pub use brush::{HeightAction, HeightBrush};
+mod adaptive;
+mod variable;
+use crate::{
+    mesh::{Mesh, Triangle},
+    slicing::{Slicing, SlicingMode},
+};
+use geo::{
+    BooleanOps, Intersects, MultiPolygon,
+    algorithm::{
+        bool_ops::unary_union,
+        orient::{Direction, Orient},
+    },
+};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 
@@ -93,7 +107,7 @@ pub fn contours(
         LayerHeights::default(),
         LayerSpace::Plate(&crate::bed::Bed::default()),
     )?;
-    visit_layers(mesh, offset, &planes, |layer, _| {
+    visit_layers(mesh, offset, &planes, Slicing::default(), |layer, _, _| {
         layers.push(layer);
         Ok(())
     })?;
@@ -119,11 +133,14 @@ pub(crate) struct Planes {
 fn is_prism(mesh: &Mesh, bottom: f64, top: f64) -> bool {
     // For a two-level extrusion every side projects to a single XY
     // segment. The diagonal seam moves with Z but the contour does not.
-    mesh.triangles().iter().all(|face| {
-        let [a, b, c] = face.map(|p| p[2]);
-        [a, b, c].iter().all(|&z| z == bottom || z == top)
-            && (a == b && b == c || (0..3).any(|i| face[i][..2] == face[(i + 1) % 3][..2]))
-    })
+    mesh.triangles()
+        .iter()
+        .chain(mesh.negative_volumes().flatten())
+        .all(|face| {
+            let [a, b, c] = face.map(|p| p[2]);
+            [a, b, c].iter().all(|&z| z == bottom || z == top)
+                && (a == b && b == c || (0..3).any(|i| face[i][..2] == face[(i + 1) % 3][..2]))
+        })
 }
 
 impl Planes {
@@ -133,7 +150,11 @@ impl Planes {
     pub(crate) fn hollow(mesh: &Mesh, pitch: f64, height: f64) -> Result<Self, String> {
         let bottom = mesh.base();
         let mut edges = std::collections::BTreeSet::new();
-        for face in mesh.triangles() {
+        for face in mesh
+            .triangles()
+            .iter()
+            .chain(mesh.negative_volumes().flatten())
+        {
             let z = face[0][2];
             if face[1][2] == z && face[2][2] == z {
                 edges.insert(((z - bottom) * SCALE).round() as i64);
@@ -271,6 +292,53 @@ impl Planes {
         Ok(())
     }
 
+    /// Recompute the final printable layer before scheduling top shells.
+    /// Most cuts never remove an entire layer. Check only the top plane
+    /// first, and scan the rest only if that plane was fully subtracted.
+    pub(crate) fn trim_subtracted_top(
+        &mut self,
+        mesh: &Mesh,
+        offset: Point2,
+        slicing: Slicing,
+    ) -> Result<(), String> {
+        let Some(&last) = self.samples.last() else {
+            return Ok(());
+        };
+        if !mesh.negative_volumes().flatten().any(|face| {
+            let [a, b, c] = face.map(|p| below(p[2] - last.0, last.1));
+            a != b || b != c
+        }) {
+            return Ok(());
+        }
+        let top = Self {
+            samples: vec![last],
+            nominal: self.nominal,
+            extent: self.extent,
+            prism: true,
+        };
+        let mut removed = false;
+        visit_layers(mesh, offset, &top, slicing, |layer, _, cut| {
+            removed = cut.is_some() && layer.contours.is_empty();
+            Ok(())
+        })?;
+        if removed {
+            let (mut index, mut keep) = (0, 0);
+            visit_layers(mesh, offset, self, slicing, |layer, _, _| {
+                index += 1;
+                if !layer.contours.is_empty() {
+                    keep = index;
+                }
+                Ok(())
+            })?;
+            if keep == 0 {
+                return Err("I volumi negativi eliminano tutto il modello.".into());
+            }
+            self.samples.truncate(keep);
+            self.extent = self.samples[keep - 1].2;
+        }
+        Ok(())
+    }
+
     /// Only trim a terminal run when the entire mesh above the cut,
     /// including every intersection, is narrower than one printable
     /// feature. This bound is monotone even for overhangs. Never drop
@@ -338,6 +406,20 @@ impl Planes {
         n - keep
     }
 
+    pub fn minimum_thickness(&self) -> f64 {
+        self.samples
+            .iter()
+            .map(|p| p.3)
+            .fold(self.nominal, f64::min)
+    }
+
+    pub(crate) fn range_samples(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
+        // PrintObjectSlice passes float sampling planes to slices_to_regions
+        // while the range endpoints retain double precision.
+        self.samples
+            .iter()
+            .map(|&(_, z, _, thickness)| (f64::from(z as f32), thickness))
+    }
     pub fn mesh_z(&self, index: usize) -> f64 {
         self.samples[index].0 + self.samples[index].1
     }
@@ -412,8 +494,32 @@ pub(crate) fn plan_layers(
     if extent <= 0. || extent > volume.z {
         return Err("Altezza del modello fuori volume.".into());
     }
-    let partial = heights.precise.is_none();
-    let n = if partial {
+    // A changed pose or first layer invalidates an imported curve. In
+    // that case Orca falls back to nominal layers selected by midpoint.
+    let variable = mesh.variable_layers() && matches!(space, LayerSpace::Plate(_));
+    let curve = if variable {
+        let generated;
+        let profile = if let Some(p) = mesh
+            .layer_height_profile()
+            .filter(|p| p.matches(extent, first_height))
+        {
+            Some(p)
+        } else if !mesh.layer_ranges().is_empty() && extent > first_height {
+            generated = mesh.range_profile_at(extent, first_height, height)?;
+            Some(&generated)
+        } else {
+            None
+        };
+        profile
+            .map(|p| p.boundaries(extent, first_height, height, heights))
+            .transpose()?
+    } else {
+        None
+    };
+    let partial = heights.precise.is_none() && !variable;
+    let n = if let Some(tops) = &curve {
+        tops.len()
+    } else if partial {
         // An STL top such as 0.2 mm can round just above the nominal
         // plane. Use the same precision as the intersection sweep so
         // this rounding cannot create a second, nearly zero-height layer.
@@ -437,6 +543,9 @@ pub(crate) fn plan_layers(
     }
     let delta = heights.adjustment(n, extent, first_height, height);
     let boundary = |i: usize| {
+        if let Some(tops) = &curve {
+            return tops[i];
+        }
         let nominal = first_height + i as f64 * height;
         if partial {
             nominal.min(extent)
@@ -469,9 +578,112 @@ pub(crate) fn plan_layers(
     })
 }
 
+impl Planes {
+    fn active_planes(&self, face: &Triangle) -> (usize, usize) {
+        let planes = &self.samples;
+        let bottom = planes[0].0;
+        let [a, b, c] = face.map(|p| p[2]);
+        if a == b && b == c {
+            return (0, 0);
+        }
+        let index = |z: f64| planes.partition_point(|p| !below(z - bottom, p.1));
+        (index(a.min(b).min(c)), index(a.max(b).max(c)))
+    }
+
+    /// Use the body's planes and base, even for an offset or tilted mask.
+    /// The body's prism shortcut does not apply to a modifier. Bound the
+    /// total number of intersections across all volumes and painted faces.
+    pub(crate) fn visit_mask(
+        &self,
+        faces: &[Triangle],
+        offset: Point2,
+        budget: &mut usize,
+        first_layer: usize,
+        mut visit: impl FnMut(usize, Layer) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut active = BTreeMap::<usize, Vec<usize>>::new();
+        for (id, face) in faces.iter().enumerate() {
+            let (start, end) = self.active_planes(face);
+            let start = start.max(first_layer);
+            if start >= end {
+                continue;
+            }
+            *budget = budget
+                .checked_sub(end - start)
+                .ok_or("Troppe intersezioni nei volumi modificatori.")?;
+            for i in start..end {
+                active.entry(i).or_default().push(id);
+            }
+        }
+        for (i, ids) in active {
+            let layer = section(faces, &ids, self.samples[i], offset)?;
+            if !layer.contours.is_empty() {
+                visit(i, layer)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+// Subtract each volume's actual section after the selected winding and
+// closing rules have been applied to the body. Return both the new loops
+// (cache key) and the resolved material so a later CloseHoles pass cannot
+// fill a deliberately cut bore. Keep the unmodified path allocation-free.
+pub(crate) fn visit_layers(
+    mesh: &Mesh,
+    offset: Point2,
+    plan: &Planes,
+    slicing: Slicing,
+    mut visit: impl FnMut(Layer, usize, Option<MultiPolygon>) -> Result<(), String>,
+) -> Result<(), String> {
+    if mesh.negative_volumes().len() == 0 {
+        return visit_raw(mesh, offset, plan, |layer, n| visit(layer, n, None));
+    }
+    let mut budget = 2_000_000;
+    let mut masks = BTreeMap::<usize, Vec<geo::Polygon>>::new();
+    let cutter = Slicing {
+        mode: SlicingMode::Regular,
+        closing_radius: Some(0.),
+        resolution: slicing.resolution,
+    };
+    for faces in mesh.negative_volumes() {
+        plan.visit_mask(faces, offset, &mut budget, 0, |i, layer| {
+            masks
+                .entry(i)
+                .or_default()
+                .extend(cutter.material(&layer.contours)?.0);
+            Ok(())
+        })?;
+    }
+    let mut index = 0;
+    visit_raw(mesh, offset, plan, |mut layer, n| {
+        let mask = masks.remove(&index);
+        index += 1;
+        if let Some(parts) = mask
+            && !layer.contours.is_empty()
+        {
+            let body = slicing.material(&layer.contours)?;
+            let cut = unary_union(&parts);
+            if !body.intersects(&cut) {
+                return visit(layer, n, None);
+            }
+            let remaining = body.difference(&cut).orient(Direction::Default);
+            if remaining != body {
+                layer.contours = remaining
+                    .iter()
+                    .flat_map(|poly| std::iter::once(poly.exterior()).chain(poly.interiors()))
+                    .map(|ring| ring.0.iter().map(|p| [p.x, p.y]).collect())
+                    .collect();
+                return visit(layer, n, Some(remaining));
+            }
+        }
+        visit(layer, n, None)
+    })
+}
+
 // Sweep half-open triangle Z intervals over the actual sampling planes, including
 // the midpoint of the final partial layer. No per-triangle/per-layer index.
-pub(crate) fn visit_layers(
+fn visit_raw(
     mesh: &Mesh,
     offset: Point2,
     plan: &Planes,
@@ -479,17 +691,11 @@ pub(crate) fn visit_layers(
 ) -> Result<(), String> {
     let planes = &plan.samples;
     let n = planes.len();
-    let bottom = planes[0].0;
     let mut starts = vec![Vec::new(); n];
     let mut ends = vec![Vec::new(); n + 1];
     let mut work = 0;
     for (id, face) in mesh.triangles().iter().enumerate() {
-        let [a, b, c] = face.map(|p| p[2]);
-        if a == b && b == c {
-            continue;
-        }
-        let first = planes.partition_point(|p| !below(a.min(b).min(c) - bottom, p.1));
-        let end = planes.partition_point(|p| !below(a.max(b).max(c) - bottom, p.1));
+        let (first, end) = plan.active_planes(face);
         if first < end {
             work += end - first;
             if work > MAX_TRIANGLE_LAYER_PAIRS {
@@ -500,7 +706,7 @@ pub(crate) fn visit_layers(
         }
     }
     if plan.prism {
-        let template = section(mesh, &starts[0], planes[0], offset)?;
+        let template = section(mesh.triangles(), &starts[0], planes[0], offset)?;
         for &(_, z, top, thickness) in planes {
             visit(
                 Layer {
@@ -531,7 +737,7 @@ pub(crate) fn visit_layers(
             active.push(id);
         }
         if work < 16000 {
-            visit(section(mesh, &active, sample, offset)?, n)?;
+            visit(section(mesh.triangles(), &active, sample, offset)?, n)?;
             continue;
         }
         count += active.len();
@@ -539,7 +745,7 @@ pub(crate) fn visit_layers(
         if batch.len() == 64 || count >= 64000 || i + 1 == n {
             let results: Vec<_> = batch
                 .par_iter()
-                .map(|(sample, ids)| section(mesh, ids, *sample, offset))
+                .map(|(sample, ids)| section(mesh.triangles(), ids, *sample, offset))
                 .collect();
             for layer in results {
                 visit(layer?, n)?;
@@ -551,15 +757,32 @@ pub(crate) fn visit_layers(
     Ok(())
 }
 
+/// One raw section for placing manual brim discs in oriented mesh coordinates.
+/// This deliberately excludes print offsets and process compensation.
+pub fn brim_contours(mesh: &Mesh, height: f64) -> Result<Vec<Vec<Point2>>, String> {
+    if !height.is_finite() || height <= 0. {
+        return Err("Altezza del primo strato non valida.".into());
+    }
+    let h = height.min(mesh.height());
+    let ids = (0..mesh.face_count()).collect::<Vec<_>>();
+    Ok(section(
+        mesh.triangles(),
+        &ids,
+        (mesh.base(), 0.5 * h, h, h),
+        [0.; 2],
+    )?
+    .contours)
+}
+
 fn section(
-    mesh: &Mesh,
+    faces: &[Triangle],
     ids: &[usize],
     (bottom, z, top, thickness): (f64, f64, f64, f64),
     offset: Point2,
 ) -> Result<Layer, String> {
     let mut next = BTreeMap::<Grid, Grid>::new();
     for &id in ids {
-        let face = &mesh.triangles()[id];
+        let face = &faces[id];
         if let Some((a, b)) = intersect(face, bottom, z, offset)
             && next.insert(a, b).is_some()
         {

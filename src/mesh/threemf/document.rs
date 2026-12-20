@@ -18,6 +18,7 @@ pub(super) struct Part {
     pub faces: Vec<Triangle>,
     pub paint: Vec<(usize, String)>,
     pub supports: Vec<(usize, String)>,
+    pub fuzzy_skin: Vec<(usize, String)>,
     pub colors: Vec<(usize, String)>,
     pub children: Vec<Link>,
 }
@@ -26,6 +27,7 @@ pub(super) struct Part {
 pub(super) struct Document {
     pub objects: BTreeMap<u32, Rc<Part>>,
     pub items: Vec<Link>,
+    pub profile_index: usize,
     pub hint: Option<super::placement::Placement>,
 }
 
@@ -39,6 +41,7 @@ fn triple<T: FromStr>(
     mut paint: Option<&mut String>,
     mut color: Option<&mut String>,
     mut supports: Option<&mut String>,
+    mut fuzzy_skin: Option<&mut String>,
 ) -> Result<[T; 3], String> {
     let mut fields = [None, None, None];
     for a in tag.attributes() {
@@ -57,6 +60,11 @@ fn triple<T: FromStr>(
                 .normalized_value(XmlVersion::Implicit1_0)
                 .map_err(|_| INVALID)?;
             supports.take().ok_or(INVALID)?.push_str(&code);
+        } else if key == b"paint_fuzzy_skin" {
+            let code = a
+                .normalized_value(XmlVersion::Implicit1_0)
+                .map_err(|_| INVALID)?;
+            fuzzy_skin.take().ok_or(INVALID)?.push_str(&code);
         } else if matches!(key, b"paint_color" | b"slic3rpe:mmu_segmentation") {
             let code = a
                 .normalized_value(XmlVersion::Implicit1_0)
@@ -78,8 +86,10 @@ impl Document {
         let mut unit = 1.;
         let mut triangles = 0;
         let mut links = 0;
+        let mut object_indices = BTreeMap::new();
         let mut code = String::new();
         let mut supports = String::new();
+        let mut fuzzy_skin = String::new();
         let mut color = String::new();
         let mut digits = 0;
         let mut mesh = false;
@@ -127,8 +137,8 @@ impl Document {
                     if vertices.len() >= 3 * MAX_FACES {
                         return Err("Troppi vertici 3MF.".into());
                     }
-                    let point =
-                        triple::<f64>(tag, [b"x", b"y", b"z"], None, None, None)?.map(|x| x * unit);
+                    let point = triple::<f64>(tag, [b"x", b"y", b"z"], None, None, None, None)?
+                        .map(|x| x * unit);
                     if !point.into_iter().all(f64::is_finite) {
                         return Err(INVALID.into());
                     }
@@ -142,12 +152,14 @@ impl Document {
                     code.clear();
                     color.clear();
                     supports.clear();
+                    fuzzy_skin.clear();
                     let indices = triple::<usize>(
                         tag,
                         [b"v1", b"v2", b"v3"],
                         Some(&mut code),
                         Some(&mut color),
                         Some(&mut supports),
+                        Some(&mut fuzzy_skin),
                     )?;
                     if indices.iter().any(|&i| i >= vertices.len()) {
                         return Err("Indice di vertice 3MF non valido.".into());
@@ -157,6 +169,7 @@ impl Document {
                         (&mut code, &mut part.paint),
                         (&mut color, &mut part.colors),
                         (&mut supports, &mut part.supports),
+                        (&mut fuzzy_skin, &mut part.fuzzy_skin),
                     ] {
                         if !label.is_empty() && label != "0" {
                             digits += label.len();
@@ -184,6 +197,12 @@ impl Document {
                         transform: Matrix::parse(attr(tag, b"transform")?.as_deref(), unit)?,
                     };
                     if name == b"item" {
+                        // Model objects are numbered on their first build
+                        // occurrence, including non-printable instances.
+                        let next = object_indices.len() + 1;
+                        let index = *object_indices
+                            .entry((link.file.clone(), link.object))
+                            .or_insert(next);
                         match attr(tag, b"printable")?.as_deref() {
                             Some("0" | "false") => {}
                             Some("1" | "true") | None => {
@@ -195,6 +214,7 @@ impl Document {
                                             .ok()
                                             .and_then(super::placement::Placement::parse)
                                     });
+                                data.profile_index = index;
                                 data.items.push(link);
                             }
                             _ => return Err("Attributo printable non valido.".into()),

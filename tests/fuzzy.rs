@@ -205,7 +205,7 @@ fn coherent_noise_responds_to_scale_octaves_and_persistence() {
 }
 
 #[test]
-fn zero_thickness_and_both_off_values_match_default_and_invalid_inputs_fail() {
+fn unpainted_mesh_and_zero_thickness_match_default_and_invalid_inputs_fail() {
     let mesh = stock(1., false);
     let baseline = slice(&mesh, Fuzzy::default(), Generator::Arachne).simulation_gcode();
     assert_eq!(
@@ -226,7 +226,18 @@ fn zero_thickness_and_both_off_values_match_default_and_invalid_inputs_fail() {
         profile.put("fuzzy_skin", v);
         w.fuzzy = skin();
         profile.apply(&mut s, &mut p, &mut w).unwrap();
-        assert_eq!(w.fuzzy.scope, Scope::Off);
+        assert_eq!(
+            w.fuzzy.scope,
+            if v == "none" {
+                Scope::Painted
+            } else {
+                Scope::Off
+            }
+        );
+        assert_eq!(
+            baseline,
+            slice(&mesh, w.fuzzy, Generator::Arachne).simulation_gcode()
+        );
     }
     for (suffix, v) in [
         ("point_distance", "0"),
@@ -341,6 +352,225 @@ fn bore_only_texture_checks_the_displaced_wall_before_printing_inner_loops() {
                 .sum();
             assert!(area.abs() > 30.);
             assert_eq!(area > 0., threshold == 10.);
+        }
+    }
+}
+
+#[test]
+fn painted_triangle_selects_only_its_span_at_the_current_height() {
+    use orca_rust_core::mesh::{PaintTarget, SeamPaint};
+    let mut mesh = stock(2., false);
+    // The first triangle covers x >= 4*z along the front of the cube.
+    mesh.paint_facet(PaintTarget::FuzzySkin, 0, SeamPaint::Enforced)
+        .unwrap();
+    let cfg = Fuzzy {
+        scope: Scope::Painted,
+        distance: 0.12,
+        thickness: 0.09,
+        ..skin()
+    };
+    for generator in [Generator::Classic, Generator::Arachne] {
+        let j = slice(&mesh, cfg, generator);
+        let plain = slice(&mesh, Fuzzy::default(), generator);
+        assert_eq!(samples(&j, 0), samples(&plain, 0));
+        for (i, boundary) in [(1, 11.2), (4, 13.6), (7, 16.)] {
+            let outer = samples(&j, i);
+            let interior: Vec<_> = outer
+                .iter()
+                .filter(|(p, _)| p[0] > 10.3 && p[0] < 17.7 && p[1] < 11.)
+                .collect();
+            assert!(interior.len() >= 8, "{generator:?} {i} {outer:?}");
+            assert!(
+                interior.iter().all(|(p, _)| p[0] >= boundary - 0.001),
+                "{i} {interior:?}"
+            );
+            assert!(interior.iter().any(|(p, _)| p[0] < boundary + 0.2));
+            assert!(outer.iter().filter(|(p, _)| p[1] > 11.).count() <= 3);
+            assert!(
+                j.layers()[i]
+                    .moves
+                    .iter()
+                    .filter(|m| m.role == Role::InnerWall)
+                    .count()
+                    <= 6
+            );
+        }
+        let off = slice(&mesh, Fuzzy::default(), generator);
+        assert_eq!(
+            off.simulation_gcode(),
+            slice(&stock(2., false), Fuzzy::default(), generator).simulation_gcode()
+        );
+    }
+}
+
+#[test]
+fn fuzzy_paint_on_bore_extends_contours_without_texturing_inner_passes() {
+    use orca_rust_core::mesh::{PaintTarget, SeamPaint};
+    let mut mesh = stock(2., true);
+    for face in [2, 3] {
+        mesh.paint_facet(PaintTarget::FuzzySkin, face, SeamPaint::Enforced)
+            .unwrap();
+    }
+    for scope in [Scope::Painted, Scope::External] {
+        let cfg = Fuzzy {
+            scope,
+            distance: 0.12,
+            first_layer: true,
+            ..skin()
+        };
+        let job = slice(&mesh, cfg, Generator::Arachne);
+        let points = samples(&job, 0);
+        let bore = points
+            .iter()
+            .filter(|(p, _)| p.iter().all(|v| (11.0..17.).contains(v)))
+            .collect::<Vec<_>>();
+        assert!(bore.iter().filter(|(p, _)| p[1] < 12.5).count() > 15);
+        // The bore has rounded corners, so compare the actual vertices
+        // on its far side with those of the untextured contour.
+        let far_side = |job: &Job| {
+            samples(job, 0)
+                .into_iter()
+                .filter(|(p, _)| p[1] > 13. && p.iter().all(|v| (11.0..17.).contains(v)))
+                .collect::<Vec<_>>()
+        };
+        let plain = slice(&mesh, Fuzzy::default(), Generator::Arachne);
+        let reference = far_side(&plain);
+        assert!(reference.len() >= 4);
+        assert_eq!(far_side(&job), reference);
+        let inner = |job: &Job| {
+            job.layers()[0]
+                .moves
+                .iter()
+                .filter(|m| m.role == Role::InnerWall)
+                .map(|m| (m.from, m.to, m.width))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(inner(&job), inner(&plain));
+        assert_eq!(points.len() - bore.len() > 25, scope == Scope::External);
+    }
+}
+
+#[test]
+fn painted_extrusion_mode_does_not_change_flow_on_the_opposite_wall() {
+    use orca_rust_core::mesh::{PaintTarget, SeamPaint};
+    let mut mesh = stock(2., false);
+    for face in [0, 1] {
+        mesh.paint_facet(PaintTarget::FuzzySkin, face, SeamPaint::Enforced)
+            .unwrap();
+    }
+    let cfg = Fuzzy {
+        scope: Scope::Painted,
+        mode: Mode::Extrusion,
+        distance: 0.1,
+        ..skin()
+    };
+    let job = slice(&mesh, cfg, Generator::Arachne);
+    let outer: Vec<_> = job.layers()[2]
+        .moves
+        .iter()
+        .filter(|m| m.role == Role::OuterWall)
+        .collect();
+    assert!(
+        outer
+            .iter()
+            .any(|m| m.to[1] < 11. && (m.width - 0.4).abs() > 0.05)
+    );
+    assert!(
+        outer
+            .iter()
+            .filter(|m| m.to[1] > 17. || m.from[1] > 17.)
+            .all(|m| (m.width - 0.4).abs() < 0.001)
+    );
+}
+
+#[test]
+fn separate_strokes_on_subtriangles_keep_the_middle_smooth_after_3mf_export() {
+    use orca_rust_core::mesh::{Model, PaintTarget, SeamBrush, SeamPaint};
+    let mut mesh = stock(2., false);
+    let channel = PaintTarget::FuzzySkin;
+    for x in [2., 6.] {
+        let brush = SeamBrush {
+            from: [x, 0.],
+            to: [x, 2.],
+            radius: 0.65,
+            color: SeamPaint::Enforced,
+        };
+        let paint = mesh
+            .facet_stroke(channel, brush, [0, 1], |p| [p[0], p[2]], |_, _| true)
+            .unwrap()
+            .unwrap();
+        mesh.set_facet_paint(channel, paint).unwrap();
+    }
+    let bytes = mesh.to_3mf(Default::default(), [0., 0.]).unwrap();
+    let loaded = Model::from_bytes(&bytes).unwrap();
+    assert_eq!(
+        loaded.mesh.facet_paint_json(channel),
+        mesh.facet_paint_json(channel)
+    );
+    let cfg = Fuzzy {
+        scope: Scope::Painted,
+        distance: 0.14,
+        thickness: 0.08,
+        ..skin()
+    };
+    for generator in [Generator::Classic, Generator::Arachne] {
+        let job = slice(&loaded.mesh, cfg, generator);
+        for i in 1..10 {
+            let outer = samples(&job, i);
+            let mut bands = [0; 2];
+            for (p, _) in outer
+                .iter()
+                .filter(|(p, _)| p[1] < 11. && (10.3..17.7).contains(&p[0]))
+            {
+                let index = usize::from(p[0] > 14.);
+                assert!((p[0] - [12., 16.][index]).abs() <= 0.626, "{p:?}");
+                bands[index] += 1;
+            }
+            assert!(bands.iter().all(|n| *n >= 6), "{generator:?} {i} {bands:?}");
+        }
+    }
+}
+
+#[test]
+fn a_painted_face_can_be_enabled_or_erased_by_a_local_texture() {
+    use orca_rust_core::mesh::{InfillVolume, PaintTarget, SeamPaint};
+    let mut mesh = stock(2., false);
+    for face in [0, 1] {
+        mesh.paint_facet(PaintTarget::FuzzySkin, face, SeamPaint::Enforced)
+            .unwrap();
+    }
+    for (setting, scope, left) in [
+        ("none", Scope::Off, true),
+        ("disabled_fuzzy", Scope::Painted, false),
+    ] {
+        mesh.set_infill_volumes(vec![InfillVolume {
+            faces: support::frame(2., -1., 4., None).triangles().to_vec(),
+            options: [("fuzzy_skin".into(), setting.into())]
+                .into_iter()
+                .collect(),
+        }])
+        .unwrap();
+        let cfg = Fuzzy {
+            scope,
+            distance: 0.1,
+            thickness: 0.08,
+            ..skin()
+        };
+        for generator in [Generator::Classic, Generator::Arachne] {
+            let job = slice(&mesh, cfg, generator);
+            let front: Vec<_> = samples(&job, 3)
+                .into_iter()
+                .filter(|(p, _)| p[1] < 11. && (10.3..17.7).contains(&p[0]))
+                .collect();
+            assert!(front.len() > 25, "{generator:?} {setting} {front:?}");
+            assert!(
+                front.iter().all(|(p, _)| if left {
+                    p[0] <= 14.00001
+                } else {
+                    p[0] >= 13.99999
+                }),
+                "{generator:?} {setting} {front:?}"
+            );
         }
     }
 }

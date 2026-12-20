@@ -4,18 +4,20 @@ pub(super) struct Twister {
     i: usize,
 }
 impl Twister {
-    pub(super) fn new(seed: u64) -> Self {
+    pub(super) const fn new(seed: u64) -> Self {
         let mut words = [0; 312];
         words[0] = seed;
-        for i in 1..312 {
+        let mut i = 1;
+        while i < 312 {
             let x = words[i - 1];
             words[i] = 6364136223846793005_u64
                 .wrapping_mul(x ^ (x >> 62))
                 .wrapping_add(i as u64);
+            i += 1;
         }
         Self { words, i: 0 }
     }
-    pub(super) fn next(&mut self) -> u64 {
+    pub(super) const fn next(&mut self) -> u64 {
         let i = self.i;
         self.i = (i + 1) % 312;
         let q = (self.words[i] & !0x7fff_ffff) | (self.words[self.i] & 0x7fff_ffff);

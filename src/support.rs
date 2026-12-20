@@ -17,6 +17,7 @@ pub enum Interface {
     Rectilinear,
     Interlaced,
     Concentric,
+    SpiralInset,
     Grid,
 }
 
@@ -330,13 +331,6 @@ impl Support {
             }
             "support_ironing_flow" => self.iron_flow = percent()?,
             "support_ironing_spacing" => self.iron_spacing = number()?,
-            "small_support_perimeter_threshold" => self.small_threshold = number()?,
-            "small_support_perimeter_speed" => {
-                self.small_speed = Amount {
-                    value: percent()?,
-                    percent: v.ends_with('%'),
-                }
-            }
             "enable_support" => self.enabled = flag()?,
             "support_critical_regions_only" => self.tree.critical_only = flag()?,
             "max_bridge_length" => self.tree.max_bridge = number()?,
@@ -421,6 +415,7 @@ impl Support {
                     "rectilinear_interlaced" => Interface::Interlaced,
                     "grid" => Interface::Grid,
                     "concentric" => Interface::Concentric,
+                    "spiralinset" => Interface::SpiralInset,
                     _ => return Err(invalid()),
                 }
             }

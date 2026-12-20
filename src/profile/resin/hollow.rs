@@ -183,11 +183,14 @@ impl Cavity {
         }
         let grid = Planes::hollow(model, 1. / g.scale, height)?;
         let mut source = Stack::default();
-        visit_layers(model, offset, &grid, |layer, _| {
+        visit_layers(model, offset, &grid, slicing, |layer, _, cut| {
             let shape = if layer.contours.is_empty() {
                 MultiPolygon::empty()
             } else {
-                slicing.material(&layer.contours)?
+                match cut {
+                    Some(m) => m,
+                    None => slicing.material(&layer.contours)?,
+                }
             };
             source.push(layer.top - layer.thickness, layer.top, shape)
         })?;

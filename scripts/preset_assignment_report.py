@@ -77,7 +77,7 @@ def reslice(inspect, flags, pick, result):
     marker = f"; filament_map = {tool} / {result['tool']['count']} physical_extruder_id = {result['tool']['physical']}"
     if run.returncode or 'Avviso preset:' in run.stderr or marker not in run.stdout.splitlines():
         raise ValueError((pick, run.stderr[:1000]))
-    layers, moves = validate_gcode(run.stdout, pick)
+    layers, moves = validate_gcode(run.stdout, pick, run.stderr)
     return dict(layers=layers, extrusion_moves=moves, sha256=hashlib.sha256(run.stdout.encode()).hexdigest())
 
 

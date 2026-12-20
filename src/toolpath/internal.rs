@@ -12,9 +12,55 @@ use std::{borrow::Cow, rc::Rc};
 mod clearance;
 pub(crate) use clearance::Clearance;
 mod pockets;
-pub(super) use pockets::anchor_pockets;
+pub(super) use pockets::{SupportRows, anchor_pockets};
 
 impl Band {
+    pub(crate) fn bridge_footprint(&self, area: &Region, overlap: f64) -> Region {
+        self.section.expand(area, overlap, None).into_owned()
+    }
+
+    pub(crate) fn repeat_patch(&self, first: &Region, width: f64, overlap: f64) -> Region {
+        // Orca measures the available space on the post-overlap surfaces.
+        // On a thin frame, the two wall overlaps can make the difference
+        // between a usable second bridge and a rejected narrow strip.
+        let s = &self.section;
+        let fill = s.expand(&s.fill, overlap, None);
+        let open = |area: &Region| inset(&inset(area, width), -width);
+        let mut bridge = open(&fill.intersection(first));
+        if bridge.0.is_empty() {
+            return bridge;
+        }
+        let solid = open(&fill.difference(first));
+        let mut gaps = fill.difference(&bridge).difference(&solid);
+        if !gaps.0.is_empty() {
+            // Recover narrow leftovers sharing at least half a line
+            // with the bridge, without absorbing disconnected islands.
+            let probe = 0.0002;
+            let contact = areas(&gaps, &gaps.intersection(&inset(&bridge, -probe)));
+            let mut contact = contact.into_iter();
+            gaps.0
+                .retain(|_| contact.next().is_some_and(|a| a > 0.5 * width * probe));
+            if !gaps.0.is_empty() {
+                bridge = bridge.union(&gaps);
+            }
+        }
+        bridge.intersection(&s.fill)
+    }
+
+    pub(super) fn fit_bridge_bores(&self, area: &mut Cow<'_, Region>, overlap: f64) -> bool {
+        if self.section.options.generator != crate::walls::Generator::Arachne
+            || !area.iter().any(|poly| !poly.interiors().is_empty())
+        {
+            return false;
+        }
+        let bores = super::corners::Bores::new(self);
+        let mut fitted = false;
+        for poly in area.to_mut() {
+            fitted |= bores.fit(poly, overlap, 0.);
+        }
+        fitted
+    }
+
     pub(super) fn bridge_anchor(
         &self,
         next: &Self,
@@ -58,7 +104,11 @@ impl Band {
             bead_pitch(width, self.thickness)
         });
         let inner = adjacent.expand(&adjacent.fill, surface.overlap, None);
-        let projection = fill.difference(&*inner);
+        // Orca compares fill_expolygons on both layers, including
+        // their wall overlap. Testing the bare current footprint against
+        // the expanded neighbor can erase a printable sloping rim.
+        let outer = self.section.expand(fill, surface.overlap, None);
+        let projection = outer.difference(&*inner);
         let radius = 0.5 * 0.65 * 1.05 * pitch;
         if projection.0.is_empty() {
             return projection;
@@ -158,6 +208,42 @@ fn areas(components: &Region, clipped: &Region) -> Vec<f64> {
         .collect()
 }
 
+// An inward offset of the entire sparse region cannot survive if its
+// projection in any direction is shorter than twice the margin. Test
+// across a long edge to catch rotated ribs. Include every island, and
+// leave near-threshold decisions to the normal offset algorithm.
+fn too_narrow(region: &Region, margin: f64) -> bool {
+    let Some(poly) = region.0.first() else {
+        return true;
+    };
+    let mut longest = 0.;
+    let mut axis = geo::Coord { x: 0., y: 0. };
+    for line in poly.exterior().lines() {
+        let v = line.delta();
+        let d = v.x * v.x + v.y * v.y;
+        if d > longest {
+            longest = d;
+            axis = v;
+        }
+    }
+    if longest == 0. {
+        return false;
+    }
+    let origin = poly.exterior().0[0];
+    let limit = (2. * margin - EPS) * longest.sqrt();
+    let (mut low, mut high) = (0_f64, 0_f64);
+    for p in region.iter().flat_map(|p| p.exterior().coords()) {
+        let v = *p - origin;
+        let projection = axis.x * v.y - axis.y * v.x;
+        low = low.min(projection);
+        high = high.max(projection);
+        if high - low >= limit {
+            return false;
+        }
+    }
+    true
+}
+
 pub(super) fn select(
     lower: &Section,
     sparse: &Region,
@@ -181,6 +267,9 @@ pub(super) fn select(
             1.
         };
     let mut unsupported = if sparse == &lower.fill {
+        if too_narrow(expanded, margin) {
+            return Region::empty();
+        }
         inset(expanded, margin)
     } else {
         let all = lower.expand(&lower.fill, surface.overlap, None);
@@ -217,8 +306,37 @@ pub(super) fn select(
     let spacing = round
         .bridge_bead(true, nozzle, nozzle, next.thickness)
         .spacing;
-    let deep = clearance.available(next, expanded).buffer(1.5 * spacing);
-    let room = inset(&deep, 4.5 * spacing);
+    let pockets = if sparse == &lower.fill {
+        clearance.shared.as_ref().unwrap_or(expanded)
+    } else {
+        expanded
+    };
+    let available = clearance.available(next, pockets);
+    // A mitered rectangular pocket keeps its four corners. Rounded
+    // corners here change the bridge grid and create tiny disconnected
+    // strokes where the overlap reaches the perimeter of a wider color.
+    let deep = if !clearance.painted_roof.is_empty()
+        && let [poly] = available.0.as_slice()
+        && crate::walls::box_bounds(poly.exterior()).is_some()
+    {
+        inset(&available, -1.5 * spacing)
+    } else {
+        available.buffer(1.5 * spacing)
+    };
+    let mut room = inset(&deep, 4.5 * spacing);
+    // Expanding a filleted seat by more than its radius loses the
+    // tangencies. A subsequent mitered inset then tests a square corner.
+    // Also test the net clearance on the original sparse pocket, after
+    // removing any solids and bridges within reach of the round bead.
+    if !lower.spans.is_empty()
+        && lower.options.generator == crate::walls::Generator::Arachne
+        && sparse != &lower.fill
+    {
+        let direct = inset(&available, 3. * spacing);
+        if !direct.0.is_empty() {
+            room = room.union(&direct);
+        }
+    }
     if room.0.is_empty() {
         return Region::empty();
     }
@@ -266,21 +384,88 @@ pub(super) fn select(
             viable = target.difference(&gaps);
         }
     }
-    let clearance = areas(&viable, &room.intersection(&viable));
-    MultiPolygon(
-        viable
-            .0
-            .into_iter()
-            .zip(clearance)
-            .filter_map(|(poly, area)| (area > 0.).then_some(poly))
-            .collect(),
-    )
+    retain_covered(&mut viable, &room);
+    viable
+}
+
+pub(super) fn retain_covered(parts: &mut Region, mask: &Region) {
+    let coverage = areas(parts, &mask.intersection(parts));
+    let mut coverage = coverage.into_iter();
+    parts
+        .0
+        .retain(|_| coverage.next().is_some_and(|area| area > 0.));
 }
 
 // The window includes one more layer than the requested top shell. Look
 // for a newly exposed ledge entering the shell at the next layer. Faces
 // exposed on that very layer get top-surface treatment, never a bridge.
 pub(super) fn roof<'a>(
+    next: &'a Band,
+    later: impl Iterator<Item = &'a Band> + Clone,
+    count: usize,
+    process: Process,
+    surface: Surface,
+) -> Option<Cow<'a, Region>> {
+    let Some(zones) = next.shells.as_ref().filter(|z| !z.parts.is_empty()) else {
+        let (process, surface) = next.shell_profile(process, surface);
+        return region_roof(next, later, count, process, surface);
+    };
+    let mut target = Region::empty();
+    for (spec, area) in &zones.parts {
+        let (p, s) = spec.apply(process, surface);
+        if let Some(roof) = region_roof(next, later.clone(), count, p, s) {
+            let patch = roof.intersection(area);
+            target = if target.0.is_empty() {
+                patch
+            } else {
+                target.union(&patch)
+            };
+        }
+    }
+    super::discard_roundoff(&mut target);
+    if target.0.is_empty() {
+        return None;
+    }
+    if next.section.fill.difference(&target).0.is_empty() {
+        return Some(Cow::Borrowed(&next.section.fill));
+    }
+    Some(Cow::Owned(target))
+}
+
+fn region_roof<'a>(
+    next: &'a Band,
+    later: impl Iterator<Item = &'a Band> + Clone,
+    count: usize,
+    process: Process,
+    surface: Surface,
+) -> Option<Cow<'a, Region>> {
+    let normal = shell_roof(next, later.clone(), count, process, surface);
+    let Some(insert) = next.local_insert.as_deref() else {
+        return normal;
+    };
+    if next.extra_solid || process.top > 0 && next.index + 1 >= count {
+        return normal;
+    }
+    // A scheduled patch can require a landing loop even when the
+    // ordinary top shell is disabled. Preserve exposed top faces.
+    let mut patch = insert.intersection(&next.section.fill);
+    if process.top > 0
+        && let Some(upper) = later.clone().find(|b| b.index == next.index + 1)
+        && !Rc::ptr_eq(&next.section, &upper.section)
+    {
+        patch = patch.intersection(upper.section.outline());
+    }
+    if patch.0.is_empty() {
+        return normal;
+    }
+    Some(Cow::Owned(if let Some(mask) = normal {
+        mask.union(&patch)
+    } else {
+        patch
+    }))
+}
+
+fn shell_roof<'a>(
     next: &'a Band,
     later: impl Iterator<Item = &'a Band> + Clone,
     count: usize,
@@ -347,11 +532,41 @@ pub(super) fn roof<'a>(
     if let Some(upper) = limit {
         target = if next.extra_solid && surface.top.density > 0. {
             let nominal = s.pitch - bead_pitch(0., next.thickness);
-            let face = next.expand_top(upper, None, surface, nominal, process);
+            let face = next.expand_top(upper, None, surface, nominal, process, None);
             Cow::Owned(target.difference(&face))
         } else {
             Cow::Owned(target.intersection(upper.outline()))
         };
     }
     (!target.0.is_empty()).then_some(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use geo::{Rect, Rotate};
+
+    #[test]
+    fn bridge_margin_rejects_only_provably_narrow_spans() {
+        let strip = |width: f64, angle: f64| {
+            let rect = Rect::new((0., 0.), (20., width)).to_polygon();
+            MultiPolygon(vec![rect.rotate_around_centroid(angle)])
+        };
+        for angle in [0., 5., 30., 45., 89., 90., 135.] {
+            let thin = strip(1.9, angle);
+            assert!(too_narrow(&thin, 1.));
+            assert!(inset(&thin, 1.).0.is_empty());
+            assert!(!too_narrow(&thin, 0.3));
+            assert!(!too_narrow(&strip(2. - EPS * 0.5, angle), 1.));
+            assert!(!too_narrow(&strip(2.1, angle), 1.));
+        }
+    }
+
+    #[test]
+    fn bridge_margin_includes_islands_beyond_the_first_strip() {
+        let mut area = MultiPolygon(vec![Rect::new((0., 0.), (20., 1.)).to_polygon()]);
+        area.0.push(Rect::new((25., 0.), (35., 6.)).to_polygon());
+        assert!(!too_narrow(&area, 1.));
+        assert!(!inset(&area, 1.).0.is_empty());
+    }
 }

@@ -17,13 +17,25 @@ pub enum PaintTarget {
     #[default]
     Seam,
     Support,
+    FuzzySkin,
 }
 
 impl PaintTarget {
+    // Orca encodes only unpainted and selected facets for fuzzy skin.
+    fn validate(self, map: &SeamMap) -> Result<(), String> {
+        if self == Self::FuzzySkin
+            && (map.colors.contains(&SeamPaint::Blocked) || map.detail.values().any(Node::blocked))
+        {
+            return Err(INVALID.into());
+        }
+        Ok(())
+    }
+
     fn key(self) -> &'static str {
         match self {
             Self::Seam => "paint_seam",
             Self::Support => "paint_supports",
+            Self::FuzzySkin => "paint_fuzzy_skin",
         }
     }
 }
@@ -50,6 +62,13 @@ struct Branch {
 }
 
 impl Node {
+    fn blocked(&self) -> bool {
+        match self {
+            Self::Leaf(label) => *label == SeamPaint::Blocked,
+            Self::Split(branch) => branch.children.iter().any(Self::blocked),
+        }
+    }
+
     fn size(&self) -> usize {
         match self {
             Self::Leaf(_) => 1,
@@ -247,6 +266,7 @@ impl Mesh {
         match target {
             PaintTarget::Seam => &self.paint,
             PaintTarget::Support => &self.supports,
+            PaintTarget::FuzzySkin => &self.fuzzy_skin,
         }
     }
 
@@ -254,6 +274,7 @@ impl Mesh {
         match target {
             PaintTarget::Seam => &mut self.paint,
             PaintTarget::Support => &mut self.supports,
+            PaintTarget::FuzzySkin => &mut self.fuzzy_skin,
         }
     }
 
@@ -285,6 +306,7 @@ impl Mesh {
         if !paint.colors.is_empty() && paint.colors.len() != self.face_count() {
             return Err("Numero di facce incompatibile con il modello.".into());
         }
+        target.validate(&paint)?;
         *self.facet_map_mut(target) =
             if paint.detail.is_empty() && paint.colors.iter().all(|&p| p == SeamPaint::Clear) {
                 SeamMap::default()
@@ -306,6 +328,9 @@ impl Mesh {
     ) -> Result<(), String> {
         if face >= self.face_count() {
             return Err("Indice della faccia fuori dai limiti del modello.".into());
+        }
+        if target == PaintTarget::FuzzySkin && color == SeamPaint::Blocked {
+            return Err(INVALID.into());
         }
         if self.facet_map(target).uniform(face) == Some(color) {
             return Ok(());
@@ -393,6 +418,7 @@ impl Mesh {
         if bytes.next().is_some() {
             return Err(INVALID.into());
         }
+        target.validate(&paint)?;
         Ok(paint)
     }
 }

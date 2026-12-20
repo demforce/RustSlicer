@@ -1,7 +1,9 @@
+mod concentric;
+
 use super::{Adhesion, Brim, LIMIT, Motion, Region, Settings, perimeter};
 use geo::{
-    Area, BooleanOps, BoundingRect, Buffer, Centroid, LineString, MultiPolygon, Polygon, Simplify,
-    Validation,
+    Area, BooleanOps, BoundingRect, Buffer, Centroid, Contains, LineString, MultiPolygon, Polygon,
+    Simplify, Validation, Winding,
     algorithm::{
         bool_ops::unary_union,
         orient::{Direction, Orient},
@@ -73,61 +75,100 @@ fn ears(ring: &LineString, a: Adhesion, radius: f64, inner: bool) -> Region {
     }
 }
 
+pub(super) struct Mask {
+    pub region: Region,
+    intact: Option<Band>,
+}
+
+struct Band {
+    outline: LineString,
+    pairs: usize,
+    gap: f64,
+}
+
+impl Mask {
+    pub fn claim(&mut self, claimed: &mut Region) {
+        self.intact = None;
+        self.region = self.region.difference(&*claimed);
+        *claimed = claimed.union(&self.region);
+    }
+}
+
 pub(super) fn area(
     model: &Region,
+    discs: &[super::painted::Disc],
     support: Option<&Region>,
     s: Settings,
     motion: &Motion,
     height: f64,
     pitch: f64,
-) -> Result<Region, String> {
+) -> Mask {
     let a = motion.adhesion;
     let speed = motion
         .speed
         .iter()
         .copied()
         .fold(motion.support.speed, f64::max);
-    let mut candidates = Vec::new();
-    for p in &model.orient(Direction::Default) {
-        let requested = if a.brim == Brim::Auto {
-            automatic(p, height, speed)
-        } else {
-            a.width
-        };
-        let width = (requested / (2. * pitch) + 1e-8).floor() * (2. * pitch);
-        if width <= 0. {
-            continue;
-        }
-        let radius = width - a.gap - pitch;
-        if a.brim != Brim::Inner {
-            let solid = Polygon::new(p.exterior().clone(), vec![]);
-            let inner = solid.buffer(a.gap);
-            let outer = if a.brim == Brim::Ears {
-                let mut patches = vec![];
-                for polygon in &inner.orient(Direction::Default) {
-                    patches.extend(ears(polygon.exterior(), a, radius, false).0);
-                }
-                MultiPolygon(patches)
+    let mut candidates = super::painted::patches(discs, model, a, pitch);
+    let mut intact = None;
+    if a.brim != Brim::Painted {
+        for p in &model.orient(Direction::Default) {
+            let requested = if a.brim == Brim::Auto {
+                automatic(p, height, speed)
             } else {
-                solid.buffer(width + a.gap)
+                a.width
             };
-            candidates.extend(outer.difference(&inner).0);
-        }
-        if matches!(a.brim, Brim::Both | Brim::Inner | Brim::Ears) {
-            for ring in p.interiors() {
-                let hole = Polygon::new(ring.clone(), vec![]);
-                let inside = hole.buffer(-a.gap);
-                let band = if a.brim == Brim::Ears {
-                    inside.intersection(&ears(ring, a, radius, true))
+            let pairs = (requested / (2. * pitch) + 1e-8).floor() as usize;
+            let width = pairs as f64 * (2. * pitch);
+            if pairs == 0 {
+                continue;
+            }
+            let radius = width - a.gap - pitch;
+            if a.brim != Brim::Inner {
+                let solid = Polygon::new(p.exterior().clone(), vec![]);
+                let inner = solid.buffer(a.gap);
+                let outer = if a.brim == Brim::Ears {
+                    let mut patches = vec![];
+                    for polygon in &inner.orient(Direction::Default) {
+                        patches.extend(ears(polygon.exterior(), a, radius, false).0);
+                    }
+                    MultiPolygon(patches)
                 } else {
-                    inside.difference(&hole.buffer(-width - a.gap))
+                    solid.buffer(width + a.gap)
                 };
-                candidates.extend(band.0);
+                if model.0.len() == 1
+                    && p.interiors().is_empty()
+                    && support.is_none()
+                    && p.exterior().0.len() <= 128
+                    && matches!(a.brim, Brim::Auto | Brim::Outer | Brim::Both)
+                {
+                    intact = Some(Band {
+                        outline: p.exterior().clone(),
+                        pairs,
+                        gap: a.gap,
+                    });
+                }
+                candidates.extend(outer.difference(&inner).0);
+            }
+            if matches!(a.brim, Brim::Both | Brim::Inner | Brim::Ears) {
+                for ring in p.interiors() {
+                    let hole = Polygon::new(ring.clone(), vec![]);
+                    let inside = hole.buffer(-a.gap);
+                    let band = if a.brim == Brim::Ears {
+                        inside.intersection(&ears(ring, a, radius, true))
+                    } else {
+                        inside.difference(&hole.buffer(-width - a.gap))
+                    };
+                    candidates.extend(band.0);
+                }
             }
         }
     }
     if candidates.is_empty() {
-        return Ok(MultiPolygon::empty());
+        return Mask {
+            region: MultiPolygon::empty(),
+            intact: None,
+        };
     }
     // The first loop runs half a pitch from the edge of the brim mask.
     let width = motion.first_width.unwrap_or(s.width);
@@ -141,21 +182,38 @@ pub(super) fn area(
     if let Some(base) = support {
         area = area.difference(base);
     }
-    Ok(area)
+    // A bounding box containing every round join must fit without
+    // crossing a bed exclusion. Otherwise plan from the clipped mask.
+    let intact = intact.filter(|band| {
+        let bounds = band.outline.bounding_rect().unwrap();
+        let delta = 2. * band.pairs as f64 * pitch + band.gap;
+        let pad = geo::Coord { x: delta, y: delta };
+        clipped.contains(&geo::Rect::new(bounds.min() - pad, bounds.max() + pad).to_polygon())
+    });
+    Mask {
+        region: area,
+        intact,
+    }
 }
 
-pub(super) fn loops(
-    mut area: Region,
-    pitch: f64,
-    mut budget: usize,
-) -> Result<Vec<LineString>, String> {
+pub(super) fn loops(mask: Mask, pitch: f64, mut budget: usize) -> Result<Vec<LineString>, String> {
+    if let Some(band) = mask.intact
+        && let Some(loops) = concentric::loops(band, pitch, budget)
+    {
+        return Ok(loops);
+    }
+    let mut area = mask.region;
     let mut loops = vec![];
     area = area.buffer(-pitch * 0.5);
     while !area.0.is_empty() {
         for p in &area {
             for ring in std::iter::once(p.exterior()).chain(p.interiors()) {
                 budget = budget.checked_sub(ring.0.len()).ok_or(LIMIT)?;
-                loops.push(ring.simplify(0.0125));
+                // ClipperUtils::traverse_pt_outside_in reverses holes
+                // for printing, leaving the mask winding intact.
+                let mut path = ring.simplify(0.0125);
+                path.make_ccw_winding();
+                loops.push(path);
             }
         }
         // Opening removes slivers too narrow to carry the next pair of

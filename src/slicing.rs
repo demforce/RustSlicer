@@ -31,12 +31,14 @@ pub struct Slicing {
 }
 
 impl Slicing {
+    pub(crate) const DEFAULT_CLOSING_RADIUS: f64 = 0.049;
+
     pub fn radius(self) -> f64 {
         self.closing_radius
             .unwrap_or(if self.mode == SlicingMode::Strict {
                 0.
             } else {
-                0.049
+                Self::DEFAULT_CLOSING_RADIUS
             })
     }
 

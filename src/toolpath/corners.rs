@@ -161,7 +161,8 @@ impl Bore {
         let section = &layer.section;
         let walls = section.walls.last().into_iter().flatten();
         let centers = walls
-            .filter_map(|track| {
+            .enumerate()
+            .filter_map(|(index, track)| {
                 if track.points.len() <= 5
                     || !track.is_hole()
                     || track.widths.iter().any(|w| *w != track.widths[0])
@@ -170,7 +171,11 @@ impl Bore {
                 }
                 let wall_pitch = bead_pitch(track.widths[0], layer.thickness);
                 let clearance = 0.5 * wall_pitch;
-                let mut outline = geo::LineString::from(track.points.clone());
+                let mut outline = section
+                    .fill_bores
+                    .get(&index)
+                    .cloned()
+                    .unwrap_or_else(|| geo::LineString::from(track.points.clone()));
                 if let Some((i, p)) = section.nominal_tangent {
                     outline.0[i] = p.into();
                     if i == 0 {
@@ -283,6 +288,42 @@ impl<'a> Bores<'a> {
             .get_or_init(|| Bore::index(self.layer))
             .nearest_neighbor(&center.into())
             .map(|entry| &entry.data)
+    }
+
+    // A spiral starts half a pitch inside the expanded mask. Project
+    // this frame back onto the real perimeter before using its radius.
+    pub(super) fn spiral_radius(
+        &self,
+        corners: &[Corner; 4],
+        span: f64,
+        overlap: f64,
+        half_pitch: f64,
+    ) -> Option<f64> {
+        let wall = self.nearest((corners[0].origin + corners[2].origin) * 0.5)?;
+        let edge = span + wall.clearance - overlap + half_pitch;
+        let radius = fitted_radius(wall, corners, edge)? + wall.clearance - overlap;
+        (radius > TOL).then_some(radius)
+    }
+
+    // A diagonal solid can be printed on a frame at any bed rotation.
+    // Verify the four tangencies in the frame's axes before replacing
+    // the square hole with the real profile of its innermost wall.
+    pub(super) fn frame_hole(
+        &self,
+        corners: &[Corner; 4],
+        span: f64,
+    ) -> Option<(geo::LineString, f64)> {
+        let wall = self.nearest((corners[0].origin + corners[2].origin) * 0.5)?;
+        let radius = fitted_radius(wall, corners, span + wall.clearance)? + wall.clearance;
+        let area = geo::MultiPolygon(vec![Polygon::new(wall.outline.clone(), vec![])]);
+        let mut expanded = walls::inset(&area, -wall.clearance);
+        crate::dimensions::clean_offset(&mut expanded);
+        let [poly] = expanded.0.as_slice() else {
+            return None;
+        };
+        let mut hole = poly.exterior().clone();
+        hole.0.reverse();
+        Some((hole, radius))
     }
 
     pub(super) fn fit(&self, poly: &mut Polygon, overlap: f64, inset: f64) -> bool {
@@ -429,26 +470,28 @@ pub(super) fn split(
     width: f64,
     pitch: f64,
     height: f64,
+    raster: bool,
 ) -> Option<Vec<Track>> {
     let opts = bores.layer.section.options;
     if opts.generator != walls::Generator::Arachne || poly.interiors().len() != 1 {
         return None;
     }
-    let (corners, span) = rectangle(poly)?;
+    let (mut corners, span) = rectangle(poly)?;
     // Orca's concentric solid infill uses a separate 85% minimum bead.
     let threshold = pitch * (1. + (2. * 0.85 * opts.nozzle / width - 1.).clamp(0.01, 0.99));
     let third = 2. * pitch + threshold * 0.5;
     let single = span < threshold;
     let triple = span >= third;
     let fourth = 2. * pitch + threshold;
-    if span < 0.5 * pitch || span >= fourth {
+    // Plane curves retain their central region after a one-pitch erosion.
+    if span < 0.5 * pitch || span >= fourth || !raster && span > 2. * pitch {
         return None;
     }
     let radius = radius(bores, &corners, span)?;
     let reach = radius + span;
     // The disk touching both outside faces and the inner arc has radius r
     // such that sqrt(2) * (reach - r) = radius + r. Its diameter must fit
-    // a pair at the peak, with up to two short middle beads.
+    // a pair at the peak, with up to three short middle beads.
     let r = (SQRT_2 * reach - radius) / (1. + SQRT_2);
     let correction = width - pitch;
     let middle = 2. * r >= third;
@@ -460,11 +503,13 @@ pub(super) fn split(
         span * 0.5 + correction
     };
     let paired_core = 2. * r >= fourth;
-    if triple && paired_core {
+    let fifth = 2. * r >= 2. * pitch + third;
+    if fifth && (!triple || 2. * r >= 2. * pitch + fourth) {
         return None;
     }
+
     let peak = if middle { width } else { r + correction };
-    if 2. * r < threshold || 2. * r >= 2. * pitch + third || flat.min(peak) < height {
+    if 2. * r < threshold || flat.min(peak) < height {
         return None;
     }
     let outer = (peak - correction) * 0.5;
@@ -485,6 +530,9 @@ pub(super) fn split(
         taper,
         outer,
     };
+    if triple && paired_core {
+        return shape.split_middle(&mut corners, pitch, correction, height, &opts, fifth);
+    }
     let mut tracks = Vec::with_capacity(8);
     if single {
         shape.forks(&corners, threshold, &mut tracks);
@@ -528,6 +576,30 @@ struct Core {
     height: f64,
     triple: bool,
     paired_core: bool,
+}
+
+// Average the flow over each subdivision of a solid-fill taper. The
+// width at either junction belongs to the neighbouring constant run.
+fn transition(path: &mut Track, end: super::Point2, a: f64, b: f64) {
+    let old = path.widths.len();
+    path.ramp(end, a, b);
+    let widths = &mut path.widths[old..];
+    let half_step = 0.5 * (a - b).abs() / widths.len() as f64;
+    for width in widths {
+        *width -= half_step;
+    }
+}
+
+// A fifth bead at an isolated maximum occupies a disk. Its equivalent
+// printed length is pi*d/4, hence the radius d/8 used by Arachne. Keep
+// the alternating vertices of the small hexagon and its open end.
+pub(super) fn maximum_bead(center: Coord, diameter: f64, correction: f64) -> Track {
+    let radius = diameter / 8.;
+    let points = [1., 3., 5., 0.].map(|i| {
+        let (sin, cos) = (i * std::f64::consts::FRAC_PI_3).sin_cos();
+        (center + Coord { x: cos, y: sin } * radius).into()
+    });
+    Track::uniform(points.to_vec(), diameter + correction)
 }
 
 impl Beads {
@@ -589,6 +661,165 @@ impl Beads {
             }
             tracks.push(path);
         }
+    }
+
+    // Three beads across each straight, four or five on the diagonal. Keep
+    // both contours at nominal pitch and divide just the space between
+    // them. The arms meet at the sweep's tangent or its transition mark.
+    fn split_middle(
+        &self,
+        corners: &mut [Corner; 4],
+        pitch: f64,
+        correction: f64,
+        height: f64,
+        opts: &walls::WallSettings,
+        fifth: bool,
+    ) -> Option<Vec<Track>> {
+        let Self {
+            span,
+            radius,
+            reach,
+            r,
+            ..
+        } = *self;
+        let gap = opts.nozzle * opts.seam_gap / 100.;
+        let half = span * 0.5;
+        let base = span - 2. * pitch + correction;
+        let bead = if fifth { pitch } else { r - pitch };
+        let peak = bead + correction;
+        let residual = 2. * r - 4. * pitch;
+        if base.min(peak) < height || fifth && residual + correction < height {
+            return None;
+        }
+        let turn = pitch + bead * 0.5;
+        let inner = radius + turn;
+        let apex = reach - inner / SQRT_2;
+        let mark = (0.5 * 10_f64.to_radians()).atan();
+        let run = span * mark;
+        let rise = 0.5 * run * mark;
+        if reach - run <= r || apex <= turn + TOL {
+            return None;
+        }
+
+        // Start at the first event of the X sweep. For vertically aligned
+        // corners choose the lower one and travel counterclockwise.
+        let first = (0..4).min_by(|&a, &b| {
+            let (a, b) = (corners[a].origin, corners[b].origin);
+            a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y))
+        })?;
+        corners.rotate_left(first);
+        let c = &corners[0];
+        if c.u.x * c.v.y > c.u.y * c.v.x {
+            corners[1..].reverse();
+            for c in corners.iter_mut() {
+                std::mem::swap(&mut c.u, &mut c.v);
+            }
+        }
+        let mut tracks = Vec::with_capacity(if fifth { 14 } else { 10 });
+        self.pair(corners, pitch, true, true, &mut tracks);
+        let mut bore = tracks.pop()?;
+        let mut outer = tracks.pop()?;
+        outer.reverse();
+        super::seams::cut_nearest(&mut outer, corners[3].origin.into());
+        super::seams::cut_nearest(&mut bore, corners[3].at(half, reach).into());
+
+        let junctions = |i: usize| {
+            let c = &corners[i];
+            let focus = c.at(reach, reach).x;
+            let earlier = |j: usize| c.origin.x.min(corners[j].origin.x) < focus - TOL;
+            (!earlier((i + 3) % 4), earlier((i + 1) % 4))
+        };
+        let node = |marked| {
+            if marked {
+                (reach - run, half + rise)
+            } else {
+                (reach, half)
+            }
+        };
+        // A wide turn can start beyond the last point of the single
+        // bead. Bound the transition by the 25% nozzle deviation used
+        // for concentric fill and the first 22.5-degree chord.
+        let deviation = 0.25 * opts.nozzle;
+        // Blend over the half-width correction to avoid an abrupt jump
+        // from the marked junction to two detached corner strokes.
+        let blend = (0.5 * correction).max(TOL);
+        let separation = (1. + (peak - base - deviation) / blend).clamp(0., 1.);
+        let setback = (radius + pitch) * (FRAC_PI_4 * 0.5).sin() * separation;
+        let taper = base + (peak - base) * separation;
+        if reach - setback <= r + TOL {
+            return None;
+        }
+        let wide = radius > 2. * pitch + TOL;
+        // Without a marked junction, add a shoulder to keep the
+        // long chord from cutting across the fillet.
+        let angle = if wide {
+            FRAC_PI_4 * 0.5
+        } else {
+            30_f64.to_radians()
+        };
+        let (sin, cos) = angle.sin_cos();
+        let near = reach - inner * cos;
+        let far = reach - inner * sin;
+        for (i, c) in corners.iter().enumerate() {
+            let (incoming, outgoing) = junctions(i);
+            let (x, y) = node(incoming);
+            let (u, v) = node(outgoing);
+            let start = c
+                .at(x.min(reach - setback), y + (turn - y) * separation)
+                .into();
+            let end = c
+                .at(v + (turn - v) * separation, u.min(reach - setback))
+                .into();
+            let mut path = Track::uniform(vec![start], base);
+            let shoulder = far < x.min(reach - setback) - TOL && (!incoming || wide);
+            if shoulder {
+                transition(&mut path, c.at(far, near).into(), taper, peak);
+            }
+            transition(
+                &mut path,
+                c.at(apex, apex).into(),
+                if shoulder { peak } else { taper },
+                peak,
+            );
+            if far < u.min(reach - setback) - TOL && (!outgoing || wide) {
+                path.ramp(c.at(near, far).into(), peak, peak);
+            }
+            transition(&mut path, end, peak, taper);
+            transition(&mut path, c.at(turn, r).into(), taper, peak);
+            path.ramp(c.at(turn, turn).into(), peak, peak);
+            path.ramp(c.at(r, turn).into(), peak, peak);
+            transition(&mut path, start, peak, taper);
+            if !incoming && !outgoing {
+                super::seams::cut_nearest(&mut path, end);
+            }
+            tracks.push(path);
+            if fifth {
+                let mut dot = maximum_bead(c.at(r, r), residual, correction);
+                walls::clip_end(&mut dot, gap);
+                tracks.push(dot);
+            }
+
+            let next = &corners[(i + 1) % 4];
+            let mut points = Vec::with_capacity(4);
+            points.push(c.at(v, u).into());
+            if outgoing {
+                points.push(c.at(half, reach).into());
+            }
+            points.push(next.at(reach, half).into());
+            if junctions((i + 1) % 4).0 {
+                points.push(next.at(reach - run, half + rise).into());
+            }
+            let mut side = Track::uniform(points, base);
+            // FillConcentric clips open strokes as well as closed
+            // loops. The caller handles the closed paths separately.
+            walls::clip_end(&mut side, gap);
+            tracks.push(side);
+        }
+        // Visit the bore alongside the final straight before returning
+        // to the outside contour.
+        tracks.insert(tracks.len() - 1, bore);
+        tracks.push(outer);
+        Some(tracks)
     }
 
     fn forks(&self, corners: &[Corner; 4], threshold: f64, tracks: &mut Vec<Track>) {
@@ -802,6 +1033,78 @@ impl Caps {
         route.extend(via);
         route.push(b.into());
         Some(route)
+    }
+}
+
+// A clipped corner between two opposing outer beads. Both the unexpanded
+// fill mask and its offsets have two equal legs and a diagonal chamfer.
+pub(super) struct Pocket {
+    pub center: Coord,
+    pub radius: f64,
+    pub corner: usize,
+}
+
+impl Bores<'_> {
+    pub(super) fn pocket(&self, poly: &Polygon) -> Option<Pocket> {
+        let s = &self.layer.section;
+        let ring = &poly.exterior().0;
+        if ring.len() != 6
+            || !poly.interiors().is_empty()
+            || s.options.generator != walls::Generator::Arachne
+            || s.walls.len() != 1
+            || !poly.exterior().is_convex()
+        {
+            return None;
+        }
+        let index = s
+            .layout
+            .as_ref()
+            .map_or(0, |layout| layout.island(&s.material, ring[0].into()));
+        rectangle(s.material.0.get(index)?)?;
+        for i in 0..5 {
+            let at = |j: usize| ring[(i + j) % 5];
+            let u = at(1) - at(0);
+            let v = at(4) - at(0);
+            let leg = norm(u);
+            if leg < TOL || (norm(v) - leg).abs() > TOL || (u.x * v.x + u.y * v.y).abs() > leg * TOL
+            {
+                continue;
+            }
+            let axis = (u + v) / leg;
+            let diagonal = at(3) - at(2);
+            let mid = (at(2) + at(3)) * 0.5 - at(0);
+            let radius = norm(mid) / (1. + SQRT_2);
+            if (diagonal.x * axis.x + diagonal.y * axis.y).abs() > TOL
+                || norm(mid - axis * (radius * (1. + 1. / SQRT_2))) > TOL
+                || radius < TOL
+                || radius > leg + s.options.wall_maximum_deviation
+            {
+                continue;
+            }
+            return Some(Pocket {
+                center: at(0) + axis * radius,
+                radius,
+                corner: i,
+            });
+        }
+        None
+    }
+
+    pub(super) fn corner_dot(&self, poly: &Polygon, width: f64, pitch: f64) -> Option<Vec<Track>> {
+        let pocket = self.pocket(poly)?;
+        let diameter = 2. * pocket.radius;
+        if diameter >= 1.7 * pitch || diameter < 0.85 * self.layer.section.options.nozzle {
+            return None;
+        }
+        // Keep the hexagon open. Its short chord replaces a zero length
+        // extrusion at the isolated maximum of the medial axis.
+        let points = (0..6)
+            .map(|i| {
+                let (sin, cos) = (-((i + 1) as f64) * std::f64::consts::FRAC_PI_3).sin_cos();
+                (pocket.center + Coord { x: cos, y: sin } * (diameter / 8.)).into()
+            })
+            .collect();
+        Some(vec![Track::uniform(points, diameter + width - pitch)])
     }
 }
 

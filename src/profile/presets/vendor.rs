@@ -112,6 +112,11 @@ fn read_vendor(path: &Path, budget: &mut usize) -> Result<PresetLibrary, String>
             if name.is_empty() {
                 continue;
             }
+            if let Ok(value) = string(&row, "default_bed_type")
+                && let Some(plate) = crate::temperature::Plate::from_default(value)
+            {
+                library.model_plates.insert(name.to_owned(), plate);
+            }
             let files = ["bed_texture", "bed_model"].map(|key| {
                 let raw = string(&row, key).ok()?;
                 if raw.contains(['/', '\\', ':']) || Path::new(raw).file_name()?.to_str()? != raw {

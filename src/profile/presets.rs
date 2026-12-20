@@ -111,6 +111,7 @@ pub struct PresetLibrary {
     show_shared: bool,
     filament_index: std::sync::OnceLock<shared::Index>,
     history: history::History,
+    model_plates: BTreeMap<String, crate::temperature::Plate>,
     bed_files: BTreeMap<String, [Option<std::path::PathBuf>; 2]>,
 }
 
@@ -120,6 +121,16 @@ fn selectable(v: &Values) -> bool {
 }
 
 impl PresetLibrary {
+    /// Default selection for the bundled Bambu Lab A1 library.
+    pub const A1_STANDARD: &'static str = "Bambu Lab A1 0.4 nozzle";
+
+    /// OrcaSlicer v2.5.4 resources/profiles/BBL (AGPL-3.0).
+    /// Includes the A1 machines, their process and filament profiles
+    /// and the ancestors needed to resolve them without a local install.
+    pub fn bambu_a1() -> Result<Self, String> {
+        Self::from_json(include_str!("presets/a1.json"))
+    }
+
     pub fn from_json(text: &str) -> Result<Self, String> {
         let mut result = Self::default();
         result.add_json(text)?;
@@ -267,6 +278,13 @@ impl PresetLibrary {
             self.expand(kind, name, &mut Vec::new(), &mut 512, &mut out)?;
             if kind == MACHINE {
                 self.expand_preferences(&mut out)?;
+                // Consult the resolved model after inheritance. The project
+                // can still override the machine default or select a plate.
+                if matches!(string(&out, "default_bed_type")?, "" | "0")
+                    && let Some(plate) = self.model_plates.get(string(&out, "printer_model")?)
+                {
+                    out.insert("default_bed_type".into(), json!(plate.name()));
+                }
             }
             self.migrate_references(&mut out)?;
             let row = self.find(kind, name)?;
@@ -274,6 +292,12 @@ impl PresetLibrary {
                 "inherits".into(),
                 json!(self.current(kind, string(row, "inherits")?)?),
             );
+            // Orca system processes start from PrintConfig defaults, even
+            // when the vendor omits this field from all of the ancestors.
+            // A standalone partial profile still keeps the exact STL top.
+            if kind == PROCESS && string(row, "from")?.eq_ignore_ascii_case("system") {
+                out.entry("precise_z_height").or_insert_with(|| json!("0"));
+            }
             if kind == MACHINE && string(row, "from")?.eq_ignore_ascii_case("system") {
                 out.insert("from".into(), json!("system"));
             }
@@ -511,14 +535,8 @@ impl Profile {
         if !values.contains_key("curr_bed_type") {
             let name = string(values, "default_bed_type")?;
             if !name.is_empty() && name != "0" {
-                motion.temperature.plate = Plate::ALL
-                    .into_iter()
-                    .enumerate()
-                    .find(|(i, p)| {
-                        p.name().eq_ignore_ascii_case(name) || name.parse::<usize>() == Ok(i + 1)
-                    })
-                    .map(|(_, p)| p)
-                    .ok_or("default_bed_type non valido.")?;
+                motion.temperature.plate =
+                    Plate::from_default(name).ok_or("default_bed_type non valido.")?;
             }
         }
         for (src, dst) in [

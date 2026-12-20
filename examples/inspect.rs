@@ -1,6 +1,6 @@
 use orca_rust_core::{
     job::{Job, Process, Role, Settings},
-    mesh::{Model, SeamBox, SeamTarget},
+    mesh::{Model, OrientMode, SeamBox, SeamTarget},
     profile::{ConflictChoice, Profile, supported},
     slice::Volume,
     walls::WallSettings,
@@ -102,11 +102,16 @@ fn inspect() -> Result<(), String> {
     } = Model::from_file_bytes(&buffer, std::path::Path::new(&input))?;
     if position.is_some() {
         eprintln!(
-            "3MF: geometria, colori e giunzioni importate. Profilo di stampa incorporato ignorato."
+            "Importate geometria e annotazioni del 3MF. Preset di stampa incorporati ignorati."
         );
     }
     let mut boxes = Vec::new();
     let mut export = None;
+    let mut ranges = mesh.layer_ranges().to_vec();
+    let mut brushes = Vec::new();
+    let mut adaptive = None;
+    let mut smoothing = None;
+    let mut keep_min = false;
     let mut settings = Settings {
         volume: Volume {
             x: 220.,
@@ -125,6 +130,7 @@ fn inspect() -> Result<(), String> {
     let mut profile = Profile::default();
     let mut simulation_dir = None;
     let mut library: Option<orca_rust_core::profile::PresetLibrary> = None;
+    let mut a1 = false;
     let mut refresh = false;
     let mut auto_printer = false;
     let mut shared = false;
@@ -133,6 +139,8 @@ fn inspect() -> Result<(), String> {
     let mut changes = Vec::new();
     let mut center = false;
     let mut arrange = false;
+    let mut orient = None;
+    let mut manual_rotation = false;
     let mut explicit_z = false;
     let mut explicit_xy = false;
     let mut args = std::env::args_os().skip(2);
@@ -143,6 +151,14 @@ fn inspect() -> Result<(), String> {
             .ok_or("Opzione non valida")?;
         if flag == "sla-plan" {
             resin = true;
+            continue;
+        }
+        if flag == "bambu-a1" {
+            if library.is_some() {
+                return Err("Indica un solo catalogo prima di --preset-library.".into());
+            }
+            library = Some(orca_rust_core::profile::PresetLibrary::bambu_a1()?);
+            a1 = true;
             continue;
         }
         if flag == "shared-filaments" {
@@ -172,6 +188,10 @@ fn inspect() -> Result<(), String> {
         };
         let name = key.replace('-', "_");
         explicit_z |= name == "rotate";
+        manual_rotation |= matches!(
+            name.as_str(),
+            "rotate_x" | "rotate_y" | "rotate" | "instance_rotation"
+        );
         explicit_xy |= matches!(name.as_str(), "position_x" | "position_y");
         let coordinate = match name.as_str() {
             "position_x" => Some(&mut settings.position[0]),
@@ -197,6 +217,16 @@ fn inspect() -> Result<(), String> {
                 );
                 continue;
             }
+            "orient" => {
+                orient = match value.as_str() {
+                    "0" => None,
+                    "1" => Some(OrientMode::Automatic),
+                    "area" => Some(OrientMode::Area),
+                    "volume" => Some(OrientMode::Volume),
+                    _ => return Err("Per --orient usa 0, 1, area o volume.".into()),
+                };
+                continue;
+            }
             "arrange" => {
                 arrange = match value.as_str() {
                     "0" => false,
@@ -209,6 +239,50 @@ fn inspect() -> Result<(), String> {
                 if !Path::new(&value).is_dir() || simulation_dir.replace(value).is_some() {
                     return Err("Indica una sola cartella di destinazione esistente.".into());
                 }
+                continue;
+            }
+            "adaptive_layer_height" => {
+                adaptive = Some(
+                    value
+                        .parse::<f64>()
+                        .map_err(|_| "Usa un fattore di qualità da 0 a 1.")?,
+                );
+                continue;
+            }
+            "smooth_layer_height" => {
+                smoothing = Some(
+                    value
+                        .parse::<usize>()
+                        .map_err(|_| "Usa un raggio intero da 1 a 10.")?,
+                );
+                continue;
+            }
+            "keep_min" => {
+                keep_min = match value.as_str() {
+                    "0" => false,
+                    "1" => true,
+                    _ => return Err("Per --keep-min usa 0 o 1.".into()),
+                };
+                continue;
+            }
+            "layer_range" => {
+                if value == "off" {
+                    ranges.clear();
+                } else {
+                    ranges.push(value.parse()?);
+                }
+                continue;
+            }
+            "height_brush" => {
+                brushes.push(value.parse()?);
+                continue;
+            }
+            "layer_height_profile" => {
+                mesh.set_layer_height_profile(if value == "off" {
+                    None
+                } else {
+                    Some(value.parse()?)
+                });
                 continue;
             }
             "export_3mf" => {
@@ -241,8 +315,13 @@ fn inspect() -> Result<(), String> {
                 mesh.set_filament_paint(map)?;
                 continue;
             }
-            "support_paint" => {
-                let target = orca_rust_core::mesh::PaintTarget::Support;
+            "support_paint" | "fuzzy_skin_paint" => {
+                use orca_rust_core::mesh::PaintTarget;
+                let target = if name == "support_paint" {
+                    PaintTarget::Support
+                } else {
+                    PaintTarget::FuzzySkin
+                };
                 let paint = mesh.read_facet_paint(target, std::path::Path::new(&value))?;
                 mesh.set_facet_paint(target, paint)?;
                 continue;
@@ -361,6 +440,7 @@ fn inspect() -> Result<(), String> {
         if !corrections.is_empty()
             || resin && mask_layer.is_some()
             || arrange
+            || orient.is_some()
             || explicit_xy
             || refresh
             || switch.is_some()
@@ -430,6 +510,17 @@ fn inspect() -> Result<(), String> {
                     profile.put("filament_settings_id", &material);
                 }
             }
+            if a1
+                && !auto_printer
+                && ["printer_settings_id", "printer_model", "printer_variant"]
+                    .iter()
+                    .all(|key| profile.value(key).is_none())
+            {
+                profile.put(
+                    "printer_settings_id",
+                    orca_rust_core::profile::PresetLibrary::A1_STANDARD,
+                );
+            }
             profile = library.resolve(&profile)?;
         }
     }
@@ -437,7 +528,7 @@ fn inspect() -> Result<(), String> {
         profile.resolve_conflict(choice)?;
         eprintln!("Correzione profilo: {}", choice.label());
     }
-    let (motion, inactive) = profile.apply(&mut settings, &mut process, &mut walls)?;
+    let (mut motion, inactive) = profile.apply(&mut settings, &mut process, &mut walls)?;
     for warning in motion.details.preset_warnings() {
         eprintln!("Avviso preset: {warning}");
     }
@@ -457,7 +548,17 @@ fn inspect() -> Result<(), String> {
         boxes.extend(mesh.seam_boxes().map(|(spec, _)| spec));
         mesh.set_seam_boxes(&boxes)?;
     }
-    if !explicit_z && position.is_none() {
+    if let Some(mode) = orient {
+        if manual_rotation {
+            return Err("Usa --orient separatamente dalle rotazioni manuali.".into());
+        }
+        let choice = motion.auto_orientation(&mesh, mode)?;
+        pose = choice.pose;
+        eprintln!(
+            "Orientamento {:?}, asse {:?}, costo {:.8}, appoggio {:.6}, sbalzi {:.6}, {} direzioni",
+            mode, choice.up, choice.cost, choice.bottom, choice.overhang, choice.candidates
+        );
+    } else if !explicit_z && position.is_none() {
         pose.object[2] = motion.preferred_orientation;
     }
     if (center && arrange) || ((center || arrange) && explicit_xy) {
@@ -466,7 +567,46 @@ fn inspect() -> Result<(), String> {
                 .into(),
         );
     }
-    let placed = mesh.oriented(pose)?;
+    mesh.set_layer_ranges(ranges)?;
+    let mut placed = mesh.oriented(pose)?;
+    if keep_min && smoothing.is_none() {
+        return Err("Per --keep-min serve --smooth-layer-height.".into());
+    }
+    if adaptive.is_some() || smoothing.is_some() || !brushes.is_empty() {
+        let limits = motion.variable_heights(settings, process, walls);
+        let target = placed.as_ref().unwrap_or(&mesh);
+        let first = if motion.support.raft_layers > 0 {
+            settings.height
+        } else {
+            motion.first_height.unwrap_or(settings.height)
+        };
+        let mut curve = match adaptive {
+            Some(quality) => {
+                limits.adaptive(target, first, settings.height, walls.nozzle, quality)?
+            }
+            None => match target
+                .layer_height_profile()
+                .filter(|p| p.matches(target.height(), first))
+            {
+                Some(profile) => profile.clone(),
+                None => target.range_profile(first, settings.height)?,
+            },
+        };
+        if let Some(radius) = smoothing {
+            curve = limits.smooth(&curve, settings.height, walls.nozzle, radius, keep_min)?;
+        }
+        for brush in brushes {
+            if let Some(edited) =
+                limits.paint(&curve, target, settings.height, walls.nozzle, brush)?
+            {
+                curve = edited;
+            }
+        }
+        if let Some(target) = &mut placed {
+            target.set_layer_height_profile(Some(curve.clone()));
+        }
+        mesh.set_layer_height_profile(Some(curve));
+    }
     if arrange {
         settings.position =
             motion.try_arranged_position(placed.as_ref().unwrap_or(&mesh), settings.volume)?;
@@ -479,8 +619,11 @@ fn inspect() -> Result<(), String> {
     }
     if let Some(path) = export {
         mesh.save_3mf(std::path::Path::new(&path), pose, settings.position)?;
-        eprintln!("Salvato {path} con geometria, colori e giunzioni, senza profili o G-code.");
+        eprintln!("Salvato {path} con geometria e annotazioni, senza preset di stampa o G-code.");
         return Ok(());
+    }
+    if let Some(plan) = &materials {
+        motion.bind_materials(plan)?;
     }
     let job = Job::prepare_profile(
         placed.as_ref().unwrap_or(&mesh),
@@ -533,6 +676,7 @@ fn inspect() -> Result<(), String> {
     ] {
         eprintln!("{}: {:.2} mm", role.label(), job.distance(role));
     }
+    eprintln!("Strati simulati = {}", job.layers().len());
     if job.reports_time() {
         let estimate = job.estimate();
         eprintln!("Durata stimata [s] = {:.6}", estimate.seconds);

@@ -286,7 +286,9 @@ impl Paths {
         } else {
             opt.interface_spacing
         };
-        if top
+        if top && opt.interface == super::Interface::SpiralInset {
+            self.spiral_inset(area, pitch, pitch + gap, role, None)
+        } else if top
             && (opt.interface == super::Interface::Concentric
                 || opt.interface == super::Interface::Auto && opt.top_gap == 0.)
         {

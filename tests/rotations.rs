@@ -369,3 +369,221 @@ fn negative_absolute_bridge_uses_the_solid_template_for_the_raster() {
     p.put("solid_infill_direction", "7");
     direction(&slice(&placed, &p), 7, Role::InternalBridge, 37.);
 }
+
+fn modifier(opts: &[(&str, &str)]) -> orca_rust_core::mesh::InfillVolume {
+    orca_rust_core::mesh::InfillVolume {
+        faces: support::frame(2., -1., 9., None).triangles().to_vec(),
+        options: opts
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    }
+}
+
+#[test]
+fn local_templates_follow_object_layers_and_restore_the_profile_outside_the_mask() {
+    let mut profile = Profile::from_json(include_str!("../examples/rotations.json")).unwrap();
+    profile.put("top_shell_layers", "0");
+    profile.put("bottom_shell_layers", "0");
+    profile.put("align_infill_direction_to_model", "1");
+    let mut mesh = support::stock(2., false);
+    let mut mid = modifier(&[
+        ("sparse_infill_rotate_template", "10,20,40"),
+        ("align_infill_direction_to_model", "0"),
+    ]);
+    for v in mid.faces.iter_mut().flatten() {
+        v[2] = 0.6 + 0.4 * v[2];
+    }
+    mesh.set_infill_volumes(vec![mid]).unwrap();
+    let placed = mesh
+        .oriented(Pose {
+            instance_z: 30.,
+            ..Pose::default()
+        })
+        .unwrap()
+        .unwrap();
+    let job = slice(&placed, &profile);
+    for (i, want) in [30., 60., 90., 10., 20., 40., 10., 120., 30., 60.]
+        .into_iter()
+        .enumerate()
+    {
+        direction(&job, i, Role::Sparse, want);
+    }
+}
+
+#[test]
+fn local_solid_template_respects_face_and_ironing_precedence() {
+    let mut profile = Profile::from_json(include_str!("../examples/rotations.json")).unwrap();
+    profile.put("ironing_type", "top");
+    profile.put("ironing_angle", "25");
+    let mut mesh = support::stock(2., false);
+    for fixed in [false, true] {
+        mesh.set_infill_volumes(vec![
+            modifier(&[
+                ("solid_infill_rotate_template", "15,65"),
+                ("align_infill_direction_to_model", "1"),
+            ]),
+            modifier(&[
+                ("top_layer_direction", "17"),
+                ("bottom_layer_direction", "21"),
+                ("ironing_angle_fixed", if fixed { "1" } else { "0" }),
+            ]),
+        ])
+        .unwrap();
+        let placed = mesh
+            .oriented(Pose {
+                instance_z: -30.,
+                ..Pose::default()
+            })
+            .unwrap()
+            .unwrap();
+        let job = slice(&placed, &profile);
+        direction(&job, 0, Role::Bottom, -9.);
+        direction(&job, 1, Role::Solid, 35.);
+        direction(&job, 9, Role::Top, -13.);
+        direction(&job, 9, Role::Ironing, if fixed { -5. } else { 12. });
+    }
+}
+
+#[test]
+fn empty_local_sequences_clear_inherited_templates_after_3mf_round_trip() {
+    let mut profile = Profile::from_json(include_str!("../examples/rotations.json")).unwrap();
+    let mut mesh = support::stock(2., false);
+    let mut plain = profile.clone();
+    for key in [
+        "sparse_infill_rotate_template",
+        "solid_infill_rotate_template",
+    ] {
+        plain.put(key, "");
+    }
+    let baseline = slice(&mesh, &plain).simulation_gcode();
+    let list = "15,60,".repeat(15) + "90";
+    mesh.set_infill_volumes(vec![
+        modifier(&[("solid_infill_rotate_template", &list)]),
+        modifier(&[
+            ("sparse_infill_rotate_template", ""),
+            ("solid_infill_rotate_template", ""),
+        ]),
+    ])
+    .unwrap();
+    let data = mesh.to_3mf(Pose::default(), [10., 10.]).unwrap();
+    let back = orca_rust_core::mesh::Model::from_3mf(&data).unwrap();
+    assert_eq!(
+        back.mesh.infill_volumes()[0].options["solid_infill_rotate_template"],
+        list
+    );
+    assert_eq!(
+        back.mesh.infill_volumes()[1].options["solid_infill_rotate_template"],
+        ""
+    );
+    profile.put("sparse_infill_rotate_template", "45");
+    let local = slice(&back.mesh, &profile).simulation_gcode();
+    assert!(local == baseline);
+}
+
+#[test]
+fn invalid_local_directions_leave_existing_modifiers_intact() {
+    let mut mesh = support::stock(2., false);
+    let good = modifier(&[("center_of_surface_pattern", "each_model")]);
+    mesh.set_infill_volumes(vec![good.clone()]).unwrap();
+    for entry in [
+        ("sparse_infill_rotate_template", "15/abc"),
+        ("solid_infill_rotate_template", &"1,".repeat(257)),
+        ("align_infill_direction_to_model", "maybe"),
+        ("center_of_surface_pattern", "each_volume"),
+    ] {
+        assert!(mesh.set_infill_volumes(vec![modifier(&[entry])]).is_err());
+        assert_eq!(mesh.infill_volumes(), std::slice::from_ref(&good));
+    }
+}
+
+#[test]
+fn nested_surface_pattern_inherits_the_local_center() {
+    let source = support::stock(2., false);
+    let mut profile = Profile::from_json(include_str!("../examples/plane_paths.json")).unwrap();
+    profile.put("bottom_surface_pattern", "rectilinear");
+    let mut half = modifier(&[("bottom_surface_pattern", "archimedeanchords")]);
+    for v in half.faces.iter_mut().flatten() {
+        v[0] = v[0].min(4.);
+    }
+    let mut mesh = source.clone();
+    mesh.set_infill_volumes(vec![half.clone()]).unwrap();
+    let mut moves = |m: &Mesh, scope: &str| {
+        profile.put("center_of_surface_pattern", scope);
+        slice(m, &profile).layers()[0]
+            .moves
+            .iter()
+            .filter(|m| m.role == Role::Bottom)
+            .map(|m| (m.from, m.to))
+            .collect::<Vec<_>>()
+    };
+    let expected = moves(&mesh, "each_model");
+    assert_ne!(expected, moves(&mesh, "each_surface"));
+    mesh.set_infill_volumes(vec![
+        modifier(&[("center_of_surface_pattern", "each_model")]),
+        half,
+    ])
+    .unwrap();
+    let actual = moves(&mesh, "each_surface");
+    assert_eq!(actual.len(), expected.len());
+    for ((a, b), (c, d)) in actual.into_iter().zip(expected) {
+        for (u, v) in [(a, c), (b, d)] {
+            assert!((u[0] - v[0]).hypot(u[1] - v[1]) < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn rotating_a_split_face_preserves_the_local_spiral_center() {
+    let mut profile = Profile::from_json(include_str!("../examples/material.json")).unwrap();
+    profile.put("filament_shrink", "100%");
+    profile.put("filament_shrinkage_compensation_z", "100%");
+    profile.put("initial_layer_line_width", "0.4");
+    profile.put("solid_infill_direction", "45");
+    let mut mesh = support::stock(2., false);
+    let mut half = modifier(&[
+        ("bottom_surface_pattern", "octagramspiral"),
+        ("center_of_surface_pattern", "each_surface"),
+    ]);
+    for v in half.faces.iter_mut().flatten() {
+        v[1] = v[1].min(4.);
+    }
+    mesh.set_infill_volumes(vec![half]).unwrap();
+    let center = |angle: f64| {
+        let placed = mesh
+            .oriented(Pose {
+                instance_z: angle,
+                ..Pose::default()
+            })
+            .unwrap();
+        let job = slice(placed.as_ref().unwrap_or(&mesh), &profile);
+        let moves = &job.layers()[0].moves;
+        let mid = [0, 1].map(|axis| {
+            let outer = moves
+                .iter()
+                .filter(|m| m.role == Role::OuterWall)
+                .flat_map(|m| [m.from[axis], m.to[axis]]);
+            (outer.clone().fold(f64::INFINITY, f64::min) + outer.fold(f64::NEG_INFINITY, f64::max))
+                * 0.5
+        });
+        let (sin, cos) = angle.to_radians().sin_cos();
+        moves
+            .iter()
+            .filter(|m| m.role == Role::Bottom)
+            .flat_map(|m| [m.from, m.to])
+            .map(|p| {
+                let x = p[0] - mid[0];
+                let y = p[1] - mid[1];
+                [x * cos + y * sin, y * cos - x * sin]
+            })
+            .min_by(|a, b| {
+                let distance = |p: &[f64; 2]| p[0].hypot(p[1] + 1.65);
+                distance(a).total_cmp(&distance(b))
+            })
+            .unwrap()
+    };
+    let a = center(0.);
+    let b = center(30.);
+    assert!(a[0].abs() < 0.001 && (a[1] + 1.65).abs() < 0.1);
+    assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 0.001, "{a:?} {b:?}");
+}

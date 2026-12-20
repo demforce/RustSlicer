@@ -77,7 +77,7 @@ def measure(args, vendor, cases):
                     marker = f"; filament_map = {tool} / {actual['count']} physical_extruder_id = {actual['physical']}"
                     if marker not in result.stdout.splitlines():
                         raise ValueError((row['machine'], marker))
-                    layers, moves = validate_gcode(result.stdout, (row['machine'], tool))
+                    layers, moves = validate_gcode(result.stdout, (row['machine'], tool), result.stderr)
                     digest = hashlib.sha256(result.stdout.encode()).hexdigest()
         yield dict(vendor=vendor, kind=row['kind'], name=row['name'], machine=row['machine'],
                    choice=', '.join([f'filament_map={tool}'] + [f'{k}={v}' for k, v in edits.items()]),

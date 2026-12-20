@@ -369,10 +369,18 @@ pub(crate) fn field(name: &str) -> Option<&'static Field> {
 #[derive(Default, Debug, Clone)]
 pub struct Details {
     pub tool: Option<super::Tool>,
+    // A material plan may be supplied before slicing, independently
+    // of the single-tool settings used for G-code and motion.
+    pub(crate) region_materials: [u8; 6],
     pub(super) fields: Arc<BTreeMap<&'static str, Vec<String>>>,
     warnings: Arc<[String]>,
     pub(super) incompatible: bool,
     pub(super) has_max_flow: bool,
+    // Preserve the unscaled width inputs for Orca's script calculation.
+    pub(super) script_outer_width: Option<crate::scarf::Amount>,
+    pub(super) script_line_width: Option<crate::scarf::Amount>,
+    pub(super) has_outer_speed: bool,
+    pub(crate) ironing_process: crate::surface::IroningValues,
 }
 
 impl Field {

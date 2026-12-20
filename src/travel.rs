@@ -15,6 +15,7 @@ use std::{
     collections::VecDeque,
     f64::consts::{PI, TAU},
 };
+pub(crate) use wipe::WallWipe;
 pub use wipe::Wipe;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -369,6 +370,7 @@ pub(crate) fn plan(
     volume: Volume,
     mut budget: usize,
     routes: &crate::toolpath::WipeRoutes,
+    wall_wipe: impl Fn(usize, &Move) -> WallWipe,
 ) -> Result<(), String> {
     let cfg = motion.retraction;
     if !cfg.enabled() {
@@ -385,7 +387,7 @@ pub(crate) fn plan(
             overhangs.update(layer);
         }
         let support = if cfg.wipe.active() {
-            inward::Support::for_layer(&layer.moves, options)
+            inward::Support::for_layer(&layer.moves, options.nozzle, |m| wall_wipe(i, m))
         } else {
             None
         };
@@ -542,6 +544,7 @@ mod tests {
             contour: [0.; 2],
             internal_travel: false,
             filament: 0,
+            local_rate: 0,
             starts_path: false,
             material_right: false,
         }
@@ -644,6 +647,7 @@ mod tests {
             BED,
             6,
             &Default::default(),
+            |_, _| Default::default(),
         )
         .unwrap();
         assert_eq!(layer.retractions.len(), 2);
@@ -658,6 +662,7 @@ mod tests {
                 BED,
                 5,
                 &Default::default(),
+                |_, _| Default::default(),
             )
             .is_err()
         );

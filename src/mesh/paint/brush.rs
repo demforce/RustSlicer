@@ -140,7 +140,8 @@ impl Mesh {
         visible: impl Fn(usize, Point2) -> bool,
     ) -> Result<Option<SeamMap>, String> {
         let paint = self.facet_map(target);
-        if !(0.05..=1000.).contains(&brush.radius)
+        if target == super::PaintTarget::FuzzySkin && brush.color == SeamPaint::Blocked
+            || !(0.05..=1000.).contains(&brush.radius)
             || !brush.from.into_iter().chain(brush.to).all(f64::is_finite)
         {
             return Err("Pennello non valido.".into());

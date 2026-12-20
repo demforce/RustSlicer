@@ -11,6 +11,7 @@ use crate::{
 };
 use geo::{Coord, Line};
 pub(super) use infill::Contour;
+pub(crate) use infill::SpanCache;
 pub(super) use infill::multiline::{Bands, Groups, Strokes, outlines, rejoin};
 pub(crate) use route::Cache;
 use rstar::{PointDistance, RTree};

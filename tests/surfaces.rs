@@ -159,6 +159,7 @@ fn overlap_and_connected_turns_stay_out_of_holes() {
         "monotonic",
         "monotonicline",
         "concentric",
+        "spiralinset",
         "archimedeanchords",
         "hilbertcurve",
         "octagramspiral",
@@ -222,6 +223,10 @@ fn rejects_invalid_surface_parameters_before_mutating_the_process() {
         ("fill_multiline", "0"),
         ("fill_multiline", "11"),
         ("fill_multiline", "1.5"),
+        ("infill_anchor", "1001"),
+        ("infill_anchor_max", "1001"),
+        ("infill_anchor", "-1%"),
+        ("infill_anchor_max", "-1%"),
         ("sparse_infill_smooth_factor", "NaN"),
         ("sparse_infill_smooth_factor", "-0.1%"),
         ("sparse_infill_smooth_factor", "101%"),
@@ -433,10 +438,11 @@ fn aligned_sparse_fill_keeps_its_direction_and_respects_the_anchor_limit() {
 }
 
 #[test]
-fn narrow_detector_replaces_only_the_internal_raster_with_fitted_rings() {
+fn classic_narrow_detector_replaces_only_the_internal_raster_with_fitted_rings() {
     let mesh = stock(2., true);
-    let fitted = slice(&mesh, &Profile::default());
     let mut settings = Profile::default();
+    settings.put("wall_generator", "classic");
+    let fitted = slice(&mesh, &settings);
     settings.put("detect_narrow_internal_solid_infill", "0");
     let raster = slice(&mesh, &settings);
     assert_eq!(
@@ -623,7 +629,7 @@ fn extra_passes_do_not_repeat_through_cached_layers_or_replace_top_faces() {
 }
 
 #[test]
-fn overhang_speed_bands_and_detection_are_independent_of_bridge_fill() {
+fn interpolated_overhang_speeds_and_detection_are_independent_of_bridge_fill() {
     let mut profile = Profile::from_json(include_str!("../examples/bridges.json")).unwrap();
     let mesh = arch();
     let job = slice(&mesh, &profile);
@@ -635,9 +641,23 @@ fn overhang_speed_bands_and_detection_are_independent_of_bridge_fill() {
         .split(";LAYER:11")
         .next()
         .unwrap();
-    for feed in [1080, 900, 720, 540, 1380] {
-        assert!(layer.contains(&format!(" F{feed}.000")));
-    }
+    // OrcaSlicer 2.5.4 prints the approaches to the span at 15 mm/s
+    // and the suspended walls and bridge infill at 23 mm/s. Compare
+    // speed changes in order, ignoring consecutive equal-speed moves.
+    let runs = |role: &str| {
+        let mut rates: Vec<_> = layer
+            .split(";TYPE:")
+            .filter(|chunk| chunk.lines().next() == Some(role))
+            .flat_map(str::lines)
+            .filter(|line| line.starts_with("G1 X") && line.contains(" E"))
+            .map(|line| line.split_once(" F").unwrap().1.parse::<f64>().unwrap())
+            .collect();
+        rates.dedup();
+        rates
+    };
+    assert_eq!(runs("Outer wall"), [1200., 900., 1200., 900., 1200.]);
+    assert_eq!(runs("Overhang wall"), [1380.]);
+    assert_eq!(runs("Bridge"), [1380.]);
     profile.put("enable_overhang_speed", "0");
     let constant = slice(&mesh, &profile);
     assert!(constant.layers()[10].moves.iter().all(|m| m.overhang == 0));
@@ -779,6 +799,7 @@ fn support_patterns_and_width_overrides_stay_local() {
         "grid",
         "rectilinear_interlaced",
         "concentric",
+        "spiralinset",
     ] {
         let mut profile=Profile::from_json(r#"{"enable_support":1,"support_style":"snug","support_base_pattern":"rectilinear-grid","support_line_width":"125%","initial_layer_line_width":0.4,"support_top_z_distance":0.4,"support_interface_top_layers":2}"#).unwrap();
         profile.put("support_interface_pattern", name);
@@ -4926,6 +4947,144 @@ fn narrow_frame_switches_bead_count_without_swallowing_the_core() {
 }
 
 #[test]
+fn three_solid_lines_split_the_middle_bead_at_each_bore_corner() {
+    let mut profile = Profile::from_json(include_str!("../examples/flow.json")).unwrap();
+    profile.put("wall_loops", "1");
+    profile.put("seam_gap", "10%");
+    let mesh = stock(2., true);
+    let fitted = slice(&mesh, &profile);
+    for layer in [1, 2, 7, 8] {
+        let mut length = 0.;
+        let mut crossings = Vec::new();
+        let mut split = [false; 4];
+        for m in fitted.layers()[layer]
+            .moves
+            .iter()
+            .filter(|m| m.role == Role::Solid)
+        {
+            let [x, y] = m.from.map(|v| v - 14.);
+            let [a, b] = m.to.map(|v| v - 14.);
+            length += (x - a).hypot(y - b);
+            if x.min(a) < 0. && x.max(a) >= 0. || y.min(b) < 0. && y.max(b) >= 0. {
+                crossings.push(m.width);
+            }
+            if (0.44..0.51).contains(&m.width) && x.abs().min(y.abs()) > 2.6 {
+                split[usize::from(x > 0.) + 2 * usize::from(y > 0.)] = true;
+            }
+            for t in [0., 0.5, 1.] {
+                let x = (x + (a - x) * t).abs();
+                let y = (y + (b - y) * t).abs();
+                assert!((x - 2.).max(0.).hypot((y - 2.).max(0.)) > 0.5 * m.width);
+                assert!(x.max(y) + 0.5 * m.width < 4.);
+            }
+        }
+        assert_eq!(crossings.len(), 12);
+        assert_eq!(
+            crossings
+                .iter()
+                .filter(|w| (**w - 0.4).abs() < 1e-5)
+                .count(),
+            8
+        );
+        assert_eq!(
+            crossings
+                .iter()
+                .filter(|w| (**w - 0.5717).abs() < 0.001)
+                .count(),
+            4
+        );
+        assert_eq!(split, [true; 4]);
+        // OrcaSlicer 2.5.4, with a 0.04 mm cut on each path.
+        assert!((length - 76.392).abs() < 0.2, "{length}");
+    }
+    profile.put("detect_narrow_internal_solid_infill", "0");
+    let raster = slice(&mesh, &profile);
+    assert!((fitted.distance(Role::OuterWall) - raster.distance(Role::OuterWall)).abs() < 1e-5);
+    let mut raster_widths = raster.layers()[1]
+        .moves
+        .iter()
+        .filter(|m| m.role == Role::Solid)
+        .map(|m| m.width);
+    let uniform = raster_widths.next().unwrap();
+    assert!(raster_widths.all(|w| (w - uniform).abs() < 1e-6));
+}
+
+#[test]
+fn isolated_fifth_beads_follow_the_four_rotated_diagonals() {
+    let mut profile = Profile::from_json(include_str!("../examples/flow.json")).unwrap();
+    profile.put("wall_loops", "3");
+    let t = 3.42832;
+    let stock = support::frame(2., 0., 4. + 2. * t, Some((t, t + 4.)));
+    for angle in [0_f64, 30., 45.] {
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let mesh = support::from_faces(
+            stock
+                .triangles()
+                .iter()
+                .map(|tri| tri.map(|[x, y, z]| [x * cos - y * sin, x * sin + y * cos, z]))
+                .collect(),
+        );
+        let job = slice(&mesh, &profile);
+        let center = [0, 1].map(|i| {
+            let axis = job.layers()[1]
+                .moves
+                .iter()
+                .filter(|m| m.role == Role::OuterWall)
+                .map(|m| m.from[i]);
+            (axis.clone().reduce(f64::min).unwrap() + axis.reduce(f64::max).unwrap()) * 0.5
+        });
+        let mut segments = [0; 4];
+        let mut length = 0.;
+        for m in job.layers()[1]
+            .moves
+            .iter()
+            .filter(|m| m.role == Role::Solid)
+        {
+            let [u, v] = [m.from[0] - center[0], m.from[1] - center[1]];
+            let (x, y) = (u * cos + v * sin, v * cos - u * sin);
+            let d = (m.to[0] - m.from[0]).hypot(m.to[1] - m.from[1]);
+            assert!(d > 1e-6);
+            length += d;
+            if (m.width - 0.38808).abs() < 0.0001 {
+                assert!((x.abs() - 3.4274).hypot(y.abs() - 3.4274) < 0.044);
+                assert!(d < 0.08);
+                segments[usize::from(x > 0.) + 2 * usize::from(y > 0.)] += 1;
+            }
+        }
+        assert_eq!(segments, [3; 4], "{angle}");
+        assert!((length - 97.389).abs() < 1.5, "{angle} {length}");
+    }
+}
+
+#[test]
+fn monotonic_bottom_finishes_both_bore_strips_before_the_far_edge() {
+    let mut profile = Profile::from_json(include_str!("../examples/flow.json")).unwrap();
+    profile.put("wall_loops", "1");
+    let job = slice(&stock(2., true), &profile);
+    let moves: Vec<_> = job.layers()[0]
+        .moves
+        .iter()
+        .filter(|m| m.role == Role::Bottom)
+        .collect();
+    let first = moves.first().unwrap();
+    let last = moves.last().unwrap();
+    assert!(first.from[0] > 17. && first.from[1] < 11.);
+    assert!(last.to[0] < 11. && last.to[1] > 17.);
+    let mut strips = Vec::new();
+    for m in moves {
+        let [x, y] = m.from;
+        if (y - 14.).abs() < 1.8 {
+            assert!(x.max(m.to[0]) < 12. || x.min(m.to[0]) > 16.);
+            let right = x > 14.;
+            if strips.last() != Some(&right) {
+                strips.push(right);
+            }
+        }
+    }
+    assert_eq!(strips, [true, false]);
+}
+
+#[test]
 fn solid_forks_follow_the_local_axes_of_an_oblique_rectangular_bore() {
     let profile = Profile::from_json(include_str!("../examples/flow.json")).unwrap();
     let frame = stock(2., true);
@@ -6749,5 +6908,2116 @@ fn legacy_manual_styles_keep_the_bridge_at_zero_top_gap() {
             job.simulation_gcode(),
             slice(&mesh, &profile).simulation_gcode()
         );
+    }
+}
+
+fn regional_profile() -> Profile {
+    Profile::from_json(r#"{"bottom_shell_layers":0,"top_shell_layers":0,"sparse_infill_density":"25%","seam_gap":"0%"}"#).unwrap()
+}
+
+#[test]
+fn regional_fill_is_half_open_and_returns_to_the_process_after_overlap() {
+    let mut mesh = stock(2., false);
+    let mut profile = regional_profile();
+    profile.put("nozzle_diameter", "0.5");
+    profile.put("sparse_infill_line_width", "0.41");
+    profile.put("sparse_infill_pattern", "alignedrectilinear");
+    mesh.set_layer_ranges(vec![
+        "0.6,1.4,0.2,sparse_infill_density=0%".parse().unwrap(),
+        "0.5,0.875,0.2,sparse_infill_line_width=110%,infill_direction=90"
+            .parse()
+            .unwrap(),
+    ])
+    .unwrap();
+    let job = slice(&mesh, &profile);
+    for (i, l) in job.layers().iter().enumerate() {
+        let local = (2..4).contains(&i);
+        let lines: Vec<_> = l
+            .moves
+            .iter()
+            .filter(|m| m.extrude && m.role == Role::Sparse)
+            .collect();
+        if (4..7).contains(&i) {
+            assert!(lines.is_empty(), "{i}");
+            continue;
+        }
+        let width = if local { 0.55 } else { 0.41 };
+        assert!(!lines.is_empty(), "{i}");
+        assert!(lines.iter().all(|m| (m.width - width).abs() < 1e-6), "{i}");
+        assert!(
+            lines
+                .iter()
+                .any(|m| (m.to[usize::from(local)] - m.from[usize::from(local)]).abs() > 5.),
+            "{i}"
+        );
+    }
+}
+
+#[test]
+fn local_combination_preserves_global_phase_and_rejects_mixed_groups() {
+    let mut mesh = stock(2., false);
+    mesh.set_layer_ranges(vec!["0.4,1.2,0.2,infill_combination=1".parse().unwrap()])
+        .unwrap();
+    let job = slice(&mesh, &regional_profile());
+    for (i, l) in job.layers().iter().enumerate() {
+        let rows: Vec<_> = l
+            .moves
+            .iter()
+            .filter(|m| m.extrude && m.role == Role::Sparse)
+            .collect();
+        assert_eq!(rows.is_empty(), i == 3, "{i}");
+        assert!(
+            rows.iter()
+                .all(|m| (m.extra_height - if i == 4 { 0.2 } else { 0. }).abs() < 1e-6)
+        );
+    }
+}
+
+#[test]
+fn all_sparse_patterns_use_the_same_engine_inside_a_full_height_range() {
+    for &(key, _) in orca_rust_core::job::Infill::CHOICES {
+        let mut mesh = stock(2., false);
+        let mut global = regional_profile();
+        global.put("sparse_infill_pattern", key);
+        let expected = slice(&mesh, &global).simulation_gcode();
+        mesh.set_layer_ranges(vec![
+            format!("0,2,0.2,sparse_infill_pattern={key}")
+                .parse()
+                .unwrap(),
+        ])
+        .unwrap();
+        let actual = slice(&mesh, &regional_profile()).simulation_gcode();
+        let moves = |code: &str| {
+            code.lines()
+                .filter(|l| l.starts_with("G1 "))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert!(moves(&actual) == moves(&expected), "{key}");
+    }
+}
+
+#[test]
+fn invalid_local_infill_does_not_replace_the_existing_ranges() {
+    let mut mesh = stock(2., false);
+    let saved = vec!["0,2,0.2,sparse_infill_density=30%".parse().unwrap()];
+    mesh.set_layer_ranges(saved.clone()).unwrap();
+    for setting in [
+        "sparse_infill_density=101%",
+        "sparse_infill_density=20%%",
+        "sparse_infill_pattern=invalid",
+        "gyroid_optimized=2",
+        "infill_anchor=NaN%",
+        "infill_direction=181",
+        "infill_combination_max_layer_height=-1",
+        "fill_multiline=0",
+        "sparse_infill_line_width=-1",
+        "infill_wall_overlap=inf",
+    ] {
+        let range = format!("0,2,0.2,{setting}").parse().unwrap();
+        assert!(mesh.set_layer_ranges(vec![range]).is_err(), "{setting}");
+        assert_eq!(mesh.layer_ranges(), saved);
+    }
+}
+
+#[test]
+fn local_face_patterns_and_orders_use_the_same_geometry_as_process_options() {
+    use orca_rust_core::surface::Surface;
+    for key in [
+        "top_surface_pattern",
+        "bottom_surface_pattern",
+        "internal_solid_infill_pattern",
+        "top_surface_fill_order",
+        "bottom_surface_fill_order",
+        "ironing_pattern",
+        "ironing_type",
+        "center_of_surface_pattern",
+    ] {
+        for value in Surface::choices(key).unwrap() {
+            let mut mesh = stock(2., false);
+            let global=Profile::from_json(r#"{"sparse_infill_density":"100%","top_surface_pattern":"concentric","bottom_surface_pattern":"concentric","ironing_type":"top","ironing_spacing":0.15}"#).unwrap();
+            // Keep the plane schedule identical. Equal-distance Hilbert
+            // strokes may otherwise reorder after sub-micron Z rounding.
+            mesh.set_layer_ranges(vec!["0,2,0.2".parse().unwrap()])
+                .unwrap();
+            let mut profile = global.clone();
+            profile.put(key, value);
+            let expected = slice(&mesh, &profile).simulation_gcode();
+            mesh.set_layer_ranges(vec![format!("0,2,0.2,{key}={value}").parse().unwrap()])
+                .unwrap();
+            let actual = slice(&mesh, &global).simulation_gcode();
+            let moves = |text: &str| {
+                text.lines()
+                    .filter(|l| l.starts_with("G1 "))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            };
+            assert!(moves(&actual) == moves(&expected), "{key}={value}");
+        }
+    }
+}
+
+#[test]
+fn local_solid_ironing_stops_at_the_range_and_uses_nominal_layer_height() {
+    let mut mesh = stock(2., false);
+    mesh.set_layer_ranges(vec!["0.4,1.4,0.1,ironing_type=solid,ironing_pattern=concentric,ironing_spacing=0.1,ironing_flow=10%,ironing_inset=0.2".parse().unwrap()]).unwrap();
+    let job = slice(
+        &mesh,
+        &Profile::from_json(r#"{"sparse_infill_density":"100%","min_layer_height":0.07}"#).unwrap(),
+    );
+    assert_eq!(job.layers().len(), 15);
+    for (i, l) in job.layers().iter().enumerate() {
+        let passes = l.moves.iter().filter(|m| m.role == Role::Ironing).count();
+        assert_eq!(
+            passes,
+            if (2..12).contains(&i) { 148 } else { 0 },
+            "layer {i}"
+        );
+    }
+    let code = job.simulation_gcode();
+    assert_eq!(code.matches(";HEIGHT:0.005000").count(), 10);
+}
+
+#[test]
+fn filament_ironing_values_take_priority_over_height_range_values_unless_nil() {
+    let mut mesh = stock(2., false);
+    let model=Profile::from_json(r#"{"ironing_type":"top","ironing_speed":17,"ironing_spacing":0.12,"ironing_flow":"11%","ironing_inset":0.4}"#).unwrap();
+    let expected = slice(&mesh, &model);
+    let profile=Profile::from_json(r#"{"filament_ironing_speed":["17"],"filament_ironing_spacing":["0.12"],"filament_ironing_flow":["11%"],"filament_ironing_inset":["0.4"]}"#).unwrap();
+    mesh.set_layer_ranges(vec!["1.6,2,0.2,ironing_type=top,ironing_speed=27,ironing_spacing=0.2,ironing_flow=5%,ironing_inset=0.8".parse().unwrap()]).unwrap();
+    let actual = slice(&mesh, &profile);
+    let iron = |j: &Job| {
+        j.simulation_gcode()
+            .split_once(";TYPE:Ironing")
+            .unwrap()
+            .1
+            .to_owned()
+    };
+    assert!(iron(&actual) == iron(&expected));
+    let mut inherit = profile;
+    inherit.put("filament_ironing_speed", "nil");
+    assert!(iron(&slice(&mesh, &inherit)).contains(" F1620.000"));
+}
+
+#[test]
+fn solid_ironing_follows_the_bridge_anchor_and_keeps_its_sparse_opening_clear() {
+    let mut mesh = stock(2., false);
+    mesh.set_layer_ranges(vec!["1.2,1.4,0.2,ironing_type=solid".parse().unwrap()])
+        .unwrap();
+    let mut profile=Profile::from_json(r#"{"wall_loops":2,"top_shell_layers":3,"bottom_shell_layers":3,"sparse_infill_density":"25%","sparse_infill_pattern":"rectilinear","infill_direction":0,"solid_infill_direction":0,"ironing_spacing":0.1,"ironing_angle":90,"ironing_inset":0.2,"seam_gap":"0%"}"#).unwrap();
+    for (walls, count) in [("1", 272), ("2", 240), ("3", 216)] {
+        profile.put("wall_loops", walls);
+        let job = slice(&mesh, &profile);
+        let passes = job.layers()[6]
+            .moves
+            .iter()
+            .filter(|m| m.role == Role::Ironing)
+            .collect::<Vec<_>>();
+        assert_eq!(passes.len(), count, "{walls} walls");
+        for m in passes {
+            let from = m.from.map(|x| x - 14.);
+            let to = m.to.map(|x| x - 14.);
+            // Each axis-aligned pass must stay outside the sparse centre.
+            assert!((0..2).any(
+                |axis| from[axis] * to[axis] > 0. && from[axis].abs().min(to[axis].abs()) > 2.5
+            ));
+        }
+    }
+}
+
+#[test]
+fn spiral_inset_connects_the_laps_and_reverses_the_width_transition() {
+    for generator in ["classic", "arachne"] {
+        let mut profile=Profile::from_json(r#"{"wall_loops":2,"seam_gap":"0%","top_surface_pattern":"spiralinset","sparse_infill_density":"100%"}"#).unwrap();
+        profile.put("wall_generator", generator);
+        let mesh = stock(2., false);
+        let paths = ["inward", "outward", "default"].map(|order| {
+            profile.put("top_surface_fill_order", order);
+            let job = slice(&mesh, &profile);
+            let moves: Vec<_> = job
+                .layers()
+                .last()
+                .unwrap()
+                .moves
+                .iter()
+                .filter(|m| m.role == Role::Top)
+                .collect();
+            assert!(moves.windows(2).all(|p| p[0].to == p[1].from));
+            let (mut first, mut last) = (moves[0], *moves.last().unwrap());
+            if order != "inward" {
+                std::mem::swap(&mut first, &mut last);
+            }
+            assert!((first.width - 0.4).abs() < 0.001);
+            assert!(last.width > 0.45);
+            moves
+                .into_iter()
+                .map(|m| (m.from, m.to))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(paths[0].len(), paths[1].len());
+        assert_eq!(paths[1], paths[2]);
+        for ((a, b), (d, c)) in paths[0].iter().zip(paths[1].iter().rev()) {
+            for i in 0..2 {
+                assert!((a[i] - c[i]).abs() < 1e-6 && (b[i] - d[i]).abs() < 1e-6);
+            }
+        }
+    }
+}
+
+#[test]
+fn spiral_inset_uses_constant_pitch_at_partial_density_and_reaches_the_center() {
+    let profile=Profile::from_json(r#"{"wall_generator":"arachne","wall_loops":2,"top_surface_pattern":"spiralinset","top_surface_density":"55%","top_surface_fill_order":"inward","sparse_infill_density":"100%"}"#).unwrap();
+    let job = slice(&stock(2., false), &profile);
+    let moves: Vec<_> = job
+        .layers()
+        .last()
+        .unwrap()
+        .moves
+        .iter()
+        .filter(|m| m.role == Role::Top)
+        .collect();
+    assert_eq!(moves.len(), 21);
+    assert!(moves.iter().all(|m| m.width == 0.4));
+    assert!((moves[0].from[1] - moves[4].from[1] - 0.64924).abs() < 0.001);
+    for v in moves.last().unwrap().to {
+        assert!((v - 14.).abs() < 0.001);
+    }
+}
+
+#[test]
+fn spiral_inset_tracks_the_rounded_bore_without_crossing_it() {
+    use geo::{Intersects, Line, Rect};
+    let hole = Rect::new((12., 12.), (16., 16.));
+    let mut profile=Profile::from_json(r#"{"wall_generator":"arachne","wall_loops":2,"seam_gap":"0%","top_surface_pattern":"spiralinset","sparse_infill_density":"100%"}"#).unwrap();
+    let mesh = stock(2., true);
+    for order in ["inward", "outward"] {
+        profile.put("top_surface_fill_order", order);
+        let job = slice(&mesh, &profile);
+        let moves: Vec<_> = job
+            .layers()
+            .last()
+            .unwrap()
+            .moves
+            .iter()
+            .filter(|m| m.role == Role::Top)
+            .collect();
+        assert!(moves.len() > 50);
+        assert!(moves.windows(2).all(|p| p[0].to == p[1].from));
+        assert!(
+            moves
+                .iter()
+                .all(|m| !hole.intersects(&Line::new(m.from, m.to)))
+        );
+        assert!(moves.iter().any(|m| m.width > 0.5));
+        assert!(moves.iter().any(|m| m.width < 0.39));
+    }
+}
+
+#[test]
+fn spiral_inset_cylinder_keeps_separate_material_at_the_axis() {
+    let edge = |z: f64| {
+        (0..64)
+            .map(|i| {
+                let (sin, cos) = (std::f64::consts::TAU * i as f64 / 64.).sin_cos();
+                [8. * cos, 8. * sin, z]
+            })
+            .collect()
+    };
+    let mesh = support::from_faces(support::loft(vec![edge(0.), edge(2.)], [0., 0.]));
+    let profile=Profile::from_json(r#"{"wall_generator":"arachne","wall_loops":2,"top_surface_pattern":"spiralinset","top_surface_fill_order":"inward","sparse_infill_density":"100%"}"#).unwrap();
+    let job = slice(&mesh, &profile);
+    let moves: Vec<_> = job
+        .layers()
+        .last()
+        .unwrap()
+        .moves
+        .iter()
+        .filter(|m| m.role == Role::Top)
+        .collect();
+    assert!(moves.len() > 750);
+    let dist = |p: [f64; 2]| (p[0] - 10.).hypot(p[1] - 10.);
+    assert!(
+        moves
+            .iter()
+            .all(|m| dist(m.from) < 7.16 && dist(m.to) < 7.16)
+    );
+    let groups: Vec<_> = moves.chunk_by(|a, b| a.to == b.from).collect();
+    assert_eq!(groups.len(), 2);
+    assert!(groups[1].iter().all(|m| dist(m.to) < 0.06 && m.width > 0.4));
+}
+
+fn corner_profile() -> Profile {
+    Profile::from_json(
+        r#"{
+        "wall_generator":"arachne", "wall_loops":1, "precise_outer_wall":1,
+        "outer_wall_line_width":0.4, "inner_wall_line_width":0.4, "seam_gap":"0%",
+        "top_surface_pattern":"spiralinset", "sparse_infill_density":"100%",
+        "internal_solid_infill_pattern":"monotonic"
+    }"#,
+    )
+    .unwrap()
+}
+
+#[test]
+fn opposing_outer_walls_only_release_fill_where_the_corner_can_hold_it() {
+    use geo::{Intersects, Line, Rect};
+    for (span, pockets) in [
+        (0.8, 0),
+        (0.9, 0),
+        (1.025, 0),
+        (1.04, 1),
+        (1.1185, 1),
+        (1.14, 3),
+    ] {
+        let job = slice(&support::stock_inner(2., Some(span)), &corner_profile());
+        let hole = Rect::new((10. + span, 10. + span), (18. - span, 18. - span));
+        for layer in job.layers() {
+            assert!(
+                layer
+                    .moves
+                    .iter()
+                    .filter(|m| matches!(
+                        m.role,
+                        Role::OuterWall | Role::Top | Role::Bottom | Role::Solid
+                    ))
+                    .all(|m| !hole.intersects(&Line::new(m.from, m.to))),
+                "{span}"
+            );
+        }
+        let top = &job.layers().last().unwrap().moves;
+        let walls: Vec<_> = top.iter().filter(|m| m.role == Role::OuterWall).collect();
+        assert!(walls.iter().any(|m| (m.width - 0.5 * span).abs() < 0.0001));
+        assert!(walls.iter().any(|m| m.width > 0.5 * span + 0.05));
+        assert_eq!(
+            job.layers()[3]
+                .moves
+                .iter()
+                .filter(|m| m.role == Role::Solid)
+                .count(),
+            5 * pockets,
+            "{span}"
+        );
+        assert_eq!(
+            top.iter().filter(|m| m.role == Role::Top).count(),
+            5 * pockets,
+            "{span}"
+        );
+    }
+}
+
+#[test]
+fn corner_spiral_reverses_without_retracing_the_bore() {
+    let mesh = support::stock_inner(2., Some(1.1185));
+    let roof = |order: &str| {
+        let mut p = corner_profile();
+        p.put("top_surface_fill_order", order);
+        let job = slice(&mesh, &p);
+        let top = &job.layers().last().unwrap().moves;
+        assert_eq!(top.iter().filter(|m| m.role == Role::OuterWall).count(), 43);
+        top.iter()
+            .filter(|m| m.role == Role::Top)
+            .map(|m| {
+                assert!((m.width - 0.38947).abs() < 0.001);
+                assert!(m.to[0] > 16.8 && m.to[1] < 11.2);
+                (m.from, m.to)
+            })
+            .collect::<Vec<_>>()
+    };
+    let inward = roof("inward");
+    let outward = roof("outward");
+    assert_eq!(inward.len(), 5);
+    assert_eq!(
+        inward,
+        outward
+            .into_iter()
+            .rev()
+            .map(|(a, b)| (b, a))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn transition_length_changes_corner_fill_but_preserves_a_continuous_core() {
+    let mut profile = corner_profile();
+    profile.put("wall_transition_length", "150%");
+    let thin = slice(&support::stock_inner(2., Some(1.1185)), &profile);
+    assert_eq!(thin.distance(Role::Solid), 0.);
+    assert_eq!(thin.distance(Role::Top), 0.);
+    for (width, span) in [("0.4", 1.15), ("0.37", 1.065), ("0.45", 1.30)] {
+        profile.put("outer_wall_line_width", width);
+        profile.put("inner_wall_line_width", width);
+        let thick = slice(&support::stock_inner(2., Some(span)), &profile);
+        assert!(thick.distance(Role::Top) > 10., "{width}");
+        assert!(thick.distance(Role::Solid) > 80., "{width}");
+    }
+}
+
+fn support_slab(
+    start: f64,
+    end: f64,
+    bottom: f64,
+    top: f64,
+) -> Vec<orca_rust_core::mesh::Triangle> {
+    stock(top - bottom, false)
+        .triangles()
+        .iter()
+        .map(|face| face.map(|[x, y, z]| [start + x * (end - start) / 8., y, bottom + z]))
+        .collect()
+}
+
+#[test]
+fn support_volumes_follow_the_sample_height_and_the_placed_arch() {
+    use orca_rust_core::mesh::{
+        Pose,
+        SupportVolumeKind::{Blocker, Enforcer},
+    };
+    let mut profile = Profile::from_json(include_str!("../examples/supports.json")).unwrap();
+    let mut mesh = arch();
+    let plain = slice(&mesh, &profile);
+    assert!(plain.distance(Role::Support) > 0.);
+    for (mode, style) in [
+        ("normal", "snug"),
+        ("normal", "grid"),
+        ("tree", "organic"),
+        ("tree", "tree_slim"),
+    ] {
+        profile.put("support_style", style);
+        profile.put("support_type", &format!("{mode}(manual)"));
+        mesh.set_support_volumes(vec![(Enforcer, support_slab(4., 16., 1., 2.05))])
+            .unwrap();
+        assert_eq!(slice(&mesh, &profile).distance(Role::Support), 0.);
+        mesh.set_support_volumes(vec![(Enforcer, support_slab(4., 16., 2.05, 2.15))])
+            .unwrap();
+        let rotated = mesh
+            .oriented(Pose {
+                instance_z: 90.,
+                ..Default::default()
+            })
+            .unwrap()
+            .unwrap();
+        for m in [&mesh, &rotated] {
+            assert!(
+                slice(m, &profile).distance(Role::Support) > 0.,
+                "{mode} {style}"
+            );
+        }
+        profile.put("support_type", &format!("{mode}(auto)"));
+        mesh.set_support_volumes(vec![(Blocker, support_slab(3., 17., 1., 3.))])
+            .unwrap();
+        assert_eq!(
+            slice(&mesh, &profile).distance(Role::Support),
+            0.,
+            "{mode} {style}"
+        );
+    }
+}
+
+#[test]
+fn support_volumes_merge_with_paint_and_keep_the_actual_section() {
+    use orca_rust_core::mesh::{PaintTarget, SeamPaint, SupportVolumeKind::Enforcer};
+    let mut mesh = arch();
+    let profile = Profile::from_json(
+        r#"{"enable_support":1,"support_type":"normal(manual)","support_style":"snug"}"#,
+    )
+    .unwrap();
+    let full = support_slab(4., 16., 1., 3.);
+    mesh.set_support_volumes(vec![(Enforcer, full.clone())])
+        .unwrap();
+    let area = |m: &Mesh| slice(m, &profile).distance(Role::SupportInterface);
+    let all = area(&mesh);
+    assert!(all > 0.);
+    // The projected bounding box covers the entire gap. At z=2.1 the
+    // slanted volume only reaches x=10.6, leaving the right half free.
+    let sloping = support_slab(0., 4., 1., 3.)
+        .into_iter()
+        .map(|t| t.map(|[x, y, z]| [x + 6. * (z - 1.), y, z]))
+        .collect();
+    mesh.set_support_volumes(vec![(Enforcer, sloping)]).unwrap();
+    let strip = area(&mesh);
+    assert!(strip > 0. && strip < 0.7 * all, "{strip} {all}");
+    mesh.paint_facet(PaintTarget::Support, 4, SeamPaint::Enforced)
+        .unwrap();
+    assert!(area(&mesh) > strip);
+    mesh.set_support_volumes(vec![(Enforcer, full.clone()), (Enforcer, full)])
+        .unwrap();
+    assert!((area(&mesh) - all).abs() < 1e-5);
+    let disabled = Profile::from_json(r#"{"enable_support":0}"#).unwrap();
+    assert_eq!(
+        slice(&mesh, &disabled).simulation_gcode(),
+        slice(&arch(), &disabled).simulation_gcode()
+    );
+}
+
+#[test]
+fn support_volumes_respect_holes_and_add_forced_contacts_after_exclusions() {
+    use orca_rust_core::mesh::SupportVolumeKind::{Blocker, Enforcer};
+    let mut mesh = arch();
+    let mut profile = Profile::from_json(include_str!("../examples/supports.json")).unwrap();
+    let whole = support_slab(4., 16., 1., 3.);
+    let left = support_slab(4., 10., 1., 3.);
+    mesh.set_support_volumes(vec![(Blocker, whole.clone()), (Enforcer, left.clone())])
+        .unwrap();
+    let combined = slice(&mesh, &profile).distance(Role::SupportInterface);
+    profile.put("support_type", "normal(manual)");
+    mesh.set_support_volumes(vec![(Enforcer, left)]).unwrap();
+    assert!(combined > 0.);
+    assert!((slice(&mesh, &profile).distance(Role::SupportInterface) - combined).abs() < 1e-6);
+    mesh.set_support_volumes(vec![(Enforcer, whole)]).unwrap();
+    let solid = slice(&mesh, &profile).distance(Role::SupportInterface);
+    let frame = stock(2., true)
+        .triangles()
+        .iter()
+        .map(|t| t.map(|[x, y, z]| [4. + x * 1.5, y, z + 1.]))
+        .collect();
+    mesh.set_support_volumes(vec![(Enforcer, frame)]).unwrap();
+    let with_hole = slice(&mesh, &profile).distance(Role::SupportInterface);
+    assert!(with_hole > 0. && with_hole < solid, "{with_hole} {solid}");
+}
+
+fn bridge_volume(y: [f64; 2], options: &[(&str, &str)]) -> orca_rust_core::mesh::InfillVolume {
+    orca_rust_core::mesh::InfillVolume {
+        faces: stock(2., false)
+            .triangles()
+            .iter()
+            .map(|t| t.map(|[x, b, z]| [3. * x - 1., y[0] + b * (y[1] - y[0]) / 8., z * 2.1]))
+            .collect(),
+        options: options.iter().map(|&(k, v)| (k.into(), v.into())).collect(),
+    }
+}
+
+#[test]
+fn local_bridge_speed_changes_only_one_half_without_creating_a_wall() {
+    let mut mesh = arch();
+    let mut profile = Profile::from_json(include_str!("../examples/bridges.json")).unwrap();
+    profile.put("enable_overhang_speed", "0");
+    let base = slice(&mesh, &profile);
+    mesh.set_infill_volumes(vec![bridge_volume([-1., 4.], &[("bridge_speed", "17")])])
+        .unwrap();
+    let job = slice(&mesh, &profile);
+    assert_eq!(
+        job.distance(Role::OuterWall),
+        base.distance(Role::OuterWall)
+    );
+    assert_eq!(job.distance(Role::Overhang), base.distance(Role::Overhang));
+    let code = job.simulation_gcode();
+    for index in [10, 11] {
+        let layer = code.split(";LAYER:").nth(index + 1).unwrap();
+        let mut both = [false; 2];
+        for part in layer.split(";TYPE:Bridge\n").skip(1) {
+            for line in part
+                .split(";TYPE:")
+                .next()
+                .unwrap()
+                .lines()
+                .filter(|l| l.starts_with("G1 X") && l.contains(" E"))
+            {
+                let y: f64 = line
+                    .split_whitespace()
+                    .find_map(|s| s.strip_prefix('Y'))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let side = usize::from(y > 14.);
+                both[side] = true;
+                assert!(line.contains([" F1020.", " F1380."][side]), "{line}");
+            }
+        }
+        assert_eq!(both, [true; 2]);
+    }
+}
+
+#[test]
+fn local_bridge_profile_matches_whole_process_for_full_coverage() {
+    for (mesh, settings) in [
+        (
+            arch(),
+            vec![
+                ("bridge_speed", "16"),
+                ("bridge_flow", "0.81"),
+                ("bridge_line_width", "85%"),
+                ("bridge_density", "78%"),
+                ("bridge_angle", "35"),
+                ("relative_bridge_angle", "1"),
+                ("overhang_flow_ratio", "1.2"),
+                ("enable_overhang_speed", "1"),
+                ("overhang_1_4_speed", "8"),
+                ("overhang_2_4_speed", "55%"),
+                ("overhang_3_4_speed", "6"),
+                ("overhang_4_4_speed", "5"),
+            ],
+        ),
+        (arch(), vec![("detect_overhang_wall", "0")]),
+        (
+            stock(2., false),
+            vec![
+                ("internal_bridge_flow", "0.72"),
+                ("internal_bridge_speed", "125%"),
+                ("bridge_speed", "20"),
+                ("internal_bridge_angle", "45"),
+            ],
+        ),
+    ] {
+        let mut profile = Profile::from_json(include_str!("../examples/surfaces.json")).unwrap();
+        profile.put("set_other_flow_ratios", "1");
+        let base = slice(&mesh, &profile);
+        let mut local = mesh.clone();
+        local
+            .set_infill_volumes(vec![bridge_volume([-1., 9.], &settings)])
+            .unwrap();
+        let job = slice(&local, &profile);
+        for &(key, value) in &settings {
+            profile.put(key, value);
+        }
+        let full = slice(&mesh, &profile);
+        assert!(base.simulation_gcode() != full.simulation_gcode());
+        let actual = job.simulation_gcode();
+        let expected = full.simulation_gcode();
+        let delta = actual
+            .lines()
+            .zip(expected.lines())
+            .enumerate()
+            .find(|(_, (a, b))| a != b);
+        assert!(actual == expected, "{settings:?} {delta:?}");
+    }
+}
+
+#[test]
+fn shared_wall_rate_uses_the_first_touching_modifier() {
+    let mut mesh = arch();
+    let mut profile = Profile::from_json(include_str!("../examples/bridges.json")).unwrap();
+    profile.put("enable_overhang_speed", "0");
+    mesh.set_infill_volumes(vec![
+        bridge_volume([-1., 4.], &[("bridge_speed", "17")]),
+        bridge_volume([4., 9.], &[("bridge_speed", "29")]),
+    ])
+    .unwrap();
+    let job = slice(&mesh, &profile);
+    let code = job.simulation_gcode();
+    let mut count = 0;
+    for part in code.split(";TYPE:Overhang wall\n").skip(1) {
+        for line in part
+            .split(";TYPE:")
+            .next()
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("G1 X") && l.contains(" E"))
+        {
+            assert!(line.contains(" F1020."), "{line}");
+            count += 1;
+        }
+    }
+    assert!(count >= 2);
+}
+
+#[test]
+fn a_rebuilt_wall_must_not_follow_the_old_seam_across_the_modifier() {
+    let mut mesh = arch();
+    mesh.set_infill_volumes(vec![bridge_volume(
+        [-1., 4.],
+        &[("detect_overhang_wall", "0")],
+    )])
+    .unwrap();
+    let mesh = mesh
+        .oriented(orca_rust_core::mesh::Pose {
+            instance_z: 90.,
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+    for generator in ["classic", "arachne"] {
+        let mut profile=Profile::from_json(r#"{"wall_loops":2,"seam_gap":"0%","sparse_infill_density":"20%","top_shell_layers":3,"bottom_shell_layers":3}"#).unwrap();
+        profile.put("wall_generator", generator);
+        let job = slice(&mesh, &profile);
+        for layer in &job.layers()[10..] {
+            for m in layer
+                .moves
+                .iter()
+                .filter(|m| matches!(m.role, Role::InnerWall | Role::OuterWall))
+            {
+                assert!(
+                    (m.from[0] - 20.) * (m.to[0] - 20.) > 0.,
+                    "{generator}: {m:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn bridge_geometry_in_a_height_range_matches_the_process_on_the_span() {
+    let mut profile = Profile::from_json(include_str!("../examples/bridges.json")).unwrap();
+    profile.put("enable_extra_bridge_layer", "disabled");
+    let mut mesh = arch();
+    let base = slice(&mesh, &profile);
+    let params = [
+        ("bridge_angle", "40"),
+        ("bridge_line_width", "85%"),
+        ("bridge_density", "80%"),
+        ("relative_bridge_angle", "1"),
+        ("detect_overhang_wall", "0"),
+    ];
+    let mut range: orca_rust_core::mesh::LayerRange = "2,2.2,0.2".parse().unwrap();
+    for (key, value) in params {
+        range.options.insert(key.into(), value.into());
+    }
+    mesh.set_layer_ranges(vec![range]).unwrap();
+    let limited = slice(&mesh, &profile);
+    for (key, value) in params {
+        profile.put(key, value);
+    }
+    let full = slice(&arch(), &profile);
+    assert!(base.distance(Role::Overhang) > 0.);
+    assert_eq!(limited.distance(Role::Overhang), 0.);
+    assert!(limited.distance(Role::Bridge) > 0.);
+    assert!((full.distance(Role::Bridge) - limited.distance(Role::Bridge)).abs() < 1e-5);
+}
+
+#[test]
+fn second_external_bridge_extends_the_shell_over_air_only() {
+    let mut profile = Profile::from_json(include_str!("../examples/material.json")).unwrap();
+    profile.put("filament_shrink", "100%");
+    profile.put("filament_shrinkage_compensation_z", "100%");
+    let mesh = arch();
+    let base = slice(&mesh, &profile);
+    profile.put("enable_extra_bridge_layer", "external_bridge_only");
+    let extra = slice(&mesh, &profile);
+    let solid = |job: &Job, i: usize| {
+        job.layers()[i]
+            .moves
+            .iter()
+            .filter(|m| m.role == Role::Solid)
+            .map(|m| (m.from[0] - m.to[0]).hypot(m.from[1] - m.to[1]))
+            .sum::<f64>()
+    };
+    assert_eq!(solid(&base, 13), 0.);
+    assert!(solid(&extra, 13) > 180.);
+    assert_eq!(solid(&extra, 14), 0.);
+    assert_eq!(solid(&extra, 3), 0.);
+}
+
+#[test]
+fn second_internal_bridge_on_a_rotated_plate_keeps_a_single_span() {
+    let mut mesh = support::frame(2., 0., 16., None);
+    mesh.set_infill_volumes(vec![
+        bridge_volume([-1., 8.], &[("internal_bridge_speed", "14")]),
+        bridge_volume([8., 17.], &[("internal_bridge_speed", "27")]),
+    ])
+    .unwrap();
+    let mesh = mesh
+        .oriented(orca_rust_core::mesh::Pose {
+            instance_z: 30.,
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+    let mut profile = Profile::from_json(include_str!("../examples/material.json")).unwrap();
+    profile.put("filament_shrink", "100%");
+    profile.put("filament_shrinkage_compensation_z", "100%");
+    profile.put("enable_extra_bridge_layer", "apply_to_all");
+    let job = slice(&mesh, &profile);
+    for i in [7, 8] {
+        let layer = &job.layers()[i];
+        assert!(layer.moves.iter().any(|m| m.role == Role::InternalBridge));
+        assert!(layer.moves.len() < 1000);
+    }
+}
+
+fn shell_modifier(y: f64, options: &[(&str, &str)]) -> orca_rust_core::mesh::InfillVolume {
+    let edge = |z| vec![[-1., -1., z], [24., -1., z], [24., y, z], [-1., y, z]];
+    orca_rust_core::mesh::InfillVolume {
+        faces: support::loft(vec![edge(-0.2), edge(4.2)], [5., (y - 1.) * 0.5]),
+        options: options
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    }
+}
+
+#[test]
+fn clipping_the_terrace_before_expansion_turns_the_hole_into_an_outer_edge() {
+    let mut profile = ledge_profile();
+    for (key, value) in [
+        ("only_one_wall_top", "0"),
+        ("top_surface_expansion", "0"),
+        ("top_shell_layers", "2"),
+        ("sparse_infill_density", "20%"),
+    ] {
+        profile.put(key, value);
+    }
+    let mut mesh = terrace(4.);
+    let base = top_distance(&slice(&mesh, &profile), 9);
+    let mut length = |direction, margin| {
+        mesh.set_infill_volumes(vec![shell_modifier(
+            8.,
+            &[
+                ("top_surface_expansion", "1"),
+                ("top_surface_expansion_direction", direction),
+                ("top_surface_expansion_margin", margin),
+            ],
+        )])
+        .unwrap();
+        let job = slice(&mesh, &profile);
+        assert!(job.layers()[9].moves.iter().all(|m| m.role != Role::Solid));
+        top_distance(&job, 9)
+    };
+    let both = length("inward_and_outward", "0");
+    assert!(both > base + 5.);
+    assert!((both - length("outward", "0")).abs() < 0.001);
+    assert!((base - length("inward", "0")).abs() < 0.001);
+    assert!((base - length("outward", "8")).abs() < 0.001);
+}
+
+#[test]
+fn a_vertical_shell_modifier_reinforces_only_the_selected_end_of_a_slope() {
+    let mut profile = Profile::from_json(include_str!("../examples/vertical_shells.json")).unwrap();
+    profile.put("ensure_vertical_shell_thickness", "none");
+    let mut mesh = shell_ramp(0.2, false);
+    mesh.set_infill_volumes(vec![shell_modifier(
+        5.,
+        &[("ensure_vertical_shell_thickness", "ensure_all")],
+    )])
+    .unwrap();
+    let job = slice(&mesh, &profile);
+    let paths = job.layers()[8]
+        .moves
+        .iter()
+        .filter(|m| m.role == Role::Solid)
+        .collect::<Vec<_>>();
+    assert!(!paths.is_empty());
+    assert!(
+        paths
+            .iter()
+            .all(|m| m.from[1].min(m.to[1]) >= 10. && m.from[1].max(m.to[1]) <= 15.)
+    );
+}
+
+#[test]
+fn thin_projected_shells_follow_rotated_frames_and_open_arms() {
+    let mut profile = Profile::from_json(include_str!("../examples/vertical_shells.json")).unwrap();
+    for (key, v) in [
+        ("top_shell_layers", "3"),
+        ("bottom_shell_layers", "0"),
+        ("solid_infill_direction", "45"),
+        ("infill_direction", "45"),
+        ("infill_anchor_max", "0"),
+        ("ensure_vertical_shell_thickness", "ensure_all"),
+        ("seam_gap", "0%"),
+    ] {
+        profile.put(key, v);
+    }
+    let ring = |l: f64, h: f64, z: f64| vec![[l, l, z], [h, l, z], [h, h, z], [l, h, z]];
+    let mut base = support::from_faces(support::loft(
+        vec![ring(0., 16., 0.), ring(3., 13., 4.)],
+        [8., 8.],
+    ));
+    for sides in [4, 3] {
+        if sides == 3 {
+            base.set_infill_volumes(vec![shell_modifier(
+                8.,
+                &[("ensure_vertical_shell_thickness", "none")],
+            )])
+            .unwrap();
+        }
+        let mesh = base
+            .oriented(orca_rust_core::mesh::Pose {
+                instance_z: 30.,
+                ..Default::default()
+            })
+            .unwrap()
+            .unwrap();
+        for generator in ["classic", "arachne"] {
+            profile.put("wall_generator", generator);
+            let job = slice(&mesh, &profile);
+            for layer in &job.layers()[..13] {
+                let paths: Vec<_> = layer
+                    .moves
+                    .iter()
+                    .filter(|m| m.role == Role::Solid)
+                    .collect();
+                assert!(
+                    paths.len() <= sides + 24,
+                    "{generator} {sides} {}",
+                    paths.len()
+                );
+                let mut long = 0;
+                for m in paths {
+                    let (dx, dy) = (m.to[0] - m.from[0], m.to[1] - m.from[1]);
+                    if dx.hypot(dy) > 4. {
+                        long += 1;
+                        assert!((m.width - 0.38292).abs() < 0.001);
+                        let angle = dy.atan2(dx).to_degrees() - 30.;
+                        assert!((angle - (angle / 90.).round() * 90.).abs() < 0.01);
+                    }
+                }
+                assert_eq!(long, sides);
+            }
+        }
+    }
+}
+
+fn bore_roof(job: &Job) -> (usize, bool, bool) {
+    let moves = &job.layers()[6].moves;
+    let mut rows = moves
+        .iter()
+        .filter(|m| m.role == Role::Bridge && (m.from[1] - m.to[1]).abs() > 2.);
+    (
+        rows.clone().count(),
+        rows.any(|m| (m.from[0] - 18.).abs() < 1.5 && (m.from[1] - 18.) * (m.to[1] - 18.) < 0.),
+        moves.iter().any(|m| m.role == Role::Overhang),
+    )
+}
+
+#[test]
+fn local_counterbore_uses_only_the_roof_and_restores_the_pilot_walls() {
+    use orca_rust_core::mesh::{Model, Pose};
+    let mut profile = Profile::from_json(include_str!("../examples/counterbore.json")).unwrap();
+    let key = "counterbore_hole_bridging";
+    for generator in ["classic", "arachne"] {
+        profile.put("wall_generator", generator);
+        for (mode, rows, blocked) in [
+            ("partiallybridge", 15, false),
+            ("sacrificiallayer", 24, true),
+        ] {
+            let mut mesh = stepped_bore(1.5, 0.);
+            profile.put(key, "none");
+            let mut v = bridge_volume([-1., 17.], &[(key, mode)]);
+            for point in v.faces.iter_mut().flatten() {
+                point[2] = 1.2 + point[2] / 21.;
+            }
+            mesh.set_infill_volumes(vec![v]).unwrap();
+            let job = slice(&mesh, &profile);
+            assert_eq!(bore_roof(&job), (rows, blocked, false));
+            for layer in &job.layers()[7..] {
+                assert!(layer.moves.iter().all(|m| m.role != Role::Bridge));
+                assert!(layer.moves.iter().any(|m| m.role == Role::OuterWall
+                    && (m.from[0] - 18.).abs().max((m.from[1] - 18.).abs()) < 2.));
+            }
+            let bytes = mesh.to_3mf(Pose::default(), [18., 18.]).unwrap();
+            let restored = Model::from_3mf(&bytes).unwrap().mesh;
+            assert_eq!(restored.infill_volumes()[0].options[key], mode);
+            assert_eq!(
+                bore_roof(&slice(&restored, &profile)),
+                (rows, blocked, false)
+            );
+            mesh.set_infill_volumes(vec![]).unwrap();
+            mesh.set_layer_ranges(vec![format!("1.2,1.4,0.2,{key}={mode}").parse().unwrap()])
+                .unwrap();
+            assert_eq!(bore_roof(&slice(&mesh, &profile)), (rows, blocked, false));
+            mesh.set_layer_ranges(vec![format!("0,1.2,0.2,{key}={mode}").parse().unwrap()])
+                .unwrap();
+            assert!(bore_roof(&slice(&mesh, &profile)).2);
+        }
+    }
+}
+
+#[test]
+fn rounded_sacrificial_seat_supports_a_partial_internal_bridge() {
+    let mut profile = Profile::from_json(include_str!("../examples/counterbore.json")).unwrap();
+    profile.put("counterbore_hole_bridging", "none");
+    profile.put("sparse_infill_density", "15%");
+    profile.put("minimum_sparse_infill_area", "0");
+    profile.put("infill_anchor_max", "0");
+    profile.put("infill_direction", "45");
+    profile.put("solid_infill_direction", "45");
+    profile.put("top_shell_thickness", "0");
+    profile.put("bottom_shell_thickness", "0");
+    let mut mesh = stepped_bore(1.5, 0.);
+    for (generator, mode, reference) in [
+        ("classic", "sacrificiallayer", 0.),
+        ("arachne", "sacrificiallayer", 159.233),
+        ("arachne", "partiallybridge", 161.654),
+    ] {
+        profile.put("wall_generator", generator);
+        mesh.set_infill_volumes(vec![bridge_volume(
+            [-1., 8.],
+            &[
+                ("counterbore_hole_bridging", mode),
+                ("sparse_infill_density", "100%"),
+            ],
+        )])
+        .unwrap();
+        let job = slice(&mesh, &profile);
+        let bridges: Vec<_> = job.layers()[7]
+            .moves
+            .iter()
+            .filter(|m| m.extrude && m.role == Role::InternalBridge)
+            .collect();
+        assert!(job.layers()[6].moves.iter().any(|m| m.role == Role::Bridge));
+        assert!(job.layers()[7].moves.iter().any(|m| m.role == Role::Solid));
+        if reference == 0. {
+            assert!(bridges.is_empty());
+            continue;
+        }
+        // The reference spans the sparse half and lands just across the
+        // density cut. Reusing the seat as the upper opening loses 30 mm.
+        let mut length = 0.;
+        let mut min_y = f64::INFINITY;
+        for m in bridges {
+            length += (m.to[0] - m.from[0]).hypot(m.to[1] - m.from[1]);
+            for [x, y] in [m.from, m.to] {
+                min_y = min_y.min(y - 18.);
+                assert!((x - 18.).abs().max((y - 18.).abs()) > 4.);
+            }
+        }
+        assert!((length - reference).abs() < 3., "{mode} {length}");
+        assert!((-0.7..-0.4).contains(&min_y), "{mode} {min_y}");
+        assert!(
+            job.layers()[8]
+                .moves
+                .iter()
+                .all(|m| m.role != Role::InternalBridge)
+        );
+    }
+}
+
+#[test]
+fn local_counterbore_chooses_the_densest_compatible_region_and_honours_resets() {
+    let key = "counterbore_hole_bridging";
+    let mut p = Profile::from_json(include_str!("../examples/counterbore.json")).unwrap();
+    p.put(key, "none");
+    p.put("sparse_infill_density", "15%");
+    let mut mesh = stepped_bore(1.5, 0.);
+    let front = bridge_volume([-1., 8.], &[(key, "partiallybridge")]);
+    let rear = bridge_volume([8., 17.], &[(key, "sacrificiallayer")]);
+    mesh.set_infill_volumes(vec![front.clone()]).unwrap();
+    assert!(bore_roof(&slice(&mesh, &p)).2);
+    mesh.set_infill_volumes(vec![front.clone(), rear.clone()])
+        .unwrap();
+    assert_eq!(bore_roof(&slice(&mesh, &p)), (15, false, false));
+    let density = bridge_volume([8., 17.], &[("sparse_infill_density", "100%")]);
+    mesh.set_infill_volumes(vec![front, rear, density]).unwrap();
+    assert_eq!(bore_roof(&slice(&mesh, &p)), (32, false, false));
+    p.put(key, "sacrificiallayer");
+    mesh.set_infill_volumes(vec![bridge_volume([-1., 17.], &[(key, "none")])])
+        .unwrap();
+    assert!(bore_roof(&slice(&mesh, &p)).2);
+}
+
+#[test]
+fn local_extra_perimeters_follow_detection_and_the_first_unsupported_layer() {
+    let key = "extra_perimeters_on_overhangs";
+    let mut p = Profile::from_json(include_str!("../examples/overhangs.json")).unwrap();
+    for generator in ["classic", "arachne"] {
+        p.put("wall_generator", generator);
+        p.put(key, "0");
+        let mut mesh = cantilever();
+        let base = slice(&mesh, &p);
+        assert!(base.distance(Role::Bridge) > 0.);
+        mesh.set_layer_ranges(vec![format!("2,2.2,0.2,{key}=1").parse().unwrap()])
+            .unwrap();
+        let job = slice(&mesh, &p);
+        assert_eq!(job.distance(Role::Bridge), 0.);
+        let first = job.layers()[10].moves.iter().find(|m| m.extrude).unwrap();
+        assert_eq!(first.role, Role::Overhang);
+        assert!(first.from[0] < 14.);
+        mesh.set_infill_volumes(vec![bridge_volume([-1., 9.], &[(key, "0")])])
+            .unwrap();
+        assert!(
+            (slice(&mesh, &p).distance(Role::Bridge) - base.distance(Role::Bridge)).abs() < 0.001
+        );
+        mesh.set_layer_ranges(vec![]).unwrap();
+        mesh.set_infill_volumes(vec![
+            bridge_volume([-1., 4.], &[(key, "1")]),
+            bridge_volume([4., 9.], &[(key, "1")]),
+        ])
+        .unwrap();
+        assert!(
+            (slice(&mesh, &p).distance(Role::Overhang) - job.distance(Role::Overhang)).abs()
+                < 0.001
+        );
+        mesh.set_infill_volumes(vec![bridge_volume(
+            [-1., 9.],
+            &[(key, "1"), ("detect_overhang_wall", "0")],
+        )])
+        .unwrap();
+        let disabled = slice(&mesh, &p);
+        assert_eq!(disabled.distance(Role::Overhang), 0.);
+        assert!(disabled.distance(Role::Bridge) > 0.);
+    }
+}
+
+#[test]
+fn invalid_local_reinforcement_settings_leave_existing_choices_intact() {
+    let mut mesh = cantilever();
+    let valid = bridge_volume([-1., 9.], &[("extra_perimeters_on_overhangs", "1")]);
+    mesh.set_infill_volumes(vec![valid.clone()]).unwrap();
+    for (k, v) in [
+        ("counterbore_hole_bridging", "partial"),
+        ("extra_perimeters_on_overhangs", "2"),
+        ("make_overhang_printable", "sometimes"),
+    ] {
+        assert!(
+            mesh.set_infill_volumes(vec![bridge_volume([-1., 9.], &[(k, v)])])
+                .is_err()
+        );
+        let range = format!("2,2.2,0.2,{k}={v}").parse().unwrap();
+        assert!(mesh.set_layer_ranges(vec![range]).is_err());
+        assert_eq!(mesh.infill_volumes(), std::slice::from_ref(&valid));
+        assert!(mesh.layer_ranges().is_empty());
+    }
+}
+
+fn outer_perimeter(job: &Job, i: usize) -> f64 {
+    job.layers()[i]
+        .moves
+        .iter()
+        .filter(|m| m.extrude && m.role == Role::OuterWall)
+        .map(|m| (m.from[0] - m.to[0]).hypot(m.from[1] - m.to[1]))
+        .sum()
+}
+
+#[test]
+fn local_taper_needs_two_enabled_sections_and_stops_at_the_range_boundary() {
+    let key = "make_overhang_printable";
+    let p = Profile::from_json(
+        r#"{"wall_generator":"classic","detect_overhang_wall":0,"seam_gap":"0%"}"#,
+    )
+    .unwrap();
+    let mut mesh = cantilever();
+    let check = |job: &Job, i, expected: f64| {
+        let mm = outer_perimeter(job, i);
+        assert!(
+            (mm - expected).abs() < 0.001,
+            "layer {i}: {mm} vs {expected}"
+        );
+    };
+    mesh.set_layer_ranges(vec![format!("2,2.2,0.2,{key}=1").parse().unwrap()])
+        .unwrap();
+    check(&slice(&mesh, &p), 9, 22.4);
+    mesh.set_layer_ranges(vec![format!("1.8,2.2,0.2,{key}=true").parse().unwrap()])
+        .unwrap();
+    let short = slice(&mesh, &p);
+    check(&short, 9, 45.829);
+    check(&short, 8, 22.4);
+    mesh.set_infill_volumes(vec![bridge_volume([-1., 9.], &[(key, "false")])])
+        .unwrap();
+    check(&slice(&mesh, &p), 9, 22.4);
+}
+
+#[test]
+fn local_taper_clips_after_offset_and_resolves_overlapping_modifiers() {
+    let key = "make_overhang_printable";
+    let mut p = Profile::from_json(r#"{"detect_overhang_wall":0,"seam_gap":"0%"}"#).unwrap();
+    for mode in ["classic", "arachne"] {
+        p.put("wall_generator", mode);
+        let mut mesh = cantilever();
+        p.put(key, "1");
+        let all = slice(&mesh, &p);
+        p.put(key, "0");
+        let first = bridge_volume([-1., 4.], &[(key, "1")]);
+        let second = bridge_volume([4., 9.], &[(key, "1")]);
+        mesh.set_infill_volumes(vec![first.clone(), second])
+            .unwrap();
+        let split = slice(&mesh, &p);
+        for i in 0..10 {
+            assert!((outer_perimeter(&all, i) - outer_perimeter(&split, i)).abs() < 0.001);
+        }
+        mesh.set_infill_volumes(vec![first]).unwrap();
+        let half = slice(&mesh, &p);
+        assert!((outer_perimeter(&half, 0) - 22.4).abs() < 0.001);
+        assert!(outer_perimeter(&half, 9) > 45.5);
+        mesh.set_infill_volumes(vec![
+            bridge_volume([-1., 9.], &[(key, "1")]),
+            bridge_volume([4., 9.], &[(key, "0")]),
+        ])
+        .unwrap();
+        assert_eq!(slice(&mesh, &p).simulation_gcode(), half.simulation_gcode());
+        p.put(key, "1");
+        mesh.set_infill_volumes(vec![bridge_volume([4., 9.], &[(key, "0")])])
+            .unwrap();
+        assert_eq!(slice(&mesh, &p).simulation_gcode(), half.simulation_gcode());
+    }
+}
+
+#[test]
+fn thin_projected_branches_distribute_the_pair_without_an_extra_center_line() {
+    let p = Profile::from_json(include_str!("../examples/local-conical.json")).unwrap();
+    for mut mesh in [cantilever(), arch()] {
+        mesh.set_infill_volumes(vec![bridge_volume(
+            [-1., 4.],
+            &[("make_overhang_printable", "1")],
+        )])
+        .unwrap();
+        let job = slice(&mesh, &p);
+        let moves = &job.layers()[4].moves;
+        let long = |m: &&orca_rust_core::job::Move| m.extrude && (m.to[0] - m.from[0]).abs() > 9.;
+        let runs: Vec<_> = moves.iter().filter(long).collect();
+        assert_eq!(runs.len(), 2);
+        for m in runs {
+            assert_eq!(m.role, Role::OuterWall);
+            assert!((m.width - 0.4296).abs() < 0.002, "{}", m.width);
+        }
+        let narrow = &job.layers()[3].moves;
+        assert!(narrow.iter().any(|m| m.role == Role::OuterWall
+            && m.extrude
+            && (m.to[1] - m.from[1]).abs() > 0.08
+            && (m.to[0] - m.from[0]).abs() > 0.13));
+    }
+}
+
+#[test]
+fn classic_branch_gaps_reach_the_pillar_and_obey_the_length_filter() {
+    for (mut mesh, lengths) in [
+        (cantilever(), [10.2868, 10.8579]),
+        (arch(), [12.8, 13.5571]),
+    ] {
+        let mut p = Profile::from_json(include_str!("../examples/local-conical.json")).unwrap();
+        p.put("wall_generator", "classic");
+        mesh.set_infill_volumes(vec![bridge_volume(
+            [-1., 4.],
+            &[("make_overhang_printable", "1")],
+        )])
+        .unwrap();
+        let job = slice(&mesh, &p);
+        for (i, len, width) in [(4, lengths[0], 0.1021), (6, lengths[1], 0.48715)] {
+            let paths: Vec<_> = job.layers()[i]
+                .moves
+                .iter()
+                .filter(|m| m.extrude && m.role == Role::Gap)
+                .collect();
+            assert_eq!(paths.len(), 1, "{i}");
+            assert!(((paths[0].to[0] - paths[0].from[0]).abs() - len).abs() < 0.001);
+            assert!((paths[0].width - width).abs() < 0.001);
+        }
+        p.put("filter_out_gap_fill", "14");
+        assert_eq!(slice(&mesh, &p).distance(Role::Gap), 0.);
+    }
+}
+
+#[test]
+fn short_diagonals_beside_a_square_bore_switch_to_nested_solid_paths() {
+    let mesh = stepped_bore(1.5, 0.);
+    let mut profile = Profile::from_json(include_str!("../examples/counterbore.json")).unwrap();
+    profile.put("solid_infill_direction", "45");
+    profile.put("seam_gap", "0%");
+    for generator in ["classic", "arachne"] {
+        profile.put("wall_generator", generator);
+        for enabled in [false, true] {
+            profile.put(
+                "detect_narrow_internal_solid_infill",
+                if enabled { "1" } else { "0" },
+            );
+            let job = slice(&mesh, &profile);
+            for layer in &job.layers()[1..6] {
+                let mut beside = false;
+                let mut diagonal = false;
+                let mut filament = 0.;
+                for m in layer
+                    .moves
+                    .iter()
+                    .filter(|m| m.role == Role::Solid && m.extrude)
+                {
+                    let dx = (m.to[0] - m.from[0]).abs();
+                    let dy = (m.to[1] - m.from[1]).abs();
+                    beside |= dx.max(dy) > 4. && dx.min(dy) < 0.001;
+                    diagonal |= (dx - dy).abs() < 0.001 && dx > 2.;
+                    for t in [0., 0.5, 1.] {
+                        let radius = |i: usize| (m.from[i] * (1. - t) + m.to[i] * t - 18.).abs();
+                        assert!(radius(0).max(radius(1)) > 4.5);
+                    }
+                    filament +=
+                        dx.hypot(dy) * 0.2 * (m.width - 0.2 * (1. - std::f64::consts::FRAC_PI_4))
+                            / (std::f64::consts::PI * 0.875_f64.powi(2));
+                }
+                assert_eq!(beside, enabled, "{generator} {filament}");
+                assert!(diagonal);
+                if enabled {
+                    assert!((filament - 10.06).abs() < 0.3, "{generator} {filament}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_frame_survives_rounding_and_leaves_long_diagonals_on_a_wide_frame() {
+    let mut profile = Profile::from_json(include_str!("../examples/counterbore.json")).unwrap();
+    profile.put("solid_infill_direction", "45");
+    profile.put("seam_gap", "0%");
+    for thickness in [4.1, 5.25] {
+        let mesh = support::frame(1., 0., 20., Some((thickness, 20. - thickness)));
+        let job = slice(&mesh, &profile);
+        for layer in &job.layers()[1..4] {
+            let mut arm = false;
+            let mut dot = false;
+            for m in layer
+                .moves
+                .iter()
+                .filter(|m| m.extrude && m.role == Role::Solid)
+            {
+                let [x, y] = std::array::from_fn(|i| (m.to[i] - m.from[i]).abs());
+                assert!(x.hypot(y) > 0.0001, "{m:?}");
+                arm |= x.min(y) < 0.001 && x.max(y) > 4.;
+                dot |= x.hypot(y) < 0.1 && m.width > 0.42;
+            }
+            assert!(dot);
+            assert_eq!(arm, thickness == 4.1);
+        }
+    }
+}
+
+#[test]
+fn narrow_diagonal_bends_share_the_extra_width_on_both_axes() {
+    let mut profile = Profile::from_json(include_str!("../examples/counterbore.json")).unwrap();
+    profile.put("seam_gap", "0%");
+    profile.put("top_shell_layers", "0");
+    profile.put("bottom_shell_layers", "0");
+    for angle in [0_f64, 30., 33.] {
+        profile.put("solid_infill_direction", &(45. + angle).to_string());
+        let (sin, cos) = angle.to_radians().sin_cos();
+        for (thickness, expected) in [
+            (3.97, 0.537),
+            (4., 0.550),
+            (4.01, 0.537),
+            (4.1, 0.537),
+            (4.2, 0.586),
+        ] {
+            let frame = support::frame(1., 0., 16., Some((thickness, 16. - thickness)));
+            let mesh = support::from_faces(
+                frame
+                    .triangles()
+                    .iter()
+                    .map(|t| t.map(|[x, y, z]| [x * cos - y * sin, y * cos + x * sin, z]))
+                    .collect(),
+            );
+            let job = slice(&mesh, &profile);
+            assert_eq!(job.layers().len(), 5);
+            for (i, layer) in job.layers().iter().enumerate() {
+                let peak = layer
+                    .moves
+                    .iter()
+                    .filter(|m| m.extrude && m.role == Role::Solid)
+                    .map(|m| m.width)
+                    .fold(0., f64::max);
+                assert!(
+                    (peak - expected).abs() < 0.002,
+                    "{thickness} {angle} {i} {peak}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn short_diagonals_turn_into_variable_width_loops_on_a_uniform_elbow() {
+    use orca_rust_core::profile::PresetLibrary;
+    let library = PresetLibrary::bambu_a1().unwrap();
+    let mut selection = Profile::default();
+    selection.put("printer_variant", "0.6");
+    // OrcaSlicer 2.5.4 model deposition on layers two and three.
+    // The bend widens four beads, adds a central dot, or joins two
+    // five-bead runs as the available span grows relative to pitch.
+    for (name, height, arm, beads, reference) in [
+        ("0.18mm Fine", 0.18, 4.65, 4, [3.489, 3.389]),
+        ("0.30mm Standard", 0.30, 5., 4, [6.711, 6.434]),
+        ("0.42mm Extra Draft", 0.42, 5., 5, [9.399, 9.241]),
+    ] {
+        selection.put("print_settings_id", &format!("{name} @BBL A1 0.6 nozzle"));
+        let mut profile = library.resolve(&selection).unwrap();
+        for angle in [0_f64, 30., 90.] {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            profile.put("solid_infill_direction", &(45. + angle).to_string());
+            let mesh = arm_bracket(false, angle, arm);
+            for enabled in [false, true] {
+                profile.put(
+                    "detect_narrow_internal_solid_infill",
+                    if enabled { "1" } else { "0" },
+                );
+                let mut s = Settings {
+                    volume: Volume {
+                        x: 256.,
+                        y: 256.,
+                        z: 256.,
+                    },
+                    position: [80., 80.],
+                    height: 0.2,
+                    width: 0.4,
+                };
+                let (mut process, mut walls) = (Process::default(), WallSettings::default());
+                let (motion, _) = profile.apply(&mut s, &mut process, &mut walls).unwrap();
+                let job = Job::prepare_profile(&mesh, s, process, walls, motion).unwrap();
+                for (idx, expected) in [(1, reference[0]), (2, reference[1])] {
+                    let (mut along, mut across, mut diagonal, mut volume) = (0, 0, 0, 0.);
+                    for m in job.layers()[idx]
+                        .moves
+                        .iter()
+                        .filter(|m| m.extrude && m.role == Role::Solid)
+                    {
+                        let x = m.to[0] - m.from[0];
+                        let y = m.to[1] - m.from[1];
+                        let (u, v) = ((x * cos + y * sin).abs(), (y * cos - x * sin).abs());
+                        assert!(u.hypot(v) > 0.0001);
+                        along += usize::from(u > 4. && v < 0.001);
+                        across += usize::from(v > 4. && u < 0.001);
+                        diagonal += usize::from(u > 2. && (u - v).abs() < 0.001);
+                        volume += u.hypot(v)
+                            * height
+                            * (m.width - height * (1. - std::f64::consts::FRAC_PI_4));
+                    }
+                    let filament = volume * 0.98 / (std::f64::consts::PI * 0.875_f64.powi(2));
+                    assert_eq!(
+                        along == beads && across == beads,
+                        enabled,
+                        "{name} {angle} {idx} {filament} {along} {across}"
+                    );
+                    if enabled {
+                        assert_eq!(diagonal > 0, idx == 1);
+                        assert!(
+                            (filament - expected).abs() < 0.09,
+                            "{name} {angle} {idx} {filament} {along} {across}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sloped_a1_shell_keeps_a_solid_rim_and_a_single_sparse_core() {
+    let mesh = Mesh::from_stl(include_bytes!("../fixtures/slope.stl")).unwrap();
+    let library = orca_rust_core::profile::PresetLibrary::bambu_a1().unwrap();
+    // Model-only filament in each mixed layer from OrcaSlicer 2.5.4.
+    for (nozzle, height, reference) in [
+        (
+            "0.6",
+            0.42,
+            &[
+                (2.6931, 2.7541),
+                (2.5465, 2.6083),
+                (2.3999, 2.4625),
+                (2.2533, 2.3167),
+            ][..],
+        ),
+        ("0.8", 0.56, &[(3.9185, 4.0338)][..]),
+    ] {
+        let mut selection = Profile::default();
+        selection.put("printer_variant", nozzle);
+        selection.put(
+            "print_settings_id",
+            &format!("{height}mm Extra Draft @BBL A1 {nozzle} nozzle"),
+        );
+        let profile = library.resolve(&selection).unwrap();
+        let mut settings = Settings {
+            volume: Volume {
+                x: 256.,
+                y: 256.,
+                z: 256.,
+            },
+            position: [128., 128.],
+            height: 0.2,
+            width: 0.4,
+        };
+        let (mut process, mut walls) = (Process::default(), WallSettings::default());
+        let (motion, _) = profile
+            .apply(&mut settings, &mut process, &mut walls)
+            .unwrap();
+        let job = Job::prepare_profile(&mesh, settings, process, walls, motion).unwrap();
+        for (i, &(solid, sparse)) in reference.iter().enumerate() {
+            let layer = &job.layers()[i + 3];
+            for (role, expected) in [(Role::Solid, solid), (Role::Sparse, sparse)] {
+                let paths = layer.moves.iter().filter(|m| m.extrude && m.role == role);
+                let mut filament = 0.;
+                for m in paths {
+                    let distance = (m.to[0] - m.from[0]).hypot(m.to[1] - m.from[1]);
+                    let area = height * (m.width - height * (1. - std::f64::consts::FRAC_PI_4));
+                    filament += distance * area * 0.98 / (std::f64::consts::PI * 0.875_f64.powi(2));
+                }
+                assert!(
+                    (filament - expected).abs() < 0.04,
+                    "{nozzle} {i} {role:?} {filament}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn diagonal_solid_splits_both_square_tips_before_adjusting_line_width() {
+    let mesh = Mesh::from_stl(include_bytes!("../fixtures/cube.stl")).unwrap();
+    let library = orca_rust_core::profile::PresetLibrary::bambu_a1().unwrap();
+    let mut selection = Profile::default();
+    for (nozzle, name, height, expected) in [
+        ("0.8", "0.48mm Draft", 0.48, 4.5718),
+        ("0.8", "0.56mm Extra Draft", 0.56, 5.3522),
+        ("0.2", "0.06mm Fine", 0.06, 0.9788),
+    ] {
+        selection.put("printer_variant", nozzle);
+        selection.put(
+            "print_settings_id",
+            &format!("{name} @BBL A1 {nozzle} nozzle"),
+        );
+        let mut profile = library.resolve(&selection).unwrap();
+        let fine = nozzle == "0.2";
+        for (enabled, gap) in [(false, "10%"), (true, "10%"), (true, "100%")] {
+            if fine && (!enabled || gap == "100%") {
+                continue;
+            }
+            profile.put("seam_gap", gap);
+            profile.put(
+                "detect_narrow_internal_solid_infill",
+                if enabled { "1" } else { "0" },
+            );
+            let mut s = Settings {
+                volume: Volume {
+                    x: 256.,
+                    y: 256.,
+                    z: 256.,
+                },
+                position: [128., 128.],
+                height: 0.2,
+                width: 0.4,
+            };
+            let (mut process, mut walls) = (Process::default(), WallSettings::default());
+            let (motion, _) = profile.apply(&mut s, &mut process, &mut walls).unwrap();
+            let job = Job::prepare_profile(&mesh, s, process, walls, motion).unwrap();
+            for layer in &job.layers()[1..3] {
+                let mut filament = 0.;
+                let mut paths = 0;
+                let mut last = None;
+                let mut rows = 0;
+                for m in layer
+                    .moves
+                    .iter()
+                    .filter(|m| m.extrude && m.role == Role::Solid)
+                {
+                    paths += usize::from(last != Some(m.from));
+                    last = Some(m.to);
+                    let x = (m.to[0] - m.from[0]).abs();
+                    let y = (m.to[1] - m.from[1]).abs();
+                    if !fine && x > 0.8 && (x - y).abs() < 0.001 {
+                        rows += 1;
+                        if enabled {
+                            if gap == "10%" {
+                                assert_eq!(paths, 2);
+                            }
+                            assert!((m.width - 0.82).abs() < 0.0001, "{name} {}", m.width);
+                        }
+                    }
+                    filament += x.hypot(y)
+                        * height
+                        * (m.width - height * (1. - std::f64::consts::FRAC_PI_4))
+                        * 0.98
+                        / (std::f64::consts::PI * 0.875_f64.powi(2));
+                }
+                assert_eq!(
+                    paths,
+                    if fine {
+                        8
+                    } else if enabled && gap == "10%" {
+                        3
+                    } else {
+                        1
+                    },
+                    "{name} {filament}"
+                );
+                if enabled {
+                    if !fine {
+                        assert_eq!(rows, 7);
+                    }
+                    if gap == "10%" {
+                        assert!((filament - expected).abs() < 0.003, "{name} {filament}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn minimum_sparse_area_uses_the_overlap_of_each_layer() {
+    // At 15% overlap the Arachne core measures just over 54 mm².
+    // The exposed faces use 25% even with both shells disabled.
+    for (mode, overlap, limit, expected) in [
+        ("arachne", "15%", 54.02, "ssssssssss"),
+        ("arachne", "15%", 54.42, "aBddddddds"),
+        ("arachne", "35%", 55.14, "dsssssssaB"),
+        ("classic", "15%", 53.79, "ssssssssss"),
+        ("classic", "15%", 54.39, "aBddddddds"),
+    ] {
+        let options = serde_json::json!({
+            "wall_generator":mode, "wall_loops":1, "initial_layer_line_width":0.4,
+            "top_shell_layers":0,"bottom_shell_layers":0,
+            "top_shell_thickness":0,"bottom_shell_thickness":0,
+            "sparse_infill_pattern":"rectilinear","sparse_infill_density":"20%",
+            "infill_direction":0, "solid_infill_direction":0, "infill_anchor_max":0,
+            "minimum_sparse_infill_area":limit, "infill_wall_overlap":overlap,
+            "top_bottom_infill_wall_overlap":"25%"
+        });
+        let job = slice(
+            &stock(2., false),
+            &Profile::from_json(&options.to_string()).unwrap(),
+        );
+        let roles: String = job
+            .layers()
+            .iter()
+            .map(|layer| {
+                let has = |role| layer.moves.iter().any(|m| m.extrude && m.role == role);
+                match (
+                    has(Role::Sparse),
+                    has(Role::Solid),
+                    has(Role::InternalBridge),
+                ) {
+                    (true, false, false) => 's',
+                    (true, true, false) => 'a',
+                    (false, true, false) => 'd',
+                    (false, false, true) => 'B',
+                    other => panic!("unexpected infill {other:?}"),
+                }
+            })
+            .collect();
+        assert_eq!(roles, expected, "{mode} {overlap} {limit}");
+    }
+}
+
+#[test]
+fn full_roof_selects_a_normal_from_the_untrimmed_crossed_rows() {
+    // Longest internal bridge stroke for the 8 mm cube, OrcaSlicer 2.5.4.
+    for generator in ["classic", "arachne"] {
+        for (pattern, angle, density, expected) in [
+            ("grid", "45", "30%", 135_f64),
+            ("triangles", "0", "20%", 150.),
+            ("cubic", "30", "15%", 120.),
+            ("tri-hexagon", "30", "15%", 60.),
+        ] {
+            let mut profile = sparse_roof("limited");
+            for (key, value) in [
+                ("wall_generator", generator),
+                ("wall_loops", "1"),
+                ("top_shell_layers", "3"),
+                ("bottom_shell_layers", "3"),
+                ("minimum_sparse_infill_area", "0"),
+                ("top_shell_thickness", "0"),
+                ("bottom_shell_thickness", "0"),
+                ("sparse_infill_pattern", pattern),
+                ("infill_direction", angle),
+                ("sparse_infill_density", density),
+                ("infill_anchor_max", "0"),
+            ] {
+                profile.put(key, value);
+            }
+            let job = slice(&stock(2., false), &profile);
+            let actual = longest_bridge_angle(&job);
+            assert!(
+                (actual - expected).abs() < 0.01,
+                "{pattern} {generator} {actual}"
+            );
+        }
+    }
+}
+
+fn longest_bridge_angle(job: &Job) -> f64 {
+    let (dx, dy) = job
+        .layers()
+        .iter()
+        .flat_map(|l| &l.moves)
+        .filter(|m| m.extrude && m.role == Role::InternalBridge)
+        .map(|m| (m.to[0] - m.from[0], m.to[1] - m.from[1]))
+        .max_by(|a, b| a.0.hypot(a.1).total_cmp(&b.0.hypot(b.1)))
+        .unwrap();
+    dy.atan2(dx).to_degrees().rem_euclid(180.)
+}
+
+#[test]
+fn grid_bridge_direction_on_a1_presets_matches_the_supporting_chords() {
+    let mesh = Mesh::from_stl(include_bytes!("../fixtures/cube.stl")).unwrap();
+    let library = orca_rust_core::profile::PresetLibrary::bambu_a1().unwrap();
+    // OrcaSlicer 2.5.4. The small nozzle leaves two more diagonal
+    // chords in each family, changing which ends support the bridge.
+    for (nozzle, name, expected) in [
+        ("0.2", "0.06mm Fine", 45.),
+        ("0.2", "0.08mm Optimal", 45.),
+        ("0.2", "0.10mm Standard", 45.),
+        ("0.2", "0.12mm Draft", 45.),
+        ("0.2", "0.14mm Extra Draft", 45.),
+        ("0.4", "0.20mm Standard", 135.),
+        ("0.6", "0.18mm Fine", 135.),
+    ] {
+        let mut selection = Profile::default();
+        selection.put("printer_variant", nozzle);
+        let suffix = if nozzle == "0.4" {
+            String::new()
+        } else {
+            format!(" {nozzle} nozzle")
+        };
+        selection.put("print_settings_id", &format!("{name} @BBL A1{suffix}"));
+        let profile = library.resolve(&selection).unwrap();
+        let mut settings = Settings {
+            volume: Volume {
+                x: 256.,
+                y: 256.,
+                z: 256.,
+            },
+            position: [128., 128.],
+            height: 0.2,
+            width: 0.4,
+        };
+        let (mut process, mut walls) = (Process::default(), WallSettings::default());
+        let (motion, _) = profile
+            .apply(&mut settings, &mut process, &mut walls)
+            .unwrap();
+        let job = Job::prepare_profile(&mesh, settings, process, walls, motion).unwrap();
+        let angle = longest_bridge_angle(&job);
+        assert!((angle - expected).abs() < 0.01, "{nozzle} {name} {angle}");
+    }
+}
+
+fn a1_solid_strip(nozzle: &str, arm: f64, bend: bool, angle: f64, enabled: bool, gap: &str) -> Job {
+    a1_strip_with_raft(nozzle, arm, bend, angle, enabled, gap, 0)
+}
+
+fn a1_strip_with_raft(
+    nozzle: &str,
+    arm: f64,
+    bend: bool,
+    angle: f64,
+    enabled: bool,
+    gap: &str,
+    raft: usize,
+) -> Job {
+    let mut outline = vec![(0., 0.), (22., 0.), (22., arm)];
+    if bend {
+        outline.extend([(arm, arm), (arm, 10.), (0., 10.)]);
+    } else {
+        outline.push((0., arm));
+    }
+    a1_prism(
+        nozzle,
+        &outline,
+        angle,
+        raft,
+        &[
+            (
+                "detect_narrow_internal_solid_infill",
+                if enabled { "1" } else { "0" },
+            ),
+            ("seam_gap", gap),
+        ],
+    )
+}
+
+fn a1_prism(
+    nozzle: &str,
+    outline: &[(f64, f64)],
+    angle: f64,
+    raft: usize,
+    overrides: &[(&str, &str)],
+) -> Job {
+    let height = 0.5 * nozzle.parse::<f64>().unwrap();
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let rotate = |x: f64, y: f64| [110. + x * cos - y * sin, 110. + x * sin + y * cos];
+    let section = |z| {
+        outline
+            .iter()
+            .map(|&(x, y)| {
+                let [x, y] = rotate(x, y);
+                [x, y, z]
+            })
+            .collect()
+    };
+    let mesh = support::from_faces(support::loft(
+        vec![section(0.), section(20. * height)],
+        rotate(1., 1.),
+    ));
+    let library = orca_rust_core::profile::PresetLibrary::bambu_a1().unwrap();
+    let mut selection = Profile::default();
+    selection.put("printer_variant", nozzle);
+    let suffix = if nozzle == "0.4" {
+        String::new()
+    } else {
+        format!(" {nozzle} nozzle")
+    };
+    selection.put(
+        "print_settings_id",
+        &format!("{height:.2}mm Standard @BBL A1{suffix}"),
+    );
+    let mut profile = library.resolve(&selection).unwrap();
+    if raft != 0 {
+        profile.put("support_type", "normal(auto)");
+        profile.put("raft_layers", &raft.to_string());
+    }
+    for &(key, value) in overrides {
+        profile.put(key, value);
+    }
+    let mut s = Settings {
+        volume: Volume {
+            x: 256.,
+            y: 256.,
+            z: 256.,
+        },
+        position: [0., 0.],
+        height: 0.2,
+        width: 0.4,
+    };
+    let (mut process, mut walls) = (Process::default(), WallSettings::default());
+    let (motion, _) = profile.apply(&mut s, &mut process, &mut walls).unwrap();
+    Job::prepare_profile(&mesh, s, process, walls, motion).unwrap()
+}
+
+#[test]
+fn rotated_a1_roofs_use_the_supporting_grid_for_internal_bridges() {
+    // Measured on 32 x 24 mm plates in OrcaSlicer 2.5.4. Rotating the
+    // plate or changing the pitch can switch the dominant family of rows.
+    let plate = [(-16., -12.), (16., -12.), (16., 12.), (-16., 12.)];
+    for (nozzle, turn, expected) in [
+        ("0.2", 33., 135.),
+        ("0.2", 135., 45.),
+        ("0.4", 45., 135.),
+        ("0.6", 33., 45.),
+        ("0.6", 45., 135.),
+        ("0.8", 45., 45.),
+        ("0.8", 135., 135.),
+    ] {
+        let job = a1_prism(nozzle, &plate, turn, 0, &[]);
+        let angle = longest_bridge_angle(&job);
+        assert!((angle - expected).abs() < 0.01, "{nozzle} {turn} {angle}");
+    }
+}
+
+#[test]
+fn narrow_a1_strip_keeps_the_same_pair_after_rotation_and_shell_clipping() {
+    for (nozzle, arm, width) in [("0.2", 1.9803, 0.185265), ("0.6", 3.3324, 0.52277)] {
+        for bend in [false, true] {
+            for angle in [0., 33., 90.] {
+                let job = a1_solid_strip(nozzle, arm, bend, angle, true, "10%");
+                for index in if nozzle == "0.2" {
+                    &[1, 2, 5, 6, 11, 18][..]
+                } else {
+                    &[1, 2, 17, 18][..]
+                } {
+                    let lines: Vec<_> = job.layers()[*index]
+                        .moves
+                        .iter()
+                        .filter(|m| m.extrude && m.role == Role::Solid)
+                        .collect();
+                    assert!(
+                        (4..=8).contains(&lines.len()),
+                        "{nozzle} {bend} {angle} {index} {}",
+                        lines.len()
+                    );
+                    assert!(lines.iter().all(|m| (m.width - width).abs() < 0.0001));
+                    assert!(lines.windows(2).all(|p| p[0].to == p[1].from));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_a1_strip_single_line_respects_the_caps_and_seam_gap() {
+    for angle in [0., 33., 90.] {
+        for (gap, cut) in [("0%", 0.), ("10%", 0.08), ("50%", 0.4)] {
+            let job = a1_solid_strip("0.8", 4.4055, false, angle, true, gap);
+            for index in [1, 2, 17, 18] {
+                let lines: Vec<_> = job.layers()[index]
+                    .moves
+                    .iter()
+                    .filter(|m| m.extrude && m.role == Role::Solid)
+                    .collect();
+                assert_eq!(lines.len(), 1);
+                let m = lines[0];
+                assert!((m.width - 1.29719).abs() < 0.0001);
+                let len = (m.to[0] - m.from[0]).hypot(m.to[1] - m.from[1]);
+                assert!((len - (22. - 4.4055 - cut)).abs() < 0.0001);
+            }
+        }
+    }
+    let raster = a1_solid_strip("0.8", 4.4055, false, 33., false, "10%");
+    assert!(
+        raster.layers()[1]
+            .moves
+            .iter()
+            .filter(|m| m.extrude && m.role == Role::Solid)
+            .count()
+            > 10
+    );
+}
+
+#[test]
+fn narrow_a1_elbow_keeps_a_continuous_bend_near_the_split_threshold() {
+    for (nozzle, arm, width) in [
+        ("0.2", 1.9743, 0.18226),
+        ("0.6", 3.3157, 0.96446),
+        ("0.8", 4.3835, 1.27518),
+    ] {
+        for angle in [13., 45., 73.] {
+            let job = a1_solid_strip(nozzle, arm, true, angle, true, "10%");
+            for index in [1, 2, 17, 18] {
+                let lines: Vec<_> = job.layers()[index]
+                    .moves
+                    .iter()
+                    .filter(|m| m.extrude && m.role == Role::Solid)
+                    .collect();
+                assert!(
+                    (4..=16).contains(&lines.len()),
+                    "{nozzle} {angle} {index} {}",
+                    lines.len()
+                );
+                assert!(lines.windows(2).all(|p| p[0].to == p[1].from));
+                let long: Vec<_> = lines
+                    .iter()
+                    .filter(|m| (m.to[0] - m.from[0]).hypot(m.to[1] - m.from[1]) > 4.)
+                    .collect();
+                assert_eq!(long.len(), if nozzle == "0.2" { 4 } else { 2 });
+                // The last straight segment shares its flow with the
+                // final step of the variable-width corner ramp.
+                assert!((long[0].width - width).abs() < 0.0001);
+                assert!(long.iter().all(|m| (m.width - width).abs() < 0.001));
+                if nozzle != "0.2" {
+                    assert!(lines.iter().any(|m| m.width > width * 1.1));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_a1_grid_stitches_preserve_the_direction_of_both_strokes() {
+    // At 33 degrees the two nearest tips are both starts or both ends.
+    // Joining either pair would require reversing one of the strokes.
+    let job = a1_solid_strip("0.8", 4.4055, false, 33., true, "10%");
+    for i in [3, 4, 9, 10] {
+        let moves = plane_moves(&job, i, Role::Sparse);
+        assert_eq!(moves.len(), 4);
+        assert_eq!(moves.windows(2).filter(|m| m[0].1 != m[1].0).count(), 1);
+        assert!((sparse_length(&job, i) - 5.455).abs() < 0.003);
+        for (a, b) in moves {
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            if (dx.abs() - dy.abs()).abs() < 1e-5 {
+                assert_eq!(dy > 0., i % 2 == 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_a1_grid_bend_retains_the_full_anchor_around_the_end_cap() {
+    let job = a1_solid_strip("0.6", 3.3713, true, 45., true, "10%");
+    for i in [3, 4, 9, 10] {
+        let distance = sparse_length(&job, i);
+        assert!((distance - 25.443).abs() < 0.004, "{i} {distance}");
+        let moves = plane_moves(&job, i, Role::Sparse);
+        assert!(moves.iter().any(|(a, b)| {
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            dx > 5. && dy > 5. && i % 2 == 1 || dx < -5. && dy < -5. && i % 2 == 0
+        }));
+    }
+}
+
+#[test]
+fn narrow_a1_grid_anchor_keeps_the_correct_side_at_a_tie() {
+    for (width, angle, expected) in [
+        (3.4713, 45., 24.1965),
+        (3.5824, 39., 25.2439),
+        (3.7769, 51., 24.6103),
+    ] {
+        let job = a1_solid_strip("0.6", width, true, angle, true, "10%");
+        for i in [3, 4] {
+            let distance = sparse_length(&job, i);
+            assert!(
+                (distance - expected).abs() < 0.004,
+                "{width} {angle} {distance}"
+            );
+        }
+    }
+}
+
+#[test]
+fn centered_a1_grid_rounds_one_corner_and_reverses_as_a_chain() {
+    // OrcaSlicer 2.5.4, A1 Standard. Three rows in each direction
+    // share the upper corner instead of requiring a second travel.
+    let plate = [(-20., -20.), (20., -20.), (20., 20.), (-20., 20.)];
+    for turn in [45., 135.] {
+        let limits = if turn == 45. {
+            &[][..]
+        } else {
+            &[("infill_anchor_max", "2400%")]
+        };
+        let job = a1_prism("0.8", &plate, turn, 0, limits);
+        for layer in 3..16 {
+            let path = plane_moves(&job, layer, Role::Sparse);
+            assert!(path.windows(2).all(|p| p[0].1 == p[1].0));
+            assert!((sparse_length(&job, layer) - 279.491).abs() < 0.005);
+            assert!(path.iter().any(|(a, _)| a[1] > 135.66));
+            assert_eq!(path[0].0[0] > 110., layer % 2 == 1);
+        }
+        // The last sparse pass is inset by the bridge support loop.
+        let trimmed = plane_moves(&job, 16, Role::Sparse);
+        assert_eq!(trimmed.windows(2).filter(|p| p[0].1 != p[1].0).count(), 1);
+    }
+}
+
+#[test]
+fn centered_a1_grid_uses_clipped_return_lengths_for_each_side() {
+    // Measured in OrcaSlicer 2.5.4. The two nearest returns on each
+    // side look equal at G-code precision but need not leave a corner free.
+    for (nozzle, side, corner) in [
+        ("0.2", 10.258, None),
+        ("0.2", 11.529, Some([1., 0.])),
+        ("0.2", 11.608, Some([-1., 0.])),
+        ("0.4", 19.344, None),
+        ("0.4", 20.647, Some([0., -1.])),
+        ("0.4", 21.949, Some([1., 0.])),
+        ("0.4", 23.252, None),
+        ("0.6", 26.485, None),
+        ("0.6", 30.04, Some([-1., 0.])),
+    ] {
+        let r = side * 0.5;
+        let plate = [(-r, -r), (r, -r), (r, r), (-r, r)];
+        let job = a1_prism(nozzle, &plate, 45., 0, &[]);
+        for layer in [9, 10] {
+            let path = plane_moves(&job, layer, Role::Sparse);
+            assert!(!path.is_empty());
+            let breaks = path.windows(2).filter(|p| p[0].1 != p[1].0).count();
+            assert_eq!(breaks, usize::from(corner.is_none()), "{side} at {layer}");
+            if side == 19.344 {
+                // Both hooks on the first chain must face the other
+                // chain. The same tips become exits on the reverse pass.
+                for [x, y] in [[118.823, 106.550], [101.177, 113.450]] {
+                    assert!(path.iter().any(|(a, b)| {
+                        [a, b].iter().any(|p| (p[0] - x).hypot(p[1] - y) < 0.005)
+                    }));
+                }
+            }
+            if let Some([x, y]) = corner {
+                assert!(
+                    path.iter().any(|(p, _)| {
+                        let (a, b) = (p[0] - 110., p[1] - 110.);
+                        (a * y - b * x).abs() < 0.001 && a * x + b * y > r
+                    }),
+                    "{side} at {layer}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn centered_a1_grid_keeps_separate_chains_above_the_anchor_limit() {
+    let plate = [(-20., -20.), (20., -20.), (20., 20.), (-20., 20.)];
+    // The straight returns fit within 12 mm. The corner would need 16.71 mm.
+    let job = a1_prism("0.8", &plate, 45., 0, &[("infill_anchor_max", "12")]);
+    for layer in [3, 4] {
+        let path = plane_moves(&job, layer, Role::Sparse);
+        assert_eq!(path.windows(2).filter(|p| p[0].1 != p[1].0).count(), 1);
+        assert!((sparse_length(&job, layer) - 268.653).abs() < 0.005);
+    }
+}
+
+#[test]
+fn narrow_a1_grid_phase_includes_raft_layers() {
+    for raft in 1..=3 {
+        let job = a1_strip_with_raft("0.8", 4.4055, false, 33., true, "10%", raft);
+        assert_eq!(job.layers().len(), 20 + raft);
+        for i in [3 + raft, 4 + raft] {
+            let moves = plane_moves(&job, i, Role::Sparse);
+            let (a, b) = moves
+                .iter()
+                .find(|(a, b)| (a[0] - b[0]).abs() > 2.)
+                .unwrap();
+            assert_eq!(b[0] > a[0], i % 2 == 1, "{raft} {i}");
+        }
     }
 }

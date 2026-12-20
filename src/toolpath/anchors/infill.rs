@@ -1,4 +1,5 @@
 //! Model infill linked along the inset wall boundary.
+mod diagonal;
 mod line;
 pub(in crate::toolpath) mod multiline;
 mod zag;
@@ -7,7 +8,7 @@ use super::{
 };
 use crate::medial::{length, mix};
 use crate::{job::Infill, slice::Point2, toolpath::Band, walls};
-use geo::{Buffer, Intersects, IsConvex, Line, Polygon};
+use geo::{Area, Buffer, Intersects, IsConvex, Line, Polygon};
 use multiline::Copies;
 use rstar::{RTree, RTreeObject, primitives::GeomWithData};
 use std::f64::consts::FRAC_1_SQRT_2;
@@ -90,11 +91,62 @@ fn flipped(hits: &[Hit], arc: &Arc) -> bool {
     first.is_multiple_of(2) != (hits[first].row % 2 != 0)
 }
 
+// A slanted strip with an odd number of rows visits each flank equally
+// often. Its two alternating paths have the same geometric return length.
+// Measure the links in scan order, as in FillRectilinear, before deciding
+// how to enter the strip. Only straight, uninterrupted flanks qualify.
+fn oblique_entry(hits: &[Hit], spacing: f64, quadrilateral: bool) -> Option<bool> {
+    let count = hits.len() / 2;
+    if count < 3 || count.is_multiple_of(2) {
+        return None;
+    }
+    let shifts = [0, 1].map(|i| hits[i + 2].along - hits[i].along);
+    let gentle = shifts[0].abs().max(shifts[1].abs()) <= 0.5 * spacing;
+    if shifts[0] * shifts[1] <= 0.
+        || (gentle && (!quadrilateral || shifts[0] <= shifts[1]))
+        || !hits.iter().enumerate().all(|(i, hit)| {
+            let first = &hits[i % 2];
+            hit.edge == first.edge && hit.ring == first.ring
+        })
+    {
+        return None;
+    }
+
+    // A clipped triangle has two uninterrupted sides and a flat tip.
+    // Entering from the tip, follow the drift into the widening rows.
+    // From the broad cap retain the ordinary corner preference.
+    let odd = hits[0].row % 2 != 0;
+    if gentle {
+        return Some((shifts[0] > 0.) != odd);
+    }
+
+    // Orca accumulates half the perimeter distance as single-precision
+    // values in scaled coordinates and then converts the totals to mm.
+    let links = shifts.map(|dx| 0.5 * (spacing.hypot(dx) * 1e6) as f32);
+    let mut costs = [0_f32; 2];
+    for _ in 0..count / 2 {
+        costs[0] += links[0];
+        costs[0] += links[1];
+        costs[1] += links[1];
+        costs[1] += links[0];
+    }
+    let [positive, negative] = costs.map(|cost| cost * 1e-6);
+    // For a tie, enter along the displacement of the strip. The first
+    // connector then continues in the same direction along the row.
+    let turn_at_positive = if positive == negative {
+        shifts[0] > 0.
+    } else {
+        positive < negative
+    };
+    Some(turn_at_positive != odd)
+}
+
 // On a continuous sweep the first endpoint determines every subsequent
 // turn. Compare the two possible sums of boundary lengths. Break
-// a tie at the leftmost rounded step. Square turns retain the
+// ties on oblique strips by entry direction, otherwise at the
+// leftmost rounded step. Square turns retain the
 // default entry. Compare lengths at the export resolution.
-fn sweep_flip(arcs: &[Arc], hits: &[Hit], spacing: f64) -> Option<bool> {
+fn sweep_flip(arcs: &[Arc], hits: &[Hit], spacing: f64, contour: &Polygon) -> Option<bool> {
     if hits.len() < 4
         || hits
             .iter()
@@ -129,7 +181,8 @@ fn sweep_flip(arcs: &[Arc], hits: &[Hit], spacing: f64) -> Option<bool> {
         }
     }
     Some(if (costs[0] - costs[1]).abs() < tol {
-        preferred
+        let quad = contour.exterior().0.len() == 5 && contour.interiors().is_empty();
+        oblique_entry(hits, spacing, quad).unwrap_or(preferred)
     } else {
         costs[1] < costs[0]
     })
@@ -183,6 +236,78 @@ fn straight_runs(hits: &mut Vec<Hit>, outer: &[Hit], arcs: &mut Vec<Arc>) {
     });
 }
 
+// A scan grazing a tip or hole may cross the half-bead contour twice
+// while the actual nozzle centre still has an uninterrupted span on the
+// free-end contour. Join those intervals only on the same scan and only
+// when the outer contour confirms there is material across the whole gap.
+fn merge_free_spans(hits: &mut Vec<Hit>, outer: &[Hit]) {
+    let mut end = 0;
+    for start in (0..hits.len()).step_by(2) {
+        let join = if end > 0 && hits[end - 1].row == hits[start].row {
+            let prev = &hits[end - 1];
+            let pos = outer
+                .partition_point(|p| p.row < prev.row || p.row == prev.row && p.along > prev.along);
+            !pos.is_multiple_of(2)
+                && outer[pos].row == prev.row
+                && outer[pos].along <= hits[start].along
+        } else {
+            false
+        };
+        if join {
+            hits.swap(end - 1, start + 1);
+        } else {
+            hits.swap(end, start);
+            hits.swap(end + 1, start + 1);
+            end += 2;
+        }
+    }
+    hits.truncate(end);
+}
+
+// In a monotonic pass, finish each strip before crossing a hole. Keep
+// consecutive rows linked only while both ends see the same boundaries.
+// A split or merge starts fresh free ends instead of a diagonal stroke.
+fn ironing_links(hits: &[Hit], arcs: Vec<Arc>, limit: f64) -> Vec<Link> {
+    let mut links = vec![Link::default(); hits.len()];
+    let mut exits = vec![None; hits.len()];
+    let mut start = 0;
+    let mut previous = 0..0;
+    let mut parity = false;
+    while start < hits.len() {
+        let n = hits[start..].partition_point(|h| h.row == hits[start].row);
+        let row = start..start + n;
+        let continuous = previous.len() == n
+            && hits[previous.start].row + 1 == hits[start].row
+            && hits[previous.clone()]
+                .iter()
+                .zip(&hits[row.clone()])
+                .all(|(a, b)| a.ring == b.ring);
+        if continuous {
+            for j in (0..n).step_by(2) {
+                let side = usize::from(parity ^ (j % 4 != 0));
+                exits[previous.start + j + side] = Some(start + j + side);
+            }
+        }
+        parity = continuous && !parity;
+        previous = row;
+        start += n;
+    }
+    for arc in arcs {
+        let (a, b) = (arc.a, arc.b);
+        if (exits[a] == Some(b) || exits[b] == Some(a)) && arc.length(hits) <= limit {
+            links[b] = Link {
+                to: Some(a),
+                via: arc.via.iter().rev().copied().collect(),
+            };
+            links[a] = Link {
+                to: Some(b),
+                via: arc.via,
+            };
+        }
+    }
+    links
+}
+
 // Prefer continuing to the next row. If neither adjacent row is
 // available, a return around a hole can reach a second span on this row.
 fn zigzags(
@@ -190,13 +315,13 @@ fn zigzags(
     hits: &[Hit],
     limit: f64,
     mirror: Option<bool>,
-    solid_pitch: Option<f64>,
+    solid: Option<(f64, &Polygon)>,
 ) -> Vec<Link> {
     let mut links = vec![Link::default(); hits.len()];
     if limit <= 0. {
         return links;
     }
-    if let Some(flip) = solid_pitch.and_then(|step| sweep_flip(&arcs, hits, step)) {
+    if let Some(flip) = solid.and_then(|(step, contour)| sweep_flip(&arcs, hits, step, contour)) {
         // With one span per row no search or chain merging is needed.
         for arc in arcs {
             let (a, b) = (arc.a, arc.b);
@@ -274,6 +399,53 @@ fn zigzags(
     links
 }
 
+// Only the scan intersections change when an infill grid turns. Keep a
+// few recent offset pairs per job, including separate top and sparse
+// overlaps. Never use a bounding box or a rounded width as the key.
+#[derive(Default)]
+pub(crate) struct SpanCache(std::collections::VecDeque<SpanEntry>);
+
+struct SpanEntry {
+    source: Polygon,
+    bead: f64,
+    offsets: std::rc::Rc<Offsets>,
+}
+
+struct Offsets {
+    outer: Region,
+    inner: Region,
+}
+
+impl SpanCache {
+    fn offsets(&mut self, poly: &Polygon, bead: f64) -> std::rc::Rc<Offsets> {
+        let small = poly.interiors().is_empty() && poly.exterior().0.len() <= 128;
+        if small && let Some(entry) = self.0.iter().find(|e| e.bead == bead && &e.source == poly) {
+            return entry.offsets.clone();
+        }
+        let mut outer = walls::inset(&geo::MultiPolygon(vec![poly.clone()]), 0.05 * bead);
+        crate::dimensions::clean_offset(&mut outer);
+        let mut inner = walls::inset(&outer, 0.45 * bead);
+        crate::dimensions::clean_offset(&mut inner);
+        // FillRectilinear discards remnants smaller than one percent
+        // of the squared inset. A tiny island can otherwise start a
+        // full stroke on the surrounding free-end contour.
+        let min_area = 0.01 * (0.5 * bead).powi(2);
+        inner.0.retain(|p| p.unsigned_area() >= min_area);
+        let offsets = std::rc::Rc::new(Offsets { outer, inner });
+        if small {
+            if self.0.len() == 8 {
+                self.0.pop_front();
+            }
+            self.0.push_back(SpanEntry {
+                source: poly.clone(),
+                bead,
+                offsets: offsets.clone(),
+            });
+        }
+        offsets
+    }
+}
+
 enum Rows<'a> {
     Face(Role),
     Sparse(Option<&'a Contour>),
@@ -306,6 +478,15 @@ impl Paths {
         )
     }
 
+    // Unconnected monotonic lines still alternate direction.
+    fn emit_free_rows(&mut self, hits: &[Hit], links: &[Link], role: Role) -> Result<(), String> {
+        for (i, pair) in hits.chunks_exact(2).enumerate() {
+            let start = 2 * i + usize::from(pair[0].row % 2 != 0);
+            self.emit_chain(hits, links, role, start, &[])?;
+        }
+        Ok(())
+    }
+
     fn span_rows(
         &mut self,
         poly: &Polygon,
@@ -324,7 +505,7 @@ impl Paths {
         let budget = self.remaining.saturating_mul(2);
         // Preserve the straight sides of clipped pockets and zigzag
         // bands. The latter already follow the actual rounded bore.
-        let owned;
+        let (outer_region, inner_region, offsets);
         let (outer_contours, inner) = if let Some(Contour {
             mask,
             boundary: Some(boundary),
@@ -332,32 +513,78 @@ impl Paths {
         {
             // Trace the same facets as the innermost adaptive wall, including
             // the half-pitch contour already computed for the turns.
-            let outer = walls::inset(&geo::MultiPolygon(vec![boundary.clone()]), 0.05 * bead);
-            (outer, mask)
-        } else if zag.is_some() || poly.interiors().is_empty() {
-            let mut outer_contours =
-                walls::inset(&geo::MultiPolygon(vec![poly.clone()]), 0.05 * bead);
-            crate::dimensions::clean_offset(&mut outer_contours);
-            let mut inner = walls::inset(&outer_contours, 0.45 * bead);
-            crate::dimensions::clean_offset(&mut inner);
-            owned = inner;
-            (outer_contours, &owned)
+            outer_region = walls::inset(&geo::MultiPolygon(vec![boundary.clone()]), 0.05 * bead);
+            (&outer_region, mask)
+        } else if zag.is_some() || role == Role::Ironing || poly.interiors().is_empty() {
+            offsets = self.span_cache.offsets(poly, bead);
+            (&offsets.outer, &offsets.inner)
         } else {
-            owned = poly.buffer(-0.5 * bead);
-            (poly.buffer(-0.05 * bead), &owned)
+            inner_region = poly.buffer(-0.5 * bead);
+            outer_region = poly.buffer(-0.05 * bead);
+            (&outer_region, &inner_region)
         };
-        let mut outer = vec![];
-        // If the inset splits a channel, two components may share one
-        // outer interval. Keep their tips inset to avoid double extrusion.
-        if inner.0.len() == 1 {
-            for contour in &outer_contours {
-                grid.scan_range(contour, axes, &mut outer, budget, rows.clone())?;
+        let scan = |region: &Region| -> Result<Vec<Hit>, String> {
+            let mut hits = vec![];
+            for contour in region {
+                grid.scan_range(contour, axes, &mut hits, budget, rows.clone())?;
             }
-            outer.sort_by(|a, b| a.row.cmp(&b.row).then_with(|| b.along.total_cmp(&a.along)));
+            if region.0.len() > 1 {
+                hits.sort_by(|a, b| a.row.cmp(&b.row).then_with(|| b.along.total_cmp(&a.along)));
+            }
+            Ok(hits)
+        };
+        // A half-bead inset can split a region without interrupting
+        // a straight stroke. Process all islands together so a shared
+        // free-end interval is emitted once. Turns still need a single
+        // contour and its own edge indices.
+        let mut separate = false;
+        if inner.0.len() > 1
+            && matches!(kind, Rows::Face(Role::Top | Role::Bottom) | Rows::Sparse(_))
+        {
+            let mut hits = scan(inner)?;
+            if hits.is_empty() {
+                return Ok(());
+            }
+            if limit == 0. || hits[0].row == hits[hits.len() - 1].row {
+                let outer = scan(outer_contours)?;
+                merge_free_spans(&mut hits, &outer);
+                for i in 0..hits.len() {
+                    hits[i].point = free_end(&hits, i, &outer);
+                }
+                let links = vec![Link::default(); hits.len()];
+                if role.is_solid() && limit == 0. {
+                    return self.emit_free_rows(&hits, &links, role);
+                }
+                return self.emit_chains(&hits, &links, role);
+            }
+            // Independent islands can share the outer contour for free
+            // ends if no row visits two spans. Turns remain local to
+            // their island, and no free end can overlap a second span.
+            separate = matches!(role, Role::Top | Role::Bottom)
+                && hits
+                    .chunks_exact(2)
+                    .map(|pair| pair[0].row)
+                    .is_sorted_by(|a, b| a < b);
         }
+        let outer = if separate || inner.0.len() == 1 {
+            scan(outer_contours)?
+        } else {
+            vec![]
+        };
         for contour in inner {
             let mut hits = vec![];
             grid.scan_range(contour, axes, &mut hits, budget, rows.clone())?;
+            // A shallow indentation can split a line on the turn inset
+            // without interrupting the free-end contour. A bridge grazing
+            // the pilot of a stepped hole can cross this inset in one
+            // stroke. Keep the two spans if the actual hole interrupts it.
+            if !outer.is_empty()
+                && (role == Role::Ironing
+                    || role == Role::Bridge && !poly.interiors().is_empty()
+                    || limit == 0. && matches!(kind, Rows::Face(Role::Top | Role::Bottom)))
+            {
+                merge_free_spans(&mut hits, &outer);
+            }
             let clipped = zag.map(|_| zag::prepare(contour, &mut hits, &outer));
             let mut arcs = if limit > 0. {
                 contour_arcs(contour, &hits)
@@ -376,13 +603,17 @@ impl Paths {
                 }
                 straight_runs(&mut hits, &outer, &mut arcs);
             }
-            let mut links = zigzags(
-                arcs,
-                &hits,
-                limit,
-                zag.map(|z| z.mirror),
-                role.is_solid().then_some(grid.spacing),
-            );
+            let mut links = if role == Role::Ironing {
+                ironing_links(&hits, arcs, limit)
+            } else {
+                zigzags(
+                    arcs,
+                    &hits,
+                    limit,
+                    zag.map(|z| z.mirror),
+                    role.is_solid().then_some((grid.spacing, contour)),
+                )
+            };
             // A scan can hit the same corner twice after XY rounding.
             // Keep the row endpoint and omit the submicron turn stub.
             if role.is_solid() {
@@ -405,14 +636,10 @@ impl Paths {
                 }
             }
             if zag.is_some_and(|z| !z.locked) {
-                close_gaps(poly, &hits, &mut links, stitch_limit(bead), &[])?;
+                close_gaps(poly, &hits, &mut links, stitch_limit(bead), &[], None)?;
             }
             if role.is_solid() && limit == 0. {
-                // Unconnected monotonic lines still alternate direction.
-                for (i, pair) in hits.chunks_exact(2).enumerate() {
-                    let start = 2 * i + usize::from(pair[0].row % 2 != 0);
-                    self.emit_chain(&hits, &links, role, start, &[])?;
-                }
+                self.emit_free_rows(&hits, &links, role)?;
             } else {
                 self.emit_chains(&hits, &links, role)?;
             }
@@ -535,9 +762,10 @@ impl Paths {
         pattern: Infill,
         angle: f64,
         spacing: f64,
-        bead: f64,
+        stitch: bool,
         layer: &Band,
     ) -> Result<(), String> {
+        let bead = self.sparse_pitch;
         let z = layer.top + self.raft_lift;
         let (period, passes) = sweeps(pattern, z, spacing, bead, &self.surface);
         let limit = self.surface.anchor_max.resolve(bead);
@@ -553,7 +781,8 @@ impl Paths {
             // The one-pitch margin is measured on the original
             // projection. A mitered inset changes that projection
             // differently at corners and at flat edges.
-            let center = self.frames.sparse_center(layer, source);
+            let bounds = self.frames.sparse_bounds(layer, source);
+            let center: Point2 = bounds.center().into();
             let grids: Vec<_> = passes
                 .iter()
                 .map(|&(delta, shift)| {
@@ -586,15 +815,47 @@ impl Paths {
                 }
                 let clip_order =
                     pattern == Infill::Grid || passes.iter().any(|&(_, shift)| shift != 0.);
-                let mut links = connect(poly, &hits, limit, anchor, bead, None, clip_order);
-                close_gaps(
-                    contour.boundary.as_ref().unwrap_or(source),
+                // Without perimeter anchors Orca chains the rows before
+                // stitching. Anchored grid rows keep their scan direction.
+                // Only complete sections borrow the cached contour. The
+                // support loop below a bridge trims the perimeter, so its
+                // apparent center is not a full-grid tie.
+                let whole = stitch && matches!(contours, std::borrow::Cow::Borrowed(_));
+                let mut grid = (pattern == Infill::Grid && limit >= 0.05).then(|| {
+                    let mut grid = GridEnds::new(hits.len(), whole);
+                    if whole && hits.len() == 12 {
+                        grid.diagonal = diagonal::Diagonal::new(self, layer, bounds, angle, period);
+                    }
+                    grid
+                });
+                let mut links = connect(
+                    poly,
                     &hits,
-                    &mut links,
-                    stitch_limit(bead),
-                    &[],
-                )?;
-                self.emit_chains(&hits, &links, Role::Sparse)?;
+                    limit,
+                    anchor,
+                    bead,
+                    None,
+                    ReturnOrder {
+                        clip_order,
+                        grid: grid.as_mut(),
+                    },
+                );
+                if stitch {
+                    close_gaps(
+                        contour.boundary.as_ref().unwrap_or(source),
+                        &hits,
+                        &mut links,
+                        stitch_limit(bead),
+                        &[],
+                        grid.as_ref(),
+                    )?;
+                }
+                if let Some(grid) = grid.filter(|_| stitch) {
+                    let reverse = (layer.index + self.raft_layers) % 2 == 1;
+                    grid.emit(self, &hits, &links, reverse)?;
+                } else {
+                    self.emit_chains(&hits, &links, Role::Sparse)?;
+                }
             }
         }
         Ok(())
@@ -643,6 +904,90 @@ fn row_priority(item: &Return, hits: &[Hit], center: f64) -> (u8, i64, bool) {
         let left = hits[a].point[1] > hits[b].point[1];
         (2, -level.abs(), (level > 0) != left)
     }
+}
+
+// Two parallel walls can offer equally long returns to the same grid
+// row. For normal crossings the scan fixes both ends, so compare the
+// clipped coordinates on the integer grid before falling back to
+// contour order. Keep the usual tolerance for oblique intersections.
+fn grid_return_length(item: &Return, hits: &[Hit]) -> f64 {
+    let arc = &item.arc;
+    if arc.via.is_empty() {
+        let (p, q) = (hits[arc.a].point, hits[arc.b].point);
+        let normal = |i: usize| {
+            let (a, b) = (hits[i].point, hits[i ^ 1].point);
+            let dot = (a[0] - b[0]) * (p[0] - q[0]) + (a[1] - b[1]) * (p[1] - q[1]);
+            dot.abs() <= 1e-6 * length(a, b) * item.length
+        };
+        if normal(arc.a) && normal(arc.b) {
+            let snap = |x: f64| (x * 1e6).round();
+            return length(p.map(snap), q.map(snap)) * 1e-6;
+        }
+    }
+    (item.length * 1e6).round() * 1e-6
+}
+
+// With a centered three-by-three grid, each side has two equally short
+// returns competing for its middle row. Walking the perimeter in either
+// direction leaves two separate chains. Start at the upper corner and
+// alternate the winning end on successive sides so that corner stays free.
+fn centered_grid_order(
+    poly: &Polygon,
+    hits: &[Hit],
+    arcs: &[Return],
+    join: f64,
+    diagonal: Option<&diagonal::Diagonal>,
+    lengths: &mut Option<[f64; 12]>,
+) -> Option<Vec<usize>> {
+    if hits.len() != 12 || arcs.len() != hits.len() || !poly.interiors().is_empty() {
+        return None;
+    }
+    let ring = walls::rectangular_ring(poly.exterior())?;
+    let top = (0..4).max_by(|&a, &b| {
+        ring[a]
+            .y
+            .total_cmp(&ring[b].y)
+            .then(ring[a].x.total_cmp(&ring[b].x))
+    })?;
+    let pitch = arcs[0].length;
+    let margin = 0.5 * arcs[2].length;
+    if 2. * margin <= pitch || 2. * margin >= join {
+        return None;
+    }
+    for edge in 0..4 {
+        let i = edge * 3;
+        let [a, b, corner] = &arcs[i..i + 3] else {
+            return None;
+        };
+        if !a.arc.via.is_empty()
+            || !b.arc.via.is_empty()
+            || corner.arc.via.len() != 1
+            || [a, b, corner].iter().any(|r| {
+                r.blocked.is_some()
+                    || hits[r.arc.a].edge != edge
+                    || hits[r.arc.a ^ 1].edge != (edge + 2) % 4
+            })
+            || (a.length - pitch).abs() > 0.000001
+            || (b.length - pitch).abs() > 0.000001
+            || (length(ring[edge].into(), hits[a.arc.a].point) - margin).abs() > 0.000001
+            || (length(ring[edge + 1].into(), hits[corner.arc.a].point) - margin).abs() > 0.000001
+        {
+            return None;
+        }
+    }
+    if let Some((order, measured)) = diagonal.and_then(|grid| grid.order(ring, top, hits, arcs)) {
+        *lengths = Some(measured);
+        return Some(order);
+    }
+    let mut order: Vec<_> = (0..arcs.len()).collect();
+    order.sort_unstable_by_key(|&i| {
+        let side = (i / 3 + 4 - top) % 4;
+        match i % 3 {
+            2 => (2, (side + 1) % 4),
+            end => (usize::from(end == side % 2), side),
+        }
+    });
+    Some(order)
 }
 
 fn order_returns(
@@ -778,6 +1123,11 @@ fn order_returns(
                 clip_rank(hits, j, copies.is_none()),
             )
         });
+    } else if clip_order {
+        best.sort_by_cached_key(|&i| {
+            let len = grid_return_length(&arcs[i], hits);
+            ((len * 1e9).round() as u64, i)
+        });
     } else {
         best.sort_unstable_by_key(|&i| {
             let end = arcs[i].arc.b;
@@ -811,6 +1161,62 @@ fn order_returns(
     best
 }
 
+// A perimeter return can turn either of its two chains. Once the
+// returns are fixed, FillGrid permits only end-to-start stitches and
+// reverses every chain together on alternate layers.
+struct GridEnds {
+    whole: bool,
+    diagonal: Option<diagonal::Diagonal>,
+    opposite: Vec<usize>,
+    start: Vec<bool>,
+}
+
+impl GridEnds {
+    fn new(count: usize, whole: bool) -> Self {
+        Self {
+            whole,
+            diagonal: None,
+            opposite: (0..count).map(|i| i ^ 1).collect(),
+            start: (0..count).map(|i| i % 2 == 0).collect(),
+        }
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let (first, last) = (self.opposite[a], self.opposite[b]);
+        self.opposite[first] = last;
+        self.opposite[last] = first;
+        self.start[first] = true;
+        self.start[last] = false;
+    }
+
+    fn emit(
+        &self,
+        paths: &mut Paths,
+        hits: &[Hit],
+        links: &[Link],
+        reverse: bool,
+    ) -> Result<(), String> {
+        // Only the entry of each directed chain is a travel candidate.
+        let mut entries = RTree::bulk_load(
+            links
+                .iter()
+                .enumerate()
+                .filter(|(i, l)| l.to.is_none() && self.start[*i] != reverse)
+                .map(|(i, l)| GeomWithData::new(l.via.last().copied().unwrap_or(hits[i].point), i))
+                .collect(),
+        );
+        while let Some(entry) = entries.pop_nearest_neighbor(&paths.last) {
+            paths.emit_chain(hits, links, Role::Sparse, entry.data, &[])?;
+        }
+        Ok(())
+    }
+}
+
+struct ReturnOrder<'a> {
+    clip_order: bool,
+    grid: Option<&'a mut GridEnds>,
+}
+
 fn connect(
     poly: &Polygon,
     hits: &[Hit],
@@ -818,7 +1224,10 @@ fn connect(
     anchor: f64,
     bead: f64,
     copies: Option<Copies<'_>>,
-    clip_order: bool,
+    ReturnOrder {
+        clip_order,
+        mut grid,
+    }: ReturnOrder<'_>,
 ) -> Vec<Link> {
     let mut links = vec![Link::default(); hits.len()];
     if limit < 0.05 || hits.is_empty() {
@@ -843,7 +1252,24 @@ fn connect(
             }
         })
         .collect();
-    let order = order_returns(&arcs, hits, join, anchor, bead, copies, clip_order);
+    let by_clip = clip_order
+        && (hits.iter().any(|h| h.ring != 0 && h.ring != INTERIOR)
+            || grid.is_some() && !poly.exterior().is_convex());
+    let mut measured = None;
+    let order = grid
+        .as_ref()
+        .filter(|grid| grid.whole)
+        .and_then(|grid| {
+            centered_grid_order(
+                poly,
+                hits,
+                &arcs,
+                join,
+                grid.diagonal.as_ref(),
+                &mut measured,
+            )
+        })
+        .unwrap_or_else(|| order_returns(&arcs, hits, join, anchor, bead, copies, by_clip));
     for index in order {
         let Return {
             arc,
@@ -857,6 +1283,9 @@ fn connect(
         }
         let (x, y) = (root(&mut parents, a), root(&mut parents, b));
         if x != y && blocked.is_none() && length < join {
+            if let Some(ends) = &mut grid {
+                ends.join(a, b);
+            }
             parents[x] = y;
             links[b] = Link {
                 to: Some(a),
@@ -876,7 +1305,7 @@ fn connect(
     }
     if anchor > 0. || copies.is_some() {
         hook_ends(
-            (&arcs, hits),
+            (&arcs, hits, measured.as_ref()),
             clip_order,
             &mut links,
             &mut parents,
@@ -891,7 +1320,7 @@ fn connect(
 // Connections form chains. A hook on a free endpoint should approach
 // another chain along the boundary, even when the other side is longer.
 fn hook_ends(
-    (arcs, hits): (&[Return], &[Hit]),
+    (arcs, hits, measured): (&[Return], &[Hit], Option<&[f64; 12]>),
     clip_order: bool,
     links: &mut [Link],
     parents: &mut [usize],
@@ -966,12 +1395,13 @@ fn hook_ends(
             let mut distance = 0.;
             let mut point = id;
             for _ in 0..64 {
-                let item = &arcs[neighbors[point][side]];
+                let index = neighbors[point][side];
+                let item = &arcs[index];
                 point = if side == 0 { item.arc.a } else { item.arc.b };
                 if point == id {
                     break;
                 }
-                distance += item.length;
+                distance += measured.map_or(item.length, |lengths| lengths[index]);
                 if links[point].to.is_none() && root(parents, point) != group {
                     return (distance, point);
                 }
@@ -990,7 +1420,15 @@ fn hook_ends(
             && copies.is_some_and(|(c, _)| {
                 c.hatch_tie.is_some_and(|tie| tie.shifted()) && c.exit(id)[1].abs() < 1e-6
             });
-        let side = if left + 1e-6 < right && l > 0.0001 {
+        let side = if let Some(lengths) = measured {
+            // Compare both walks in the same integer-coordinate frame
+            // as the joins. A rounding tie can reverse the final hook.
+            if left == right {
+                usize::from(lengths[b] >= lengths[a])
+            } else {
+                usize::from(right < left)
+            }
+        } else if left + 1e-6 < right && l > 0.0001 {
             0
         } else if right + 1e-6 < left && r > 0.0001 {
             1
@@ -1077,6 +1515,7 @@ fn close_gaps(
     links: &mut [Link],
     max_gap: f64,
     paths: &[geo::LineString],
+    grid: Option<&GridEnds>,
 ) -> Result<(), String> {
     let ends: Vec<_> = links
         .iter()
@@ -1116,7 +1555,10 @@ fn close_gaps(
     for a in &ends {
         for b in ends.locate_within_distance(*a.geom(), max_gap * max_gap) {
             let (i, j) = (a.data, b.data);
-            if i >= j || root(&mut parents, i) == root(&mut parents, j) {
+            if i >= j
+                || grid.is_some_and(|g| g.start[i] == g.start[j])
+                || root(&mut parents, i) == root(&mut parents, j)
+            {
                 continue;
             }
             if candidates.len() >= 8 * hits.len() {
@@ -1203,6 +1645,81 @@ mod tests {
     use super::*;
 
     #[test]
+    fn oblique_entry_requires_uninterrupted_sloping_flanks() {
+        let strip = |first: i64, left: f64, right: f64| {
+            std::array::from_fn::<_, 8, _>(|i| {
+                let edge = i % 2;
+                let step = (i / 2) as i64;
+                let row = first + step;
+                let along = if edge == 0 {
+                    4. + right * step as f64
+                } else {
+                    left * step as f64
+                };
+                Hit {
+                    point: [along, row as f64],
+                    row,
+                    along,
+                    ring: 0,
+                    edge,
+                    fraction: 0.,
+                }
+            })
+        };
+        let mut hits = strip(0, 0.8, 0.75);
+        assert_eq!(oblique_entry(&hits[..6], 1., false), Some(true));
+        assert_eq!(
+            oblique_entry(&strip(1, 0.8, 0.75)[..6], 1., false),
+            Some(false)
+        );
+        assert_eq!(
+            oblique_entry(&strip(0, -0.8, -0.75)[..6], 1., false),
+            Some(false)
+        );
+        assert_eq!(oblique_entry(&hits, 1., false), None);
+        for (left, right) in [(0.8, 0.), (0.5, 0.4), (-0.8, 0.75)] {
+            assert_eq!(oblique_entry(&strip(0, left, right)[..6], 1., false), None);
+        }
+        assert_eq!(
+            oblique_entry(&strip(0, 0.25, 0.4)[..6], 1., true),
+            Some(true)
+        );
+        assert_eq!(
+            oblique_entry(&strip(0, -0.4, -0.25)[..6], 1., true),
+            Some(false)
+        );
+        assert_eq!(oblique_entry(&strip(0, 0.4, 0.25)[..6], 1., true), None);
+        hits[5].edge += 1;
+        assert_eq!(oblique_entry(&hits[..6], 1., false), None);
+        hits[5].edge -= 1;
+        hits[2].ring += 1;
+        assert_eq!(oblique_entry(&hits[..6], 1., false), None);
+    }
+
+    #[test]
+    fn span_offsets_require_the_same_outline_and_pitch() {
+        use std::rc::Rc;
+        let mut cache = SpanCache::default();
+        let poly = geo::Rect::new((0., 0.), (5., 4.)).to_polygon();
+        let first = cache.offsets(&poly, 0.4);
+        let mut cut = poly.clone();
+        cut.exterior_mut(|ring| ring.0[1].x -= 0.5);
+        let changed = cache.offsets(&cut, 0.4);
+        assert_ne!(first.outer, changed.outer);
+        assert_ne!(first.inner, changed.inner);
+        let narrower = cache.offsets(&poly, 0.39);
+        assert_ne!(first.inner, narrower.inner);
+        assert!(Rc::ptr_eq(&first, &cache.offsets(&poly.clone(), 0.4)));
+        for i in 0..10 {
+            cache.offsets(&poly, 0.41 + 0.01 * i as f64);
+        }
+        let rebuilt = cache.offsets(&poly, 0.4);
+        assert!(!Rc::ptr_eq(&first, &rebuilt));
+        assert_eq!(first.outer, rebuilt.outer);
+        assert_eq!(first.inner, rebuilt.inner);
+    }
+
+    #[test]
     fn joining_shallow_cuts_preserves_other_voids_and_adjacent_turns() {
         let hit = |row: i64, along| Hit {
             point: [along, row as f64],
@@ -1286,7 +1803,7 @@ mod tests {
         });
         let mut links = vec![Link::default(); 4];
         hook_ends(
-            (&arcs, &hits),
+            (&arcs, &hits, None),
             false,
             &mut links,
             &mut [0, 1],

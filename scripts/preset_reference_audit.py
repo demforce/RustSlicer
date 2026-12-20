@@ -54,7 +54,7 @@ def check(args, row):
     if (explicit.returncode or test.returncode or 'Avviso preset:' in explicit.stderr
             or explicit.stdout != test.stdout or f'Profilo filament_settings_id = {material}\n' not in test.stderr):
         raise ValueError((name, explicit.stderr[:350], test.stderr[:350]))
-    layers, moves = validate_gcode(test.stdout, name)
+    layers, moves = validate_gcode(test.stdout, name, test.stderr)
     result.update(process=process, filament=material, layers=layers, moves=moves,
                   sha256=sha256(test.stdout.encode()).hexdigest())
     return result

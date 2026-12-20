@@ -309,6 +309,632 @@ Per misurare la sola preparazione del lavoro Rust si usa `RAYON_NUM_THREADS=1 ta
 
 Il vantaggio su `transition` deriva dal calcolo diretto della bisettrice per una sezione che passa da uno a tre cordoni. `taper` resta a un solo cordone. Con un solo giro su `transition` il calcolo diretto lascia una piccola zona di riempimento presso il lato largo. I tempi della tabella precedente riguardano il caso a due giri.
 
+### Transizione Arachne a zero
+
+Il confronto usa OrcaSlicer 2.5.4 e due versioni di RustSlicer, prima e dopo il trattamento dei punti coincidenti su una nervatura. Il profilo imposta `wall_transition_length=0%`. La [prova sulle nervature](../scripts/taper_benchmark.py) conserva 36 configurazioni della serie di base dopo aver escluso i cinque cambi della sola lunghezza di transizione. Aggiunge 11 combinazioni di spessore e numero di pareti a 12, 20 e 30 mm di lunghezza. Le 69 prove usano le soglie della sezione precedente. Una sezione vuota conta come errore anche se manca in entrambi i file.
+
+```sh
+cargo build --release --examples --locked
+RAYON_NUM_THREADS=1 python3 -B scripts/taper_benchmark.py /percorso/orca-slicer --zero --strict
+```
+
+| Misura sui 69 casi | Prima | Dopo |
+|---|---:|---:|
+| Sezioni con lo stesso numero di cordoni e gli stessi ruoli | 4.558/13.110 | 13.110/13.110 |
+| Sezioni conformi anche in larghezza | 1.340/13.110 | 13.110/13.110 |
+| Errore mediano di filamento | 11,7522% | 0,0004% |
+| Somma mediana degli scarti assoluti per ruolo | 25,7447% | 0,0004% |
+| Casi entro tutte le soglie | 4/69 | 69/69 |
+
+Sulla nervatura orizzontale da 0,28 a 1,30 mm lunga 15 mm, la vecchia versione lasciava circa 0,52 mm fra l’ultima estrusione sulla punta e la prima coppia. Ora le due passate si riuniscono sulla punta e si toccano sulla mezzeria alla biforcazione. Una rotazione di 90° può produrre una linea aperta separata. Il confronto verifica le estrusioni simulate. Non misura l’adesione né il possibile accumulo di materiale dove le passate si avvicinano.
+
+Le serie estese a transizione zero si sovrappongono a quella principale. Nella colonna con disposizione automatica, `inspect --arrange=1` usa lo stesso piano da 200 × 200 mm del riferimento. La posizione del modello può spostare l’intersezione di una sezione con un cambio di larghezza.
+
+| Serie | Prima, disposizione automatica | Dopo, posizione STL | Dopo, disposizione automatica |
+|---|---:|---:|---:|
+| Quattro nervature a 33 angoli ciascuna | 0/132 | 121/132 | 131/132 |
+| Nervature larghe da due a sei giri | 0/158 | 113/158 | 117/158 |
+
+Resta una differenza del 12,18% di filamento a 210° sulla nervatura da 0,28 a 2,10 mm lunga 20 mm con tre giri. Sulle 158 nervature larghe disposte automaticamente, ripetendo il confronto solo sui perimetri esterni e interni si ottengono 138 casi conformi e 29.432 sezioni su 30.020. In 21 dei 41 casi fuori soglia il confronto fallisce solo includendo il riempimento. Fra le differenze sulle pareti resta il tratto iniziale della coppia più interna, ad esempio passando da 1,65 a 2,35 mm con tre giri.
+
+Su 452 controlli il G-code Rust è identico byte per byte a quello precedente. Sono 41 prove standard, 78 transizioni positive fra 0,01% e 500%, 158 nervature larghe, 44 variazioni di spessore e 131 interstizi Classic. Rispettano le soglie di OrcaSlicer rispettivamente 41, 76, 149, 42 e 131 prove nella posizione originale. I risultati Rust coincidono con uno e quattro thread in tutte le serie.
+
+Dopo la compilazione, la mediana dei 69 tempi CLI su un thread Rust passa da 3,01 a 2,90 ms, contro 211,82 ms per OrcaSlicer. I comandi includono avvio ed esportazione e hanno costi fissi diversi. Per isolare la preparazione in Rust, `bench FILE profile 40 PROFILO` ripete il calcolo 40 volte con la mesh già caricata. Dopo un giro di riscaldamento, sette giri alternano l’ordine dei due eseguibili. Sulle sette nervature a transizione zero la mediana delle 49 misure passa da 274,32 a 32,22 µs. Su tre controlli con transizione standard passa da 30,17 a 28,14 µs. I tempi riguardano questi piccoli modelli di prova.
+
+### Riempimento fra pareti a transizione zero
+
+Questo confronto riparte dalla versione della sezione precedente. L’obiettivo è riprodurre le due zone interne che possono formarsi al limite di `wall_loops` con `wall_transition_length=0%`. La [prova esistente](../scripts/taper_benchmark.py) accetta anche `--zero --wide`. Per confrontare con l’eseguibile della versione precedente, aggiungere `--baseline /percorso/inspect-precedente`.
+
+```sh
+cargo build --release --examples --locked
+RAYON_NUM_THREADS=1 python3 -B scripts/taper_benchmark.py /percorso/orca-slicer --zero --wide --arrange
+cargo test --locked --test walls pinched_pocket
+```
+
+Le prove usano OrcaSlicer 2.5.4, disposizione automatica su un piano da 200 × 200 mm, strati da 0,2 mm e ugello da 0,4 mm. Si applicano le [soglie delle nervature rastremate](#nervature-rastremate) alle 190 sezioni di ciascuna configurazione. Il conteggio riporta i casi che rispettano tutte le soglie.
+
+| Serie | Prima | Dopo |
+|---|---:|---:|
+| Nervature larghe, da due a sei giri | 117/158 | 143/158 |
+| Nervature da 26 mm, da uno a quattro giri e diverse larghezze alle estremità | 14/112 | 107/112 |
+| Quattro nervature con dieci varianti del profilo | 0/40 | 39/40 |
+| Tre nervature a 18 orientamenti | 18/54 | 41/54 |
+
+Nelle quattro serie i casi conformi passano da 149 a 330 su 364. Due prove a 0° ripetono lo stesso STL e lo stesso profilo delle nervature larghe. Escludendo queste ripetizioni, si passa da 149 a 328 casi conformi su 362 distinti. Sulle quattro serie complete le sezioni conformi in numero, ruolo e larghezza passano da 61.176 a 68.377 su 69.160. L’errore mediano di filamento scende dallo 0,1945% allo 0,0013%. Tutti i casi già conformi restano entro le soglie.
+
+Fra le 21 nervature larghe in cui il confronto precedente superava le soglie solo aggiungendo il riempimento, 19 ora rispettano tutti i criteri. Restano una sezione fuori tolleranza nella nervatura da 0,75 a 2,8 mm con tre giri e tre sezioni nella nervatura da 0,28 a 2,5 mm ruotata di 15°. Fra i restanti casi di pareti, lo scarto massimo di filamento raggiunge ancora il 14,47% nel passaggio da 1,65 a 2,35 mm.
+
+Sulla nervatura da 0,28 a 2,35 mm lunga 20 mm, con due pareti e larghezza iniziale di 0,4 mm, la prima linea del solido sul secondo strato parte rispettivamente a 13,784, 14,017 e 14,307 mm dall’estremità stretta per larghezze interne di 0,36, 0,40 e 0,45 mm. Sul primo strato le tre varianti partono tutte a 13,838 mm. Le varianti del profilo includono anche densità, sovrapposizione delle superfici, parete precisa, larghezza minima e ripartizione dello spessore. Con solido da 0,45 mm rimane una differenza su due sezioni del riempimento sparso della nervatura da 1,2 a 2,5 mm.
+
+Sono rimasti identici byte per byte i G-code dei 653 controlli, inclusi i 69 casi di base a transizione zero, i 132 casi ruotati e i 452 controlli precedenti con Arachne e Classic. Fra questi controlli 639 rispettano tutte le soglie. Il G-code Rust è identico con uno e quattro thread in ogni serie.
+
+La preparazione in Rust con la mesh già caricata richiede più tempo sui sette modelli che usano entrambe le zone. La mediana di 49 misure con `RAYON_NUM_THREADS=1` e `bench FILE profile 40 PROFILO` sale da 219,94 a 524,16 µs. Su tre controlli con transizione standard la mediana delle 21 misure passa da 28,39 a 30,73 µs. Ogni modello usa un giro di riscaldamento e sette giri alternando l’ordine dei due eseguibili. Sono tempi di calcolo su piccoli STL, distinti dai tempi stimati di stampa.
+
+Su 158 nervature larghe, includendo avvio ed esportazione del G-code, la mediana per modello passa da 3,20 a 3,60 ms per Rust. La CLI di OrcaSlicer impiega 216,57 ms. Questi tempi comprendono i costi di avvio specifici dei due programmi e non isolano la velocità dei rispettivi motori di slicing.
+
+### Riuso dei contorni di riempimento
+
+Per la griglia rettilinea il motore ricava due contorni, a 0,05 e 0,50 passi dal bordo già esteso per la sovrapposizione. Sono le distanze di [FillRectilinear.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillRectilinear.cpp#L2760). Una rotazione della griglia cambia le intersezioni e i collegamenti fra passate. Quando il poligono e il passo del cordone sono identici, RustSlicer riusa i due contorni e ricalcola le linee. Il motore conserva fino a otto coppie per lavoro, solo per poligoni senza fori e con al massimo 128 punti compresa la chiusura. Nella stessa sezione con due cavità Arachne conserva anche una superficie completa con la sua sovrapposizione. Se la superficie cambia localmente, verifica di nuovo se le due zone condividono la griglia.
+
+Il confronto usa le sette nervature della misura precedente con lunghezza 20 mm. Con due giri di parete le larghezze agli estremi sono 0,28 e 2,10 mm, 0,28 e 2,35 mm, 0,75 e 2,50 mm, 1,25 e 2,50 mm. Con tre, quattro e cinque giri sono rispettivamente 0,28 e 3,15 mm, 1,25 e 4 mm, 1,25 e 4,50 mm. Per ciascuna geometria si varia soltanto l’altezza della mesh.
+
+| Strati | Altezza | Prima | Con riuso | Riduzione |
+|---:|---:|---:|---:|---:|
+| 10 | 2 mm | 0,502 ms | 0,331 ms | 34,2% |
+| 100 | 20 mm | 5,101 ms | 1,791 ms | 64,9% |
+| 300 | 60 mm | 15,621 ms | 5,438 ms | 65,2% |
+
+Per ciascuna altezza si riporta la mediana delle 49 misure in modalità release su un thread. Dopo il riscaldamento, sette giri per modello alternano l’ordine dei due eseguibili. Ogni misura è il tempo medio di 40, 6 o 3 chiamate a `Job::prepare_profile` rispettivamente per 10, 100 e 300 strati. Sono esclusi caricamento della mesh ed esportazione. I risultati si riferiscono a queste sezioni ripetute e possono variare su altri modelli.
+
+Sui tre controlli con transizione standard da dieci strati la mediana passa da 25,07 a 29,36 µs. Ripetendo il confronto sullo stesso core con 11 giri da 1.200 preparazioni per controllo, si passa da 21,39 a 21,20 µs. Sulle sette nervature a transizione zero, con 11 giri da 200 preparazioni sullo stesso core, si passa da 463,14 a 305,65 µs. Su una nervatura da 100 strati con la sommità traslata di 1,5 mm, che cambia contorno a ogni strato, la mediana delle sette misure passa da 27,85 a 29,06 ms. Ripetendo il controllo inclinato sullo stesso core con 11 giri da sei preparazioni, la mediana sale da 25,01 a 25,68 ms (+2,7%). La variazione è piccola rispetto alla dispersione delle misure. Sullo stesso pezzo inclinato e su cinque varianti da 100 strati con Classic, zigzag, pieno al 100%, riempimento a 45° e solido da 0,45 mm, il G-code rimane identico fra le versioni Rust.
+
+Sui 158 casi larghi il confronto diretto con le CLI conferma 143 casi conformi. Includendo avvio ed esportazione, la mediana passa da 3,37 a 3,52 ms per Rust, con 214,33 ms per OrcaSlicer. I costi di avvio pesano su questi piccoli file. Il vantaggio misurato nel calcolo interno non si traduce qui in una riduzione dei tempi complessivi da riga di comando.
+
+I G-code delle 364 prove e dei 653 controlli della [serie precedente](#riempimento-fra-pareti-a-transizione-zero) sono rimasti identici byte per byte, anche passando da uno a quattro thread. Il confronto a dieci strati resta a 328 casi conformi su 362 distinti. Sui 14 modelli da 100 e 300 strati, le 19 sezioni per strato concordano con OrcaSlicer 2.5.4 per numero e ruolo delle linee e per larghezza entro 0,01 mm in tutti i 53.200 confronti. Lo scarto sul filamento totale è inferiore allo 0,001% su ciascun modello. Sono simulazioni del G-code.
+
+```sh
+cargo test --locked --lib span_offsets_require_the_same_outline_and_pitch
+cargo test --locked --lib clipped_faces_recheck_overlap_and_local_grid_edits
+cargo build --locked --release --examples
+RAYON_NUM_THREADS=1 target/release/examples/bench modello.stl profile 40 profilo.json
+```
+
+### Biforcazioni sulla griglia Arachne
+
+Una nervatura lunga 20 mm si allarga da 1,65 a 2,35 mm lungo X. Con tre pareti da 0,4 mm, strati da 0,2 mm e `wall_transition_length=0%`, il terzo giro iniziava a 4,7987 mm dall’estremità stretta. La nuova versione e OrcaSlicer 2.5.4 lo iniziano a 13,4720 mm. Lo scarto sul filamento totale scende dal 14,4678% allo 0,0002%. Su questa geometria bastava un’unità della griglia, pari a 0,000001 mm, per estendere due passate sulla parte stretta. La [verifica del contatto](../src/walls/taper/fork.rs) tiene conto degli arrotondamenti delle proiezioni successive e della posizione della mesh.
+
+Il confronto riprende le [quattro serie di nervature](#riempimento-fra-pareti-a-transizione-zero) con disposizione automatica sul piatto da 200 × 200 mm. Ogni prova richiede che in 19 sezioni su ciascuno dei dieci strati coincidano numero e ruolo dei cordoni e che lo scarto di larghezza sia al massimo 0,01 mm. Lo scarto sul filamento totale deve restare entro l’1% e la somma degli scarti assoluti per ruolo entro il 2% del totale di riferimento.
+
+| Serie | Prima | Con verifica del contatto |
+|---|---:|---:|
+| Nervature da due a sei giri | 143/158 | 152/158 |
+| Variazioni di spessore su 26 mm | 107/112 | 110/112 |
+| Varianti del profilo | 39/40 | 39/40 |
+| Tre nervature a 18 orientamenti | 41/54 | 44/54 |
+
+Su 364 prove passano 345 casi. Due rotazioni a 0° ripetono lo stesso STL e lo stesso profilo delle nervature larghe. Escludendole si passa da **328 a 343 casi conformi su 362 distinti**. Nessun caso conforme è uscito dalle soglie. Sulla serie completa le sezioni conformi passano da 68.377 a 69.095 su 69.160 e il massimo scarto sul filamento dal 14,4678% allo 0,8994%.
+
+Se si considerano solo le pareti, passano 359 configurazioni distinte su 362. Nei tre casi rimanenti una larghezza interna è fuori soglia in una sezione per strato. Si tratta delle nervature da 0,75 a 4 mm con cinque e sei giri e della variante con `wall_distribution_count=4` da 0,28 a 3,15 mm. Negli altri 16 casi i 35 scarti interessano le superfici superiori e inferiori (11 modelli), il solido interno (2) e il riempimento sparso (3). Sulla nervatura da 1,65 a 3,5 mm con quattro pareti si passa da 149 a 189 sezioni su 190. Resta una differenza sul fondo del primo strato.
+
+Le serie aggiuntive si sovrappongono a quelle principali. Variando lo spessore iniziale passano 44 casi su 44, prima 42. Su cinque lunghezze da 14 a 34 mm passano 119 casi su 120, prima 108. Resta una differenza di larghezza sul pezzo lungo 14 mm da 1,06 a 1,65 mm con due giri. Su tre nervature a 49 orientamenti passano 147 prove su 147, prima 94.
+
+Disattivando `detect_overhang_wall` a 188°, 208°, 235°, 239°, 268°, 284° e 308°, passano 21 prove su 21, prima 8. In sette delle 21 coppie entrambi i programmi cambiano l’estrusione delle pareti interne dal secondo strato. Nelle altre 14 la variazione è inferiore a 0,0001 mm di filamento per strato. Sulle 210 coppie di strati lo scarto massimo fra le variazioni di filamento è circa 0,000002 mm. Il verso del ramo è un’approssimazione del ritaglio sui vertici coincidenti.
+
+Sui 653 controlli della serie precedente passano 640 prove, prima 639. L’unico G-code cambiato è quello della nervatura `angles-3-210`, che passa da 114 a 190 sezioni conformi. Il G-code di ogni prova Rust è identico con uno e quattro thread a parità di orologio.
+
+Sulle sette nervature modificate con tre, quattro o cinque giri, la mediana delle 49 misure interne di preparazione passa da 70,67 a 73,46 µs, su tre controlli a transizione standard da 29,45 a 33,04 µs. Ogni misura comprende 40 preparazioni con mesh già caricata su un thread, con un giro di riscaldamento e sette giri alternando l’ordine dei due eseguibili. Ripetendo il confronto su un solo core per 11 giri, le mediane passano da 65,18 a 61,62 µs sulle nervature (200 preparazioni per misura) e da 25,9 a 24,92 µs sui controlli (1.200 preparazioni). Sono misure locali su modelli piccoli.
+
+Il confronto diretto con OrcaSlicer 2.5.4 conferma 152 casi conformi sui 158 pezzi larghi, prima 143. Con avvio ed esportazione, la mediana per modello passa da 3,71 a 3,70 ms in Rust. La CLI di OrcaSlicer impiega 244,80 ms. Il tempo complessivo include i costi di avvio specifici dei due programmi.
+
+Per ripetere il confronto sui 158 casi larghi con la CLI ufficiale, aggiungere eventualmente `--baseline /percorso/inspect-precedente` all’ultimo comando. I risultati si riferiscono a simulazioni del G-code. Non misurano la qualità fisica di stampa.
+
+```sh
+cargo test --locked --test walls zero_transition
+cargo build --locked --release --examples
+RAYON_NUM_THREADS=1 python3 -B scripts/taper_benchmark.py /percorso/orca-slicer --zero --wide --arrange
+```
+
+### Raccordi brevi con transizione a zero
+
+Nel [calcolo delle pareti](../src/walls/taper.rs) il verso di percorrenza decide se un tratto breve può essere eliminato. Il motore conserva il contatto vicino all’estremità larga fino alla semplificazione, che precede la suddivisione delle variazioni di larghezza. Due rami geometricamente simmetrici possono quindi avere larghezze diverse alla stessa distanza dalla punta.
+
+Il confronto con OrcaSlicer 2.5.4 riprende le [prove sulle biforcazioni](#biforcazioni-sulla-griglia-arachne) con gli stessi profili, posizione e soglie. Le seguenti larghezze in mm sono ordinate per valore e misurate a 18 mm dall’estremità stretta su pezzi lunghi 20 mm. La risoluzione massima è 0,5 mm e la deviazione massima è 0,025 mm.
+
+| Spessore iniziale e finale | Giri | Coppia precedente | Coppia attuale | OrcaSlicer |
+|---|---:|---|---|---|
+| 0,75 e 4 mm | 5 o 6 | 0,4626 e 0,4626 | 0,4626 e 0,5094 | 0,4626 e 0,5094 |
+| 0,28 e 3,15 mm, distribuzione su quattro pareti | 4 | 0,4357 e 0,4357 | 0,3992 e 0,4357 | 0,3992 e 0,4357 |
+
+Abbassando la deviazione a 0,020 mm oppure la risoluzione a 0,3 mm, entrambi i programmi conservano i due contatti in questi esempi. Con risoluzione 0,5 mm il cambio avviene fra 0,022 e 0,023 mm nella prima geometria e fra 0,021 e 0,022 mm nella seconda. I valori indicano gli intervalli fra le prove.
+
+Nella serie principale, considerando solo le pareti, i casi conformi passano da 359 a **362 su 362 distinti**. Includendo tutti i ruoli si passa da 343 a 346. I 16 casi residui riguardano le superfici superiori o inferiori (11), il solido interno (2) e il riempimento sparso (3). Sulle 364 prove con le due ripetizioni, le sezioni conformi passano da 69.095 a 69.125 su 69.160. La larghezza rientra nella tolleranza di 0,01 mm in tutte le sezioni con numero e ruolo dei cordoni corretti.
+
+La semplificazione rimuove anche punti intermedi su tratti rettilinei. Cambiano 133 G-code su 364. I movimenti di estrusione scendono da 366.068 a 363.308, contro 362.496 di OrcaSlicer. Il numero di movimenti coincide in 215 prove, prima 122. Lo scarto sul filamento totale diminuisce in sette prove e rimane invariato nelle altre. Con uno e quattro thread, a parità di orologio, ogni prova produce lo stesso G-code Rust.
+
+Le prove aggiuntive usano il pezzo con cinque giri e quello con distribuzione su quattro pareti della tabella, più un pezzo lungo 14 mm da 1,06 a 1,65 mm con due giri. Si cambia un parametro alla volta. Alcune configurazioni ricorrono in più serie.
+
+| Parametro | Prima | Con semplificazione |
+|---|---:|---:|
+| 15 deviazioni da 0,005 a 0,05 mm | 24/45 | 45/45 |
+| 13 risoluzioni da 0,1 a 0,5 mm | 22/39 | 39/39 |
+| 25 lunghezze da 12 a 36 mm | 66/75 | 75/75 |
+| 42 orientamenti per pezzo | 72/126 | 103/126 |
+
+Nelle prove di lunghezza lo scarto massimo di filamento sale dallo 0,6250% allo 0,7760%, entro la soglia dell’1%. Le rotazioni comprendono multipli di 10° e sei angoli vicini agli assi. In otto rotazioni del pezzo con cinque giri, una delle 19 sezioni cade fuori dai percorsi di entrambi i programmi su ogni strato. Le otto prove restano fuori soglia. Come verifica separata, spostando l’origine di misura di circa 0,803 mm lungo l’asse del pezzo per entrambi i file, le 190 sezioni di ciascun caso coincidono entro le tolleranze. L’origine alternativa è il punto medio dell’intervallo coperto dalla parete esterna di OrcaSlicer sul primo strato.
+
+Le altre 15 rotazioni fuori soglia mostrano differenze effettive sulle pareti. Lo scarto massimo di filamento è 6,155% sul pezzo con quattro pareti a 200°. Nella [serie precedente](#biforcazioni-sulla-griglia-arachne) passano 120 prove su 120 variando lunghezza e spessore, prima 119. Restano conformi le 44 varianti dello spessore iniziale, le 147 rotazioni e le 21 prove con rilevamento disattivato. Sui 653 controlli passano ancora 640 prove e 648 G-code restano identici byte per byte.
+
+Sulle sette nervature modificate con due, tre, quattro, cinque o sei giri, la mediana delle 49 misure interne di preparazione passa da 81,98 a 89,68 µs, su tre controlli a transizione standard da 26,98 a 29,05 µs. Ogni misura comprende 40 preparazioni con mesh già caricata su un thread, con un giro di riscaldamento e sette giri alternando l’ordine dei due eseguibili. Ripetendo il confronto su un solo core per 11 giri, le mediane passano da 83,44 a 77,56 µs sulle nervature (200 preparazioni per misura) e da 24,46 a 23,52 µs sui controlli (1.200 preparazioni). Sono misure locali su modelli piccoli.
+
+Il confronto diretto con OrcaSlicer 2.5.4 conferma 155 casi conformi sui 158 pezzi larghi, prima 152. Con avvio ed esportazione, la mediana per modello passa da 3,36 a 3,67 ms in Rust. La CLI di OrcaSlicer impiega 218,64 ms. Il tempo complessivo include i costi di avvio specifici dei due programmi.
+
+Per ripetere il confronto sui 158 pezzi larghi, compilare la versione precedente in una cartella separata e aggiungere facoltativamente `--baseline /percorso/inspect-precedente` all’ultimo comando. Le prove misurano il G-code simulato e non la stampa fisica.
+
+```sh
+cargo test --locked --test walls zero_transition
+cargo build --locked --release --examples
+RAYON_NUM_THREADS=1 python3 -B scripts/taper_benchmark.py /percorso/orca-slicer --zero --wide --arrange
+```
+
+### Superfici e riempimento sulla punta Arachne
+
+Quando il numero di pareti è limitato e la lunghezza di transizione è zero, nella cavità all’estremità larga di una nervatura può rimanere una piccola rientranza. Ora il [calcolo delle pareti](../src/walls/taper.rs) conserva il punto sull’asse fra i due contatti laterali prima di orientare il poligono. Il [riempimento](../src/toolpath.rs) usa il contorno con la rientranza per ritagliare le passate sull’intera zona. Per il solido stretto calcolato lungo l’asse rimane disponibile il quadrilatero convesso.
+
+In OrcaSlicer 2.5.4 i percorsi chiusi di larghezza zero delimitano il contorno interno in [WallToolPaths.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/WallToolPaths.cpp#L761). [PerimeterGenerator.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PerimeterGenerator.cpp#L3135) filtra le zone troppo strette e applica la sovrapposizione con le pareti. Per la superficie piena [FillBase.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillBase.cpp#L401) limita l’aumento del passo al 20% e [FillRectilinear.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillRectilinear.cpp#L2817) posiziona la prima passata a mezzo passo dal bordo.
+
+La [proiezione dei gusci](../src/toolpath/shells.rs) ora salta l’intersezione quando il materiale corrente e il contorno di riferimento coincidono, anche se il primo strato usa impostazioni diverse per le pareti. In questo modo piccoli residui dell’intersezione non sottraggono spazio al riempimento sparso.
+
+Le misure seguenti provengono da nervature lunghe 20 mm, alte 2 mm, con strati da 0,2 mm e larghezza nominale di 0,4 mm. Le coordinate sono relative al centro del piatto.
+
+| Spessori, rotazione e pareti | Misura | Prima | Ora | OrcaSlicer |
+|---|---|---:|---:|---:|
+| 0,28–2,35 mm, 15°, due pareti | Passate orizzontali sul fondo | 3 | 4 | 4 |
+| Stesso pezzo | Passo medio sul fondo in mm | 0,4434 | 0,4285 | 0,4285 |
+| 0,28–3,15 mm, 5°, tre pareti | Passate sull’ultimo strato | 7 | 6 | 6 |
+| 0,28–3,15 mm, 90°, tre pareti | Inizio del riempimento sparso in Y al quarto strato in mm | 5,9938 | 6,0061 | 6,0061 |
+| 1,20–2,50 mm, 0°, due pareti, solido da 0,45 mm | Passate verticali sparse al quarto strato | 4 | 5 | 5 |
+
+Su una nervatura da 0,28 a 2,35 mm ruotata di 180°, la rientranza taglia il contorno arretrato di mezzo passo ma lascia spazio per una passata rettilinea. Per le linee indipendenti di una superficie, il motore [riunisce i due tratti](../src/toolpath/anchors/infill.rs) se il contorno esterno di lavoro copre l’intero intervallo. La prima passata superiore rimane così continua per 0,4994 mm. Le linee con ritorno lungo la parete richiedono spazio aggiuntivo per la curva.
+
+Il confronto usa OrcaSlicer 2.5.4 e le soglie delle [prove sulle biforcazioni](#biforcazioni-sulla-griglia-arachne). Verifica numero, ruolo e larghezza dei cordoni entro 0,01 mm in 19 sezioni su ciascuno dei 10 strati. Lo scarto sul filamento deve restare entro l’1% in totale e la somma degli scarti assoluti per ruolo entro il 2% del consumo di riferimento.
+
+| Serie principale | Prima | Ora |
+|---|---:|---:|
+| Nervature larghe | 155/158 | 156/158 |
+| Spessori variabili | 110/112 | 110/112 |
+| Profili | 39/40 | 40/40 |
+| Rotazioni | 44/54 | 52/54 |
+| Configurazioni distinte dopo aver escluso due ripetizioni | **346/362** | **356/362** |
+
+Le pareti restano conformi nelle 362 configurazioni distinte. Sui 364 confronti con le due ripetizioni, le sezioni conformi passano da 69.125 a 69.147 su 69.160. Dei sei casi fuori soglia, due hanno una passata mancante sul fondo di una cavità divisa e due hanno ritorni diversi sul fondo a 120° e 235°. Negli ultimi due il solido interno è più largo di circa 0,02 mm agli strati 2, 3, 8 e 9.
+
+Cambiano 37 G-code su 364. Lo scarto sul filamento per ruolo scende in 36 confronti e resta invariato negli altri. Quello sul consumo totale diminuisce in 33 prove e cresce in tre, al massimo di 0,00155 punti percentuali.
+
+Per rilevare anche le interruzioni fra sezioni, sui casi distinti modificati si è misurata la lunghezza di estrusione per ruolo e strato. La tabella riporta la somma degli scarti assoluti rispetto al G-code di OrcaSlicer in mm di percorso XY. Un percorso della stessa lunghezza può comunque avere direzione o posizione diversa.
+
+| Ruolo | Prima | Ora |
+|---|---:|---:|
+| Superficie inferiore | 6,43870 | 0,00645 |
+| Superficie superiore | 3,06090 | 0,00440 |
+| Riempimento sparso | 3,03155 | 0,00181 |
+
+Le prove aggiuntive variano l’orientamento o la lunghezza su quattro profili, da 0,28 a 2,35 mm, da 0,85 a 2,10 mm, da 0,28 a 3,15 mm e da 0,28 a 2,50 mm. Il terzo usa tre pareti. Gli altri ne usano due. Un’altra serie usa pezzi da 1,20 a 2,50 mm, da 0,28 a 2,35 mm e da 0,28 a 3,15 mm a 0° e 90°. Combina larghezze iniziali di 0,40, 0,42 e 0,45 mm con larghezze del pieno di 0,40, 0,44, 0,45 e 0,46 mm. Alcune configurazioni ricorrono in più serie.
+
+| Variazione | Prima | Ora |
+|---|---:|---:|
+| 40 orientamenti su pezzi lunghi 20 mm | 110/160 | 148/160 |
+| Lunghezze di 16, 22, 28 e 34 mm a otto angoli | 104/128 | 116/128 |
+| Larghezze del primo strato e del solido interno | 45/72 | 68/72 |
+
+Nella serie delle lunghezze, su tre pezzi da 16 mm con tre pareti una sezione rimane vuota in entrambe le simulazioni a ogni strato. Le tre prove restano fuori soglia. A 30° e 45° ci sono anche differenze sul fondo, mentre a 120° le altre sezioni coincidono entro le tolleranze. Le quattro prove fuori soglia nella serie delle larghezze riguardano il fondo della nervatura da 0,28 a 2,35 mm a 0° con primo strato da 0,45 mm.
+
+Con orologio fissato, i G-code di RustSlicer prodotti a uno e quattro thread coincidono byte per byte per ogni configurazione. I 653 controlli della [serie precedente](#raccordi-brevi-con-transizione-a-zero) danno tutti lo stesso G-code della versione precedente e 640 superano le soglie. Nessuna configurazione già conforme esce dalle tolleranze nelle serie verificate.
+
+Sulle sette nervature modificate con due o tre giri, la mediana delle 49 misure interne di preparazione passa da 161,58 a 171,68 µs, su tre controlli a transizione standard da 26,5 a 26,23 µs. Ogni misura comprende 40 preparazioni con mesh già caricata su un thread, con un giro di riscaldamento e sette giri alternando l’ordine dei due eseguibili. Ripetendo il confronto su un solo core per 11 giri, le mediane passano da 146,56 a 166,94 µs sulle nervature (200 preparazioni per misura) e da 24,03 a 24,75 µs sui controlli (1.200 preparazioni). Su un solo core le sei nervature ruotate richiedono più tempo. La nervatura da 1,20 a 2,50 mm con solido da 0,45 mm scende da 593,82 a 387,44 µs. Sono misure locali su modelli piccoli.
+
+Il confronto diretto con OrcaSlicer 2.5.4 conferma 156 casi conformi sui 158 pezzi larghi, prima 155. Con avvio ed esportazione, la mediana per modello passa da 3,34 a 3,49 ms in Rust. La CLI di OrcaSlicer impiega 198,01 ms. Il tempo complessivo include i costi di avvio specifici dei due programmi.
+
+Per ripetere i test e il confronto sui 158 pezzi larghi, sostituire il percorso con quello della CLI di OrcaSlicer. L’opzione facoltativa `--baseline /percorso/inspect-precedente` aggiunge una versione precedente di RustSlicer. Tutte le misure riguardano simulazioni di G-code.
+
+```sh
+cargo test --locked --test walls zero_transition
+cargo build --locked --release --examples
+RAYON_NUM_THREADS=1 python3 -B scripts/taper_benchmark.py /percorso/orca-slicer --zero --wide --arrange
+```
+
+### Riuso delle superfici e verifica dello spazio per i ponti
+
+Una nervatura a sezione costante può richiedere lo stesso contorno per il fondo e per la faccia superiore. Nella [serie sulla punta Arachne](#superfici-e-riempimento-sulla-punta-arachne), la nervatura a 15° da 0,28 a 2,35 mm richiedeva due espansioni identiche per le superfici al 25% di sovrapposizione e una distinta per il riempimento sparso al 15%.
+
+Il [motore dei percorsi](../src/toolpath.rs) conserva ora il primo contorno completo anche per una cavità singola con rientranza. Il riuso è limitato alla stessa sezione, a una superficie piena, con identica sovrapposizione e senza perimetri aggiuntivi. Una faccia parziale conserva il proprio calcolo. Ogni superficie determina separatamente la direzione e il passo delle passate.
+
+Per i [ponti interni](../src/toolpath/internal.rs) OrcaSlicer 2.5.4 restringe la zona da verificare di tre passi per lato nel caso standard e di un passo per lato nelle altre due modalità di filtro, come in [PrintObject.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L3156). Se il riempimento sparso occupa tutta la zona interna, RustSlicer misura l’estensione della zona espansa perpendicolarmente al lato più lungo della prima isola. La misura include tutte le isole. Quando l’estensione è inferiore al doppio del margine di oltre 0,000001 mm, il restringimento non può lasciare spazio per un ponte. Nei casi vicini alla soglia e per le zone parziali rimane attivo il calcolo geometrico completo.
+
+Con orologio fissato, le due versioni di RustSlicer producono G-code identico byte per byte in 1.999 prove su nervature, pareti sottili e interstizi e in 129 prove sui ponti interni. I conteggi includono le ripetizioni fra serie. Lo stesso controllo passa fra uno e quattro thread. Nella serie principale restano conformi 356 configurazioni distinte su 362, con le sole pareti conformi in tutte. I sei scarti residui riguardano il fondo e il solido interno.
+
+La CLI di OrcaSlicer conferma 102 prove su 102 sui ponti interni e 27 su 27 con cambi di sezione. Il confronto richiede gli stessi strati per ponti, solido e riempimento sparso, quote Z entro 0,00001 mm e consumo di filamento per ruolo entro il 10%.
+
+Sulle sette nervature con due o tre giri della serie precedente, la mediana delle 49 misure interne di preparazione passa da 156,29 a 156,15 µs, su tre controlli a transizione standard da 22,86 a 25,59 µs. Ogni misura comprende 40 preparazioni con mesh già caricata su un thread, con un giro di riscaldamento e sette giri alternando l’ordine dei due eseguibili. Ripetendo il confronto su un solo core per 11 giri, le mediane passano da 157,95 a 143,01 µs sulle nervature (200 preparazioni per misura) e da 22,05 a 22,02 µs sui controlli (1.200 preparazioni). Sono misure locali su modelli piccoli.
+
+Il confronto diretto con OrcaSlicer 2.5.4 conferma 156 casi conformi sui 158 pezzi larghi per entrambe le versioni. Con avvio ed esportazione, la mediana per modello passa da 3,21 a 3,43 ms in Rust. La CLI di OrcaSlicer impiega 197,43 ms. Il tempo complessivo include i costi di avvio specifici dei due programmi.
+
+La misura su un solo core è stata estesa a 160 combinazioni di spessore e rotazione della serie precedente. Per ciascuna si è scartato un giro di riscaldamento e si è presa la mediana di cinque misure da 64 preparazioni per versione, alternando l’ordine. Le colonne dei tempi riportano la mediana dei tempi per modello. La variazione è la mediana delle variazioni percentuali calcolate a coppie.
+
+| Spessori in mm | Prima in µs | Ora in µs | Variazione | Casi più veloci |
+|---|---:|---:|---:|---:|
+| 0,85–2,1 | 129,63 | 119,89 | -7,4% | 34/40 |
+| 0,28–2,35 | 146,61 | 136,35 | -5,9% | 34/40 |
+| 0,28–2,5 | 153,03 | 142,24 | -6,4% | 35/40 |
+| 0,28–3,15 | 165,11 | 154,26 | -6,1% | 34/40 |
+| **Tutte** | 149,81 | 139,67 | -6,5% | 137/160 |
+
+Per ripetere le verifiche di geometria e il confronto con la CLI, sostituire il percorso indicato con il comando OrcaSlicer. I confronti riguardano il G-code simulato.
+
+```sh
+cargo test --locked --lib toolpath::
+cargo build --locked --release --examples
+python3 -B scripts/internal_bridge_benchmark.py /percorso/orca-slicer --strict
+python3 -B scripts/internal_bridge_benchmark.py /percorso/orca-slicer --strict --ledges
+RAYON_NUM_THREADS=1 python3 -B scripts/taper_benchmark.py /percorso/orca-slicer --zero --wide --arrange
+```
+
+### Passate di superficie tra due cavità Arachne
+
+Su una nervatura a transizione zero, i due contorni interni separati al momento di generare le pareti possono riunirsi dopo la sovrapposizione. Il [piano delle pareti](../src/walls.rs) conserva l’origine comune delle cavità anche quando una è troppo corta per un anello di riempimento solido. Questa informazione serve a posizionare la prima passata a mezzo passo dal bordo.
+
+Per una faccia piena che occupa l’intera zona interna di una nervatura convessa, il [motore dei percorsi](../src/toolpath.rs) applica la chiusura geometrica di [LayerRegion.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/LayerRegion.cpp#L548). Il raggio è pari a 0,55 × 0,65 × 1,05 volte il passo del solido. Il motore elimina i vertici quasi allineati prima di ogni offset per conservare l’angolo del restringimento. Usa la superficie risultante se le due cavità formano un solo poligono e la riutilizza sulla faccia opposta a parità di sovrapposizione.
+
+Il [ritaglio delle passate](../src/toolpath/anchors/infill.rs) usa due contorni, a 0,05 e 0,5 passi dal bordo, come in [FillRectilinear.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillRectilinear.cpp#L2773). Sulle linee indipendenti e sulle superfici con una sola riga, le due isole del contorno più interno possono ricadere nello stesso intervallo del contorno esterno. Il motore elabora insieme le intersezioni sulla stessa riga e stampa una sola volta l’intervallo continuo. Una rientranza che interrompe il contorno esterno ferma la passata. Le curve tra righe adiacenti conservano la separazione fra isole.
+
+Lunghezze XY estruse in millimetri su nervature lunghe 20 mm con larghezza iniziale di 0,4 mm. Le misure provengono dal G-code simulato ad alta precisione.
+
+| Spessore iniziale e finale | Pareti | Superficie | Prima | Ora | OrcaSlicer 2.5.4 |
+|---|---:|---|---:|---:|---:|
+| 0,75–2,8 mm | 3 | Fondo | 0,8743 | 0,9904 | 0,9902 |
+| 1,65–3,5 mm | 4 | Fondo | 0,6981 | 2,4533 | 2,4534 |
+| 0,28–2,8 mm | 3 | Fondo | 1,3177 | 1,9342 | 1,9342 |
+| 0,28–2,8 mm | 3 | Superiore | 0,4908 | 1,7788 | 1,7788 |
+
+La serie principale passa da 356 a 358 configurazioni conformi su 362 distinte. La serie comprende due ripetizioni. Cambiano 10 G-code su 364. Sulle 158 nervature larghe le sezioni conformi passano da 30.018 a 30.020 su 30.020. Rimangono quattro configurazioni fuori soglia. A 120° e 235° cambia il lato di partenza dello zigzag sul fondo. Su due nervature da 26 mm i cordoni del solido interno sono più larghi di circa 0,02 mm agli strati 2, 3, 8 e 9.
+
+Per le combinazioni di strato e ruolo con lunghezza modificata nella serie principale, la somma degli scarti assoluti delle lunghezze XY per strato e ruolo passa da 3,3811 a 0,0492 mm sul fondo e da 6,3948 a 0,0546 mm in superficie superiore. Il massimo scarto sul consumo totale scende dallo 0,8994% allo 0,1439%. Su una nervatura da 0,28 a 2,8 mm lo scarto totale sale dallo 0,0804% allo 0,1439%. Prima l’eccesso di 0,0451 mm nel solido interno compensava in parte una carenza di 0,0642 mm di filamento sulle due superfici. Su questo pezzo la somma degli scarti assoluti per ruolo scende dallo 0,3965% allo 0,1722%.
+
+Un confronto mirato sulla CLI di OrcaSlicer 2.5.4 passa da 78 a 80 casi conformi su 80. La prova incrocia quattro nervature lunghe 20 mm con cinque angoli (0°, 2°, 7°, 90°, 178°) e quattro larghezze iniziali (0,38, 0,40, 0,42 e 0,45 mm). Gli spessori iniziali e finali sono 0,28–2,8 mm, 0,75–2,8 mm, 1,65–3,5 mm e 0,8–2,7142 mm. La terza nervatura ha quattro pareti, le altre ne hanno tre. Le 80 prove includono i due casi recuperati della serie principale e usano le stesse [soglie di confronto](#biforcazioni-sulla-griglia-arachne).
+
+Nella serie che varia la larghezza iniziale e quella del solido interno, i casi conformi passano da 68 a 72 su 72. Il fondo recupera circa 0,123 mm per pezzo su quattro nervature da 0,28 a 2,35 mm con linea iniziale da 0,45 mm. La serie comprende spessori, lunghezze e rotazioni già presenti in altre prove.
+
+Su 2.079 confronti, comprese le ripetizioni, nessun caso prima conforme scende sotto le soglie. Cambiano 26 G-code rispetto alla versione precedente. A orologio fissato, i file prodotti dalla nuova versione con uno e quattro thread sono identici in tutti i confronti.
+
+Sulle 158 nervature larghe il confronto diretto con OrcaSlicer 2.5.4 passa da 156 a 158 casi conformi. La mediana locale dei tempi per modello passa da 3,37 a 3,68 ms per RustSlicer su un thread. Per la CLI di OrcaSlicer si misurano 211,97 ms. La misura include avvio, caricamento ed esportazione. Su modelli così piccoli questi costi impediscono di isolare la velocità del solo motore geometrico.
+
+Per ripetere il controllo sui contorni e sulle 158 nervature larghe, indicare il percorso della CLI.
+
+```sh
+cargo test --locked --test walls pinched_pocket
+cargo build --locked --release --examples
+RAYON_NUM_THREADS=1 python3 -B scripts/taper_benchmark.py /percorso/orca-slicer --zero --wide --arrange
+```
+
+### Solido interno alla punta delle nervature
+
+Nelle cavità più corte, il riempimento concentrico può ridursi a un solo piccolo cordone. [FillConcentric.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillConcentric.cpp#L132-L145) usa i [parametri predefiniti di Arachne](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/WallToolPaths.hpp#L24-L41) per la semplificazione del solido. La [regola sui segmenti corti](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/WallToolPaths.cpp#L183) può eliminare un vertice da un solo lato della cavità.
+
+Su una cavità a fondo piatto il [calcolo dell’asse](../src/walls/taper.rs) verifica ciascun raccordo nell’ordine del contorno. Sostituisce due lati con la corda quando il lato in ingresso è più corto di 0,5 mm, quello in uscita misura al massimo 1 mm e la distanza del vertice dalla corda non supera 0,025 mm. Conserva l’identità dei fianchi anche quando, prolungandoli, il fondo diventa il lato più lungo. Ricalcola centro e raggio per il [cordone isolato](../src/walls/taper/solid.rs). L’apertura e le passate continue usano la geometria iniziale.
+
+Il [percorso su un massimo isolato](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp#L2077) parte da sei punti su un cerchio di raggio pari a un ottavo del passo. Il percorso è aperto. Per il solido interno, anche nelle cavità triangolari, RustSlicer inverte l’ordine dei punti prima della semplificazione. Questo determina quali punti restano quando il percorso passa da cinque segmenti a tre.
+
+Larghezza del cordone in millimetri agli strati 2, 3, 8 e 9 su nervature lunghe 26 mm, tre pareti, ugello da 0,4 mm, strati da 0,2 mm e lunghezza di transizione a zero. L’ultima colonna riporta i segmenti per strato.
+
+| Spessore iniziale e finale | Prima | Ora | OrcaSlicer 2.5.4 | Segmenti prima → ora |
+|---|---:|---:|---:|---:|
+| 0,28–2,8642 mm | 0,537200 | 0,517335 | 0,517336 | 5 → 5 |
+| 1,25–2,7142 mm | 0,449397 | 0,429400 | 0,429402 | 5 → 3 |
+
+Sul primo modello la distanza del vertice dalla corda è 0,0235 mm e il lato in uscita misura 0,9632 mm. Riducendo lo spessore finale a 2,8242 mm la distanza sale a 0,0268 mm. Aumentandolo a 2,8842 mm il lato in uscita arriva a 1,0839 mm. In entrambi i casi il vertice rimane.
+
+La serie principale passa da 358 a 360 configurazioni conformi su 362 distinte secondo le [soglie di confronto](#biforcazioni-sulla-griglia-arachne). Compresi i due duplicati, cambiano 49 G-code su 364. La serie sul solido interno passa da 110 a 112 casi conformi su 112. Restano tre sezioni fuori soglia sul fondo del primo strato delle due nervature ruotate a 120° e 235°. Le sole pareti superano il controllo in tutti i 364 casi.
+
+Due serie aggiuntive usano la CLI di OrcaSlicer 2.5.4. Variando lo spessore finale dei due profili della tabella di −0,04, −0,02, 0, +0,02 e +0,04 mm a nove angoli, si passa da 77 a 87 casi conformi su 90. Restano tre differenze sul fondo, due a 135° e una a 235°. Variando la lunghezza di cinque profili da 16 a 36 mm si passa da 56 a 59 su 60. Sulla nervatura da 18 mm con spessore da 0,28 a 2,8642 mm il riempimento sparso agli strati 5 e 7 si interrompe per 0,1425 mm fra due cavità, mentre OrcaSlicer genera una passata continua.
+
+Per controllare anche la direzione, nel G-code di riferimento si cercano cordoni isolati di tre o cinque segmenti con lati e apertura compatibili con l’esagono. Il controllo riguarda 476 percorsi in 119 prove delle serie sul solido, sulle nervature larghe, sull’angolo e sulla lunghezza. Prima si identificavano 448 percorsi in Rust, di cui 332 entro 0,01 mm in larghezza. Nessuno aveva tutti i vertici entro 0,001 mm nell’ordine di estrusione. Ora tutti i 476 percorsi rispettano entrambe le soglie. Lo scarto massimo è 0,000544 mm in larghezza e meno di 0,000539 mm in XY.
+
+Sull’insieme dei 2.229 confronti, comprese le ripetizioni, i casi conformi passano da 2.148 a 2.163. Cambiano 151 G-code e nessun caso prima conforme scende sotto le soglie. A orologio fissato, la nuova versione genera file identici con uno e quattro thread in tutti i confronti. Queste prove misurano il G-code simulato e non includono stampe fisiche.
+
+Il confronto diretto sulle 158 nervature larghe supera le soglie in entrambe le versioni su tutti i modelli. La mediana per modello è 3,27 ms prima e 3,55 ms ora per RustSlicer su un thread, contro 202,42 ms per la CLI di OrcaSlicer 2.5.4. Il tempo include avvio, caricamento ed esportazione.
+
+Sulle 119 prove con cordoni isolati, sei ripetizioni per modello alternando la versione avviata per prima danno mediane di 2,73 e 2,96 ms. Ripetendo le 714 coppie con entrambi gli eseguibili copiati nella stessa cartella, le mediane sono 2,69 e 2,71 ms e la mediana delle differenze per coppia è −0,007 ms. La differenza iniziale non si riproduce con la stessa entità. Questi tempi non isolano il costo della geometria.
+
+Per ripetere il controllo sul solido interno e sulle 158 nervature larghe, indicare il percorso della CLI.
+
+```sh
+cargo test --locked --test walls pinched_pocket
+cargo test --locked --test walls triangular_solid_traverses
+cargo build --locked --release --examples
+RAYON_NUM_THREADS=1 python3 -B scripts/taper_benchmark.py /percorso/orca-slicer --zero --wide --arrange
+```
+
+### Riempimento sparso tra le punte Arachne
+
+Su una nervatura a transizione zero, la forma della punta determina se il riempimento rettilineo può attraversare entrambe le cavità. [PerimeterGenerator.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PerimeterGenerator.cpp#L3111-L3141) restringe il contorno, poi lo espande includendo la sovrapposizione con la parete. [ClipperUtils.hpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/ClipperUtils.hpp#L38-L40) limita a tre volte la distanza di espansione il prolungamento del vertice.
+
+Il [calcolo delle pareti](../src/walls/taper.rs) conserva l’intersezione dei fianchi per il riempimento rettilineo se il seno del semiangolo al vertice è almeno 1/3. Per una punta più acuta conserva il taglio piatto. Il [piano delle pareti](../src/walls.rs) indica quale cavità ha il contorno alternativo, così il solido concentrico mantiene la geometria usata per calcolare il cordone. Quando due cavità si toccano in un punto, il [calcolo della sovrapposizione](../src/toolpath.rs) tronca la distanza sulla griglia di 0,000001 mm.
+
+[FillRectilinear.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillRectilinear.cpp#L436-L444) scarta i contorni troppo piccoli dopo l’offset. Nella [cache dei contorni](../src/toolpath/anchors/infill.rs) il limite d’area per le isole interne è 0,01 volte il quadrato di mezzo passo. Con passo di 0,35708 mm vale circa 0,000319 mm². Una passata libera raggiunge il contorno esterno a 0,05 passi dal bordo. Per una singola riga o con collegamenti disattivati, se due intervalli interni appartengono allo stesso intervallo esterno il motore emette una sola linea. Un foro che interrompe l’intervallo esterno mantiene separati i due tratti.
+
+Le misure della tabella provengono dal quinto strato di nervature orizzontali da 0,28 a 2,8642 mm, tre pareti, strati da 0,2 mm e riempimento rettilineo al 20%. Le coordinate sono distanze in millimetri dal centro del modello lungo la nervatura. La virgola separa i decimali.
+
+| Lunghezza | Sovrapposizione | Rust prima | Rust ora | OrcaSlicer 2.5.4 |
+|---|---:|---|---|---|
+| 18 mm | 15% | 5,9641–7,0703 e 7,2128–7,9215 | 5,9641–7,9215 | 5,9641–7,9216 |
+| 19 mm | 15% | 6,2986–7,4561 e 7,6420–8,4215 | 6,2986–7,4561 e 7,6420–8,4215 | 6,2986–7,4561 e 7,6420–8,4216 |
+| 19 mm | 5% | 6,3343–7,4204 e 7,6778–8,3858 | 7,6778–8,3858 | 7,6777–8,3859 |
+| 16 mm | 5% | 6,3897–6,8858 | 6,2638–6,8858 | 6,2638–6,8858 |
+| 17 mm | 5% | 5,6655–6,6490 e 6,8191–7,3858 | 6,6490–7,3858 | 5,6655–7,3858 |
+
+La serie su cinque profili e dodici lunghezze passa da 59 a 60 casi conformi. Sulla nervatura da 18 mm scompare l’interruzione di 0,1425 mm agli strati 5 e 7. Sulla nervatura da 19 mm con sovrapposizione al 15% resta una separazione di circa 0,186 mm in entrambi i programmi.
+
+Altre 144 simulazioni con OrcaSlicer 2.5.4 combinano sei lunghezze (16, 17, 18, 19, 20 e 22 mm), sei sovrapposizioni (da 0% a 25% a passi di 5%) e quattro rotazioni (0°, 90°, 180°, 270°). Con le [soglie delle nervature](#biforcazioni-sulla-griglia-arachne) i casi conformi passano da 116 a 143. Un controllo separato confronta numero e coordinate dei tratti sulla prima riga parallela all’asse, al quarto o quinto strato secondo la rotazione. Con tolleranza di 0,001 mm per estremo si passa da 102 a 143 prove conformi. Sulla nervatura da 17 mm al 5% e 0° RustSlicer lascia vuota la cavità più piccola. A 270° anche OrcaSlicer la lascia vuota.
+
+Una seconda serie di 96 simulazioni usa otto lunghezze (16, 17,5, 17,9, 18, 18,1, 18,5, 19 e 21 mm), tre densità (15%, 30%, 50%) e quattro angoli (0°, 5°, 45°, 270°). Si passa da 81 a 93 prove conformi. A 16 mm e 45° l’ultima sezione riferita al centro del rettangolo d’ingombro non intercetta estrusioni in nessuno dei due G-code, su tutti i dieci strati. Il confronto considera fallita ogni sezione vuota. Centrando le stesse 19 sezioni per strato sul punto medio dell’asse della nervatura si passa da 84 a 96 prove conformi. Il controllo aggiuntivo non cambia il punteggio originale.
+
+Su 2.469 confronti, comprese le ripetizioni, i casi conformi passano da 2.360 a 2.400. Cambiano 85 G-code. Nessuna prova prima conforme scende sotto le soglie. Con orologio fissato, RustSlicer genera file identici con uno e quattro thread. La serie principale resta a 360 configurazioni conformi su 362 distinte. I due scarti riguardano il fondo a 120° e 235°. Le misure si riferiscono al G-code simulato.
+
+Sulle 144 combinazioni di lunghezza, rotazione e sovrapposizione, ogni eseguibile lavora su un thread dalla stessa cartella. Dopo un giro di riscaldamento si alterna la versione avviata per prima, sei coppie per modello. Sulle 864 coppie la mediana per avvio passa da 2,42 a 2,39 ms. La mediana delle differenze per coppia è −0,014 ms.
+
+Nel confronto diretto sulle 158 nervature larghe, tutte conformi prima e dopo, le mediane per modello sono 2,99 ms prima e 3,06 ms ora per RustSlicer e 191,32 ms per la CLI di OrcaSlicer 2.5.4. I tempi includono avvio, caricamento ed esportazione. La differenza fra versioni Rust cambia segno fra le due serie e non dimostra un’accelerazione del motore.
+
+Per ripetere i test sul taglio della punta, sul foro e sulle nervature larghe
+
+```sh
+cargo test --locked --test walls pinched_pocket_sparse_row
+cargo test --locked --lib sparse_rows_extend
+cargo build --locked --release --examples
+RAYON_NUM_THREADS=1 python3 -B scripts/taper_benchmark.py /percorso/orca-slicer --zero --wide --arrange
+```
+
+### Direzione dello zigzag sulle nervature inclinate
+
+Su una striscia inclinata con un numero dispari di righe, lo zigzag tocca lo stesso numero di volte ciascun fianco. Due percorsi possono avere la stessa lunghezza geometrica ma lasciare le estremità libere sui lati opposti del fondo.
+
+[FillRectilinear.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillRectilinear.cpp#L2009-L2094) somma metà della lunghezza di ogni raccordo in ordine di scansione, in singola precisione, prima di convertire il totale in millimetri. OrcaSlicer [confronta i due versi](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillRectilinear.cpp#L2188-L2199) e integra il costo nella ricerca del percorso fra regioni.
+
+Nel [riempimento solido di RustSlicer](../src/toolpath/anchors/infill.rs) il confronto aggiuntivo interviene quando le due somme differiscono di meno di 0,0001 mm. Richiede almeno tre righe consecutive, in numero dispari, con un intervallo per riga. I due fianchi devono restare sugli stessi segmenti e spostarsi nello stesso verso, almeno uno di oltre mezzo passo per riga. Il motore ricava le due lunghezze dalle pendenze e somma i raccordi in singola precisione nei due ordini. Se i totali coincidono ancora, la prima passata segue lo spostamento laterale, così il primo raccordo prosegue nello stesso verso. È una regola locale. La [scelta iniziale fra regioni di OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillRectilinear.cpp#L2435-L2448) dipende anche dal generatore pseudocasuale.
+
+La tabella riguarda il primo strato di due nervature da 20 mm, con due pareti Arachne, transizione zero e ugello da 0,4 mm. La variazione di X del primo tratto è positiva verso destra. Lo scarto è la massima distanza XY fra gli estremi corrispondenti di tutti i tratti estrusi del fondo, nello stesso ordine.
+
+| Profilo e angolo | Tratti | ΔX prima | ΔX ora | ΔX OrcaSlicer 2.5.4 | Scarto prima | Scarto ora |
+|---|---:|---:|---:|---:|---:|---:|
+| 0,28–2,35 mm a 120° | 17 | +0,4307 mm | −0,4196 mm | −0,4197 mm | 1,0074 mm | 0,00014 mm |
+| 0,85–2,1 mm a 235° | 12 | −0,5674 mm | +0,5868 mm | +0,5869 mm | 0,7718 mm | 0,00014 mm |
+
+Con le [soglie delle nervature](#biforcazioni-sulla-griglia-arachne) la serie principale passa da 360 a 362 successi su 362 configurazioni distinte. Il controllo richiede tipo e numero dei cordoni uguali, larghezza entro 0,01 mm in ciascuna delle 190 sezioni, errore di filamento totale entro l’1% e somma degli scarti assoluti per ruolo entro il 2% del consumo di riferimento. Sui 2.469 confronti già disponibili, incluse le ripetizioni, si passa da 2.400 a 2.410 successi senza perdere casi prima conformi.
+
+Altre 192 simulazioni con OrcaSlicer 2.5.4 combinano 48 rotazioni con quattro profili. Tre nervature da 20 mm si allargano da 0,28 a 2,35 mm, da 0,85 a 2,1 mm e da 0,28 a 3,15 mm. Una da 26 mm va da 1,25 a 2,6942 mm. Le prime due hanno due pareti, le altre tre pareti. Si passa da 173 a 178 successi. Sette casi migliorano e due peggiorano. Sul secondo profilo il fondo differisce in due sezioni a 134° e in tre a 141°. Restano 14 casi fuori soglia. Sul totale di 2.661 confronti i successi passano da 2.573 a 2.588. Cambiano 28 G-code. A orologio fissato, i file generati con uno e quattro thread sono identici.
+
+Il controllo separato sull’ordine dei tratti usa 624 modelli di cinque serie, di cui 615 con estrusione del fondo nel riferimento. Con tolleranza di 0,001 mm per estremo si passa da 459 a 476 corrispondenze complete. Nella serie aggiuntiva si passa da 150 a 155 su 192. Oltre a 134° e 141°, si perde una corrispondenza a 225° sullo stesso profilo, anche se le 190 sezioni rispettano le soglie.
+
+Gli arrotondamenti possono cambiare il verso scelto. Su cinque modelli, il confronto fra centraggio automatico e otto traslazioni manuali in incrementi di 10 mm su entrambi gli assi evidenzia un’inversione sulla nervatura da 28 mm a 120°. Con il centraggio la prima passata va verso destra come nel riferimento centrato. Con le otto traslazioni va verso sinistra. Le due nervature da 20 mm in tabella mantengono lo stesso verso nelle nove posizioni. Le prove misurano il G-code simulato.
+
+Sulle 192 prove aggiuntive, un giro di riscaldamento e sei coppie di esecuzioni per modello danno 1.152 coppie. Con un thread e ordine di avvio alternato, il tempo mediano per esecuzione passa da 2,269 a 2,282 ms. La mediana delle differenze per coppia è +0,013 ms.
+
+Una nuova esecuzione delle 158 nervature larghe con la CLI di OrcaSlicer 2.5.4 conferma 158 successi prima e dopo. Le mediane per modello sono 3,19 ms prima e 3,39 ms ora con RustSlicer, 204,95 ms con OrcaSlicer. I tempi comprendono avvio, caricamento ed esportazione. L’aumento osservato fra le due versioni Rust non si può attribuire al solo calcolo dei raccordi.
+
+Per ripetere i test sul verso di ingresso, sui fianchi e sulle nervature larghe
+
+```sh
+cargo test --locked --test walls zero_transition_oblique
+cargo test --locked --lib oblique_entry
+cargo build --locked --release --examples
+RAYON_NUM_THREADS=1 python3 -B scripts/taper_benchmark.py /percorso/orca-slicer --zero --wide --arrange
+```
+
+### Biforcazioni con larghezza distribuita
+
+Con quattro pareti e `wall_distribution_count=4`, la prima coppia interna può iniziare troppo vicino all’estremità stretta. Su una nervatura lunga 20 mm, da 0,28 a 3,15 mm e ruotata di 200°, il [calcolo del contatto](../src/walls/taper/fork.rs) sposta l’inizio della coppia di 2,120 mm verso l’estremità larga. Al primo strato le estrusioni interne scendono da 102 a 86 tratti e al secondo da 102 a 78, come in OrcaSlicer 2.5.4. Lo scarto sul filamento totale scende dal 6,15453% allo 0,00015%.
+
+[DistributedBeadingStrategy.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/BeadingStrategy/DistributedBeadingStrategy.cpp#L30-L90) distingue il caso dei due cordoni interni dalla distribuzione fra più cordoni. [SkeletalTrapezoidation.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp#L1748-L1825) interrompe la generazione delle giunzioni quando la distanza del cordone scende sotto il raggio del nodo precedente. Anche con distribuzione maggiore di due, RustSlicer verifica il contatto della prima coppia interna. Le proiezioni precedenti restano necessarie perché l’arrotondamento sulla griglia si propaga fino a questa coppia.
+
+Con `detect_overhang_wall` attivo, [PerimeterGenerator.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PerimeterGenerator.cpp#L427-L457) ritaglia le pareti sullo strato sottostante, includendo la larghezza di ogni giunzione. Quando due giunzioni coincidono in punta, il ramo in ingresso può ereditare la larghezza del cordone dopo la divisione. Per le nervature a transizione zero percorse in senso inverso, [RustSlicer](../src/walls/taper.rs) usa la proiezione su X delle due estremità del contorno dopo l’offset. Se l’estremità larga è interamente a sinistra di quella stretta, applica la variante del ramo in ingresso a tutte le coppie che iniziano sulla biforcazione. Il primo strato mantiene il tracciato originale. La regola approssima il ritaglio sui vertici coincidenti.
+
+A 265,249° sulla stessa nervatura, con `precise_outer_wall` disattivato, i due programmi emettono 101 tratti interni sia al primo sia al secondo strato. Attivandolo, l’offset modifica la sovrapposizione delle estremità. Entrambi emettono 102 tratti al primo strato e 99 al secondo.
+
+Sulle [126 rotazioni](#raccordi-brevi-con-transizione-a-zero) si passa da 103 a 112 casi conformi. Tutte le 42 rotazioni del pezzo con quattro pareti superano le [soglie delle nervature](#biforcazioni-sulla-griglia-arachne). Lo scarto massimo sul filamento nelle 126 prove scende dal 6,155% allo 0,0364%. La serie principale resta a 362 configurazioni conformi su 362 distinte.
+
+Le prove aggiuntive usano tre, quattro o cinque pareti, ugello da 0,4 mm, dieci strati da 0,2 mm e transizione zero. I tre profili di base sono lunghi 20 mm e si allargano da 0,28 a 2,4 mm, da 0,28 a 3,15 mm e da 1,2 a 3,8 mm.
+
+| Prove aggiuntive con OrcaSlicer 2.5.4 | Prima | Ora |
+|---|---:|---:|
+| Tre profili, 12 angoli e distribuzione su 1, 2, 3, 4, 5 o 8 cordoni | 125/216 | 213/216 |
+| Rilevamento degli sbalzi disattivato su cinque angoli e quattro distribuzioni | 48/60 | 60/60 |
+| Tre profili da 250° a 272°, a passi di 1° | 21/69 | 68/69 |
+| Nove geometrie da 20 e 26 mm, 18 angoli fra 261° e 269° | 101/162 | 160/162 |
+| Cinque geometrie vicine alla sovrapposizione delle estremità, con e senza parete esterna precisa | 25/50 | 50/50 |
+
+Su 557 confronti si passa da 320 a 551 successi. A parità di STL e profilo, esplicitando i valori predefiniti di `detect_overhang_wall` e `precise_outer_wall`, le configurazioni distinte passano da 305 a 519 successi su 524. I cinque scarti sono sulla nervatura da 1,2 a 3,8 mm. A 157°, con distribuzione su cinque o otto cordoni, RustSlicer lascia una linea centrale in più in due sezioni per strato. A 266,8°, 267° e 269° differisce la larghezza di una o due pareti interne in una sezione per strato.
+
+Sulle 126 rotazioni e sulle 557 prove aggiuntive, un controllo separato confronta la variazione del filamento delle sole pareti interne fra il primo e il secondo strato. Lo scarto massimo rispetto alla variazione in OrcaSlicer passa da 0,059331 a circa 0,000003 mm di filamento. Il controllo riguarda la variazione fra strati e può quindi coincidere anche in presenza di errori comuni ai due strati.
+
+Sui 3.218 confronti complessivi, incluse le ripetizioni, si passa da 2.908 a 3.148 successi. Cambiano 242 G-code. Nessuna prova prima conforme esce dalle soglie. Con orologio fissato, i G-code di RustSlicer sono identici con uno e quattro thread. Le misure si riferiscono a simulazioni.
+
+Per isolare il costo della preparazione del lavoro, il confronto usa 54 combinazioni dei tre profili di base, sei distribuzioni e tre angoli (201°, 261° e 269°). Su un thread vincolato alla stessa CPU, ciascun eseguibile prepara 80 volte il lavoro senza disposizione automatica o esportazione. Dopo una coppia di riscaldamento per modello si alterna l’ordine delle due versioni per altre sei coppie. Sulle 324 coppie la mediana per preparazione passa da 54,42 a 57,24 µs. La mediana delle differenze per coppia è +2,30 µs e sale a +3,20 µs sui profili con distribuzione maggiore di due.
+
+La nuova esecuzione diretta delle 158 nervature larghe con OrcaSlicer 2.5.4 conferma 158 successi prima e dopo. Con avvio, caricamento, disposizione ed esportazione, la mediana per modello passa da 2,93 a 3,32 ms per RustSlicer. La CLI di OrcaSlicer impiega 195,12 ms. Questi tempi includono costi diversi per i due eseguibili.
+
+Per ripetere i test sulle biforcazioni e il confronto sulle nervature larghe
+
+```sh
+cargo test --locked --test walls distributed_fork
+cargo build --locked --release --examples
+RAYON_NUM_THREADS=1 python3 -B scripts/taper_benchmark.py /percorso/orca-slicer --zero --wide --arrange
+```
+
+### Cordoni centrali e raccordi corti
+
+Su una nervatura lunga 20 mm, da 1,2 a 3,8 mm e ruotata di 157°, RustSlicer aggiungeva un cordone centrale lungo 2,34 mm per strato. Con cinque pareti, distribuzione su cinque cordoni e transizione a zero, le sezioni conformi a OrcaSlicer 2.5.4 passano da 170 a 190 su 190. Lo scarto sul filamento totale scende dall’1,839% allo 0,00012%. Con distribuzione su otto cordoni scende dall’1,864% allo 0,00011%. A distribuzione quattro il cordone rimane, come nel riferimento.
+
+Il [calcolo del raggio](../src/walls/taper/fork.rs) ripete la [proiezione sui lati del trapezio](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/SkeletalTrapezoidationGraph.cpp#L357-L376) dalla punta stretta verso quella larga. Usa il secondo contatto per decidere se inserire il cordone centrale. Per ogni cordone interno, [la distribuzione di OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/BeadingStrategy/DistributedBeadingStrategy.cpp#L30-L76) tronca la quota di larghezza aggiuntiva e calcola la semisomma intera delle larghezze adiacenti. Se la posizione così ottenuta supera il raggio di più di [una unità della griglia](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp#L1781-L1796), pari a 0,000001 mm, RustSlicer omette la linea singola e conserva la coppia successiva.
+
+A 267° e 269° la differenza riguardava invece la larghezza dopo un raccordo breve. Seguendo [ExtrusionLine.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/utils/ExtrusionLine.cpp#L150-L200), la [semplificazione](../src/walls/taper.rs) può sostituire i due estremi del raccordo con l’intersezione delle rette adiacenti. Verifica lo spostamento dei due estremi e la distanza perpendicolare dalla retta del raccordo usando `wall_maximum_resolution` e `wall_maximum_deviation`. Il punto conserva la larghezza a valle. A 269° e distribuzione otto, la coppia misurata a 8 mm dal centro del piatto ha due larghezze di 0,38996 mm, come in OrcaSlicer.
+
+Le [cinque serie precedenti](#biforcazioni-con-larghezza-distribuita) passano da 519 a 524 configurazioni conformi su 524 distinte, da 551 a 557 su 557 includendo le ripetizioni. La serie principale resta a 362 su 362 distinte. Le 496 configurazioni aggiuntive usano transizione a zero, dieci strati da 0,2 mm, ugello da 0,4 mm e le stesse [soglie di confronto](#biforcazioni-sulla-griglia-arachne).
+
+| Nuove prove con OrcaSlicer 2.5.4 | Prima | Ora |
+|---|---:|---:|
+| Cinque e sei pareti, lunghezza 20 mm, distribuzione da 3 a 10 cordoni, 12 angoli | 133/192 | 176/192 |
+| Cinque pareti, larghezza da 1,2 a 3,8 mm o da 0,75 a 4 mm, quattro distribuzioni, 14 angoli fra 252° e 284° | 59/112 | 66/112 |
+| Sei profili da cinque a sette pareti, lunghezze da 20 a 30 mm, quattro distribuzioni, otto angoli | 112/192 | 167/192 |
+| Totale | 304/496 | 409/496 |
+
+In 36 degli 87 casi fuori soglia, una delle 19 sezioni per strato non intercetta alcuna estrusione in entrambi i programmi. La misura originale, riferita al centro del piatto, considera queste sezioni mancanti. Una prova separata riferita al punto medio dell’asse della nervatura passa da 336 a 447 successi su 496. Rispetto alla misura originale della nuova versione, 39 casi rientrano e uno esce dalle soglie. Il controllo aggiuntivo non modifica il risultato principale.
+
+Come verifica della linea centrale, sul primo strato si sommano le lunghezze dei segmenti di parete interna più lunghi di 0,1 mm con spostamento trasversale inferiore a 0,00025 mm. I casi che coincidono entro 0,001 mm passano da 388 a 494 su 496. Restano due linee in eccesso su una nervatura da 1,25 a 5,25 mm, lunga 30 mm, a 72° con sette pareti e distribuzione cinque o dieci. La somma non garantisce di per sé la coincidenza delle posizioni. Le 46 prove fuori soglia nella seconda serie riguardano il profilo da 0,75 a 4 mm. A 270° con distribuzione quattro, le larghezze concordano in tutte le sezioni, ma lo scarto sul filamento è dell’1,018%.
+
+Sui 3.714 confronti complessivi, incluse le ripetizioni, si passa da 3.452 a 3.563 successi. Cambiano 249 G-code. Tutte le prove già conformi restano entro le soglie. A orologio fissato, i G-code di RustSlicer coincidono con uno e quattro thread in ogni prova. Sono simulazioni su geometrie di prova. Rimane da verificare la qualità su pezzi stampati.
+
+Su 48 combinazioni di cinque o sei pareti, distribuzione da 3 a 10 cordoni e rotazioni di 32°, 131° o 158°, il tempo mediano di preparazione passa da 67,46 a 69,79 µs. La mediana delle differenze per coppia è +1,31 µs. Il confronto usa un thread sulla stessa CPU, senza disposizione automatica o esportazione. Per ogni combinazione si alternano le due versioni per sette coppie di 80 preparazioni ciascuna e si esclude la prima coppia, per un totale di 288 coppie misurate.
+
+Una nuova esecuzione della CLI sulle 158 nervature larghe conferma 158 successi prima e dopo. Con avvio, disposizione ed esportazione, la mediana per modello passa da 2,98 a 3,44 ms in RustSlicer. OrcaSlicer 2.5.4 impiega 193,41 ms. I due programmi hanno costi di avvio e di esportazione diversi. I tempi riguardano questi piccoli modelli e non permettono di stimare il vantaggio su una stampa complessa.
+
+Per ripetere i test sui cordoni centrali e il confronto sulle nervature larghe
+
+```sh
+cargo test --locked --test walls distributed_center
+cargo build --locked --release --examples
+RAYON_NUM_THREADS=1 python3 -B scripts/taper_benchmark.py /percorso/orca-slicer --zero --wide --arrange
+```
+
+### Raccordi triangolari nelle pareti interne
+
+Con cinque pareti, transizione zero e distribuzione su quattro cordoni, la nervatura da 0,75 a 4 mm lunga 20 mm e ruotata di 270° superava già il controllo delle larghezze in 190 sezioni. Tra le sezioni mancavano però due piccoli raccordi triangolari. Al primo strato il percorso delle pareti interne passa da 77,6340 a 78,9486 mm contro 78,9490 mm di OrcaSlicer 2.5.4. Sui dieci strati lo scarto sul filamento totale scende dall’1,018% allo 0,00052%. Il numero di movimenti estrusi al primo strato passa da 163 a 175, contro 174 nel riferimento.
+
+Nelle biforcazioni percorse in senso inverso, [RustSlicer](../src/walls/taper.rs) verifica se le due estremità del cordone diviso sono abbastanza vicine da [ricongiungersi](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/WallToolPaths.cpp#L584-L594). Il triangolo si riduce a un’andata e ritorno sullo stesso tratto se il primo lato è più corto di `wall_maximum_resolution` e la distanza del vertice dalla retta opposta non supera `wall_maximum_deviation`. In questo caso la [semplificazione](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/utils/ExtrusionLine.cpp#L129-L157) elimina il raccordo. Sul modello a 270° entrambi i raccordi restano con deviazione massima di 0,026 mm e scompaiono a 0,027 mm.
+
+[LimitedBeadingStrategy.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/BeadingStrategy/LimitedBeadingStrategy.cpp#L41-L60) inserisce un indicatore di larghezza zero al raggiungimento del numero di pareti richiesto. Il [calcolo su griglia](../src/walls/taper/fork.rs) verifica se l’indicatore rientra nella [tolleranza di un’unità](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp#L1781-L1796). Se rientra, l’ultima coppia si chiude al centro. Richiedendo sei pareti quando ne entrano cinque, manca l’indicatore e anche la quinta coppia può formare un triangolo. Sullo stesso pezzo con cinque pareti e distribuzione sei, a 252° l’indicatore supera il raggio di due unità e si formano tre raccordi. A 268° lo supera di una sola unità e ne restano due.
+
+Le [112 prove sulle estremità](#cordoni-centrali-e-raccordi-corti) passano da 66 a 112 successi. Tutti i 46 casi recuperati riguardano il profilo da 0,75 a 4 mm. Sulle 56 prove di quel profilo lo scarto massimo sul filamento scende dall’1,7423% allo 0,00057%.
+
+Le sei serie aggiuntive usano quattro, cinque, sei o sette pareti, transizione zero, ugello da 0,4 mm e dieci strati da 0,2 mm. Restano valide le [soglie delle nervature](#biforcazioni-sulla-griglia-arachne).
+
+| Prove con OrcaSlicer 2.5.4 | Prima | Ora |
+|---|---:|---:|
+| Venti larghezze iniziali, tre finali, due rotazioni | 80/120 | 117/120 |
+| Sei profili, 14 lunghezze da 16 a 40 mm, due rotazioni | 128/168 | 143/168 |
+| Quattro profili, dieci deviazioni massime, due risoluzioni e due rotazioni | 109/160 | 159/160 |
+| Cinque profili, otto distribuzioni e quattro rotazioni | 36/160 | 142/160 |
+| Sei profili, otto risoluzioni da 0,05 a 0,3 mm e due rotazioni | 34/96 | 96/96 |
+| Tre profili, distribuzione da 3 a 10, dieci rotazioni | 29/240 | 205/240 |
+| Totale | 416/944 | 862/944 |
+
+Contando una sola volta le coppie di STL e profilo, con i valori predefiniti esplicitati per deviazione, risoluzione, parete precisa e rilevamento degli sbalzi, si passa da 411 a 854 successi su 936 configurazioni distinte. In tutte le 944 prove lo scarto sul filamento resta sotto lo 0,343%. Dei casi fuori soglia, 27 presentano differenze sulle pareti interne. Su una nervatura da 0,75 a 3,15 mm lunga 15 mm, a 268° e con distribuzione cinque, a 6,75 mm dal centro si misurano 0,39573 e 0,44285 mm contro due larghezze di 0,39573 mm.
+
+Nelle altre 55 prove fuori soglia, una sezione per strato è vuota in entrambi i programmi. Spostando il riferimento delle sezioni dal centro del piatto al punto medio dell’asse, il confronto separato passa da 449 a 918 successi su 944. Con la nuova versione rientrano 54 dei 55 casi con sezioni vuote e due casi con larghezze diverse nelle sezioni originali. Un’ulteriore verifica confronta la lunghezza totale delle estrusioni sulle pareti interne al primo strato. Le prove con scarto entro 0,001 mm passano da 350 a 909 su 944. Una lunghezza totale simile può corrispondere a tracciati diversi.
+
+Nei 4.658 confronti complessivi, incluse le ripetizioni, si passa da 3.979 a 4.471 successi. Il G-code cambia in 639 prove, senza portare fuori soglia alcun caso già conforme. I risultati RustSlicer con uno e quattro thread sono identici a orologio fissato. Le prove misurano il G-code simulato e non comprendono stampe fisiche.
+
+Il confronto dei tempi di preparazione usa 48 combinazioni di quattro, cinque o sei pareti, distribuzioni da 3 a 10 cordoni e rotazioni di 251° o 271°. Con un thread vincolato alla stessa CPU e senza disposizione automatica o esportazione, la mediana per preparazione passa da 67,02 a 67,99 µs. Sulle 288 coppie misurate la mediana delle differenze è +1,86 µs. Ogni misura comprende 80 preparazioni. Per ogni combinazione si alternano le due versioni per sette coppie e si esclude la prima.
+
+La nuova esecuzione della CLI sulle 158 nervature larghe conferma 158 successi prima e dopo. Includendo avvio, caricamento, disposizione ed esportazione, la mediana per modello passa da 3,03 a 3,33 ms in RustSlicer. OrcaSlicer 2.5.4 impiega 196,15 ms. Questi tempi includono costi diversi per i due eseguibili e riguardano solo questi piccoli modelli.
+
+Per ripetere i test sui raccordi triangolari e il confronto sulle nervature larghe
+
+```sh
+cargo test --locked --test walls fork_return
+cargo build --locked --release --examples
+RAYON_NUM_THREADS=1 python3 -B scripts/taper_benchmark.py /percorso/orca-slicer --zero --wide --arrange
+```
+
+### Chiusura delle pareti sul lato largo
+
+La nervatura da 0,75 a 3,15 mm, lunga 15 mm e ruotata di 268°, mostra perché contano anche le larghezze sui singoli tratti. Con quattro pareti, distribuzione su cinque cordoni e transizione zero, i due programmi raggiungevano gli stessi estremi sul fianco. Sul primo strato RustSlicer estrudeva però un cordone largo 0,44285 mm. Ora la larghezza è 0,39573 mm contro 0,39572 mm di OrcaSlicer 2.5.4. Sui dieci strati lo scarto sul filamento totale scende dallo 0,22838% allo 0,00029%.
+
+Il [calcolo delle pareti](../src/walls/taper.rs) riprende tre regole dal sorgente di OrcaSlicer.
+
+- Per sostituire un segmento corto con l’intersezione dei lati adiacenti, [ExtrusionLine](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/utils/ExtrusionLine.cpp#L150-L200) controlla la distanza da entrambi gli estremi e la deviazione perpendicolare alla retta del segmento. Sulla nervatura da 1,2 a 3,8 mm lunga 16 mm a 268°, il segmento è più corto di 0,5 mm ma l’intersezione supera questo limite da un estremo. A 5,6 mm dal centro del piatto, entrambe le larghezze della coppia più interna sono ora 0,47588 mm.
+- Alla [chiusura del percorso](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/utils/ExtrusionLine.cpp#L216-L226) il primo punto può cambiare posizione conservando la propria larghezza. RustSlicer usa la sovrapposizione delle proiezioni sull’asse X delle due estremità del contorno rientrato per riconoscere questa chiusura sulle nervature a transizione zero. A 252° il primo esempio conserva larghezze diverse sui due fianchi.
+- Quando la [transizione](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp#L1326-L1341) da un numero dispari a uno pari di cordoni si trova a meno di 0,02 mm dal nodo terminale, il [calcolo sulla griglia](../src/walls/taper/fork.rs) usa il nodo per il numero superiore e conserva il contatto precedente per il numero inferiore. Su una nervatura lunga 20 mm, larga 1,1 mm all’inizio e ruotata di 270°, il decimo cordone si unisce al nodo con larghezza finale di 3,8 mm. A 3,801 mm riappare il raccordo triangolare.
+
+Le nuove serie usano quattro, cinque o sei pareti, un ugello da 0,4 mm, dieci strati da 0,2 mm e le stesse [soglie delle nervature](#biforcazioni-sulla-griglia-arachne). Il confronto richiede 190 sezioni con gli stessi ruoli, lo stesso numero di tratti e differenze di larghezza entro 0,01 mm. Lo scarto sul filamento complessivo deve restare entro l’1% e la somma degli scarti assoluti per ruolo entro il 2% del totale di riferimento.
+
+| Confronto con OrcaSlicer 2.5.4 | Prima | Ora |
+|---|---:|---:|
+| Quattro profili e 40 orientamenti | 111/160 | 154/160 |
+| Quattro profili, 14 risoluzioni e due orientamenti | 83/112 | 112/112 |
+| Quattro profili, 21 lunghezze e due orientamenti | 106/168 | 168/168 |
+| Tre profili, parete precisa attiva o disattiva e 20 orientamenti vicini al cambio di lato | 84/120 | 120/120 |
+| Tre profili, 21 larghezze finali da 3,79 a 3,81 mm e due orientamenti | 112/126 | 126/126 |
+| Totale | 496/686 | 680/686 |
+| Coppie distinte di STL e profilo nelle cinque serie | 493/675 | 669/675 |
+
+Nelle 686 nuove prove lo scarto massimo sul filamento scende dallo 0,34794% allo 0,04746%. Le sei eccezioni hanno una sezione vuota in entrambi i programmi su ogni strato. Usando il punto medio dell’asse del modello come riferimento per le sezioni, si passa da 502 a 686 successi su 686.
+
+Nelle [sei serie precedenti](#raccordi-triangolari-nelle-pareti-interne) si passa da 862 a 887 successi su 944. Rientrano 25 dei 27 casi con differenze misurate sulle pareti interne. Le due eccezioni restano la nervatura da 0,75 a 4,1 mm a 246° e quella a sei pareti con distribuzione cinque a 251°. Nella serie con cinque profili, otto distribuzioni e quattro rotazioni si passa da 142 a 160 successi su 160. Lo scarto massimo sul filamento in questa serie scende dallo 0,22846% allo 0,00045%.
+
+Sui 5.344 confronti, comprese le ripetizioni, si passa da 4.967 a 5.176 successi. Il G-code cambia in 209 prove, tutte rientrate nelle soglie. Con l’orologio fissato, RustSlicer produce lo stesso G-code con uno e quattro thread in ogni prova. Sono simulazioni senza verifica su stampe fisiche.
+
+Dei 168 casi fuori soglia, 109 hanno sezioni vuote in entrambi i programmi e rispettano tutti gli altri criteri. Spostando il riferimento delle sezioni dal centro del piatto al punto medio dell’asse, 107 di questi 109 superano il controllo separato. Il punteggio principale mantiene il riferimento originale. Negli altri 59 casi si misurano differenze sui tratti presenti, di cui 28 coinvolgono la superficie inferiore. Queste prove su nervature non coprono la decomposizione di contorni generici in trapezi scheletrici.
+
+Due controlli indipendenti verificano le cuciture e il riempimento degli spazi stretti.
+
+- Sugli otto modelli centrati, le 984 cuciture Arachne e le 984 Classic rientrano entro 0,4 mm da OrcaSlicer sia prima sia dopo. Su quattro configurazioni con foro e sei piccole variazioni angolari ciascuna, lo spostamento della cucitura rispetto alla posizione nominale resta entro 0,002 mm in 24 prove su 24 per RustSlicer e in 18 su 24 per OrcaSlicer. Questo secondo controllo misura la stabilità di ogni programma rispetto a sé stesso.
+- Sulle 378 prove con cornici ruotate, nessuno dei 377.298 tratti estrusi in RustSlicer invade il foro. Di questi, 30.808 appartengono al riempimento degli spazi stretti. Il controllo verifica la traiettoria del centro dell’ugello.
+
+Per la sola preparazione, le 112 configurazioni con risoluzione variabile sono state misurate sulla stessa CPU con un thread, senza disposizione automatica o esportazione. Per ogni configurazione sono state alternate le due versioni per sette coppie di 80 preparazioni ciascuna, scartando la prima coppia. Sulle 672 coppie rimaste, la mediana per preparazione passa da 62,37 a 62,20 µs. La mediana delle differenze fra misure abbinate è +0,07 µs.
+
+La nuova esecuzione della CLI sulle 158 nervature larghe conferma 158 successi prima e dopo. Includendo avvio, caricamento, disposizione ed esportazione, la mediana per modello passa da 2,88 a 3,17 ms in RustSlicer. OrcaSlicer 2.5.4 impiega 190,91 ms. I due programmi hanno costi di avvio diversi e le prove riguardano piccoli modelli.
+
+Per ripetere i test sulle chiusure e il confronto sulle nervature larghe
+
+```sh
+cargo test --locked --test walls wide_end
+cargo test --locked --test walls fork_return
+cargo build --locked --release --examples
+RAYON_NUM_THREADS=1 python3 -B scripts/taper_benchmark.py /percorso/orca-slicer --zero --wide --arrange
+python3 -B scripts/seam_benchmark.py /percorso/orca-slicer --centered --strict
+python3 -B scripts/seam_stability.py /percorso/orca-slicer
+python3 -B scripts/corner_clearance.py
+python3 -B scripts/corner_clearance.py --middle
+```
+
+### Righe di fondo e di copertura nelle cavità rastremate
+
+Sul primo strato della nervatura da 0,28 a 3,15 mm, lunga 16 mm e ruotata di 75°, RustSlicer aggiungeva due righe isolate vicino alla punta. Con tre pareti Arachne e transizione zero, ora lo zigzag continuo ha sei passate e cinque raccordi. Il percorso estruso sul fondo passa da 5,2626 a 4,1121 mm, contro 4,1119 mm in OrcaSlicer 2.5.4.
+
+Su una seconda nervatura da 1,25 a 2,6942 mm, lunga 26 mm e ruotata di 240°, il numero di tratti era già corretto. Le estremità libere si fermavano troppo presto. Il percorso sul fondo passa da 2,4954 a 3,2565 mm contro 3,2568 mm del riferimento. La prima riga rimane separata dal resto dello zigzag e può essere percorsa in senso opposto.
+
+- [FillRectilinear.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillRectilinear.cpp#L2757-L2781) usa due contorni, a 0,05 e 0,5 volte il passo. Il [motore di riempimento](../src/toolpath.rs) applica la stessa verifica anche alle cavità triangolari isosceli lasciate dalle pareti a larghezza variabile, con altezza almeno doppia della base e semiangolo alla punta superiore a 5°. Una riga deve attraversare il contorno interno. Le estremità prive di raccordo possono raggiungere quello esterno. Il controllo si applica al fondo e alla copertura a densità piena quando la cavità occupa tutta la regione del riempimento.
+- Se il contorno interno si divide, il [calcolo degli estremi](../src/toolpath/anchors/infill.rs) controlla che ciascuna riga attraversi un solo intervallo prima di estenderla. Ogni raccordo resta nella sua isola. Il caso con più intervalli e più righe collegate resta da generalizzare.
+- Quando le lunghezze dei raccordi si equivalgono alla precisione di esportazione, uno zigzag con un numero dispari di righe può iniziare da entrambi i lati. Sul quadrilatero che resta dopo il taglio della punta, RustSlicer segue lo spostamento dei fianchi anche sotto mezzo passo per riga se le file si allargano a partire dalla punta e tutte le passate incontrano gli stessi due lati rettilinei. Nella nervatura da 0,28 a 3,25 mm lunga 15 mm, il primo tratto si sposta di +0,2697 mm in X a 70° e di −0,2697 mm a 110°, come in OrcaSlicer. È una regola locale per i [percorsi equivalenti](#direzione-dello-zigzag-sulle-nervature-inclinate).
+
+Il confronto aggiunge 396 configurazioni distinte in due serie, con ugello da 0,4 mm, dieci strati da 0,2 mm e transizione zero. La prima varia sei profili con due, tre o quattro pareti da 0° a 350° ogni 10°. La seconda varia cinque profili a tre pareti da 180° a 355° ogni 5°. Alcune configurazioni ricompaiono nelle serie precedenti.
+
+| Prova rispetto a OrcaSlicer 2.5.4 | Prima | Ora |
+|---|---:|---:|
+| Sezioni sui sei profili | 14/216 | 110/216 |
+| Sezioni sui cinque profili | 156/180 | 178/180 |
+| Posizione dei tratti del fondo al primo strato | 114/396 | 331/396 |
+| Posizione dei tratti della copertura al decimo strato | 178/396 | 376/396 |
+| Massimo scarto sul filamento totale nei due gruppi | 0,71056% | 0,00182% |
+
+Il confronto di posizione richiede lo stesso numero di tratti nello stesso ordine ed estremi entro 0,001 mm. Accetta anche due superfici vuote e l'inversione del verso di un singolo tratto. Il controllo per sezioni delle nervature richiede ruoli e conteggi uguali e larghezze entro 0,01 mm in 19 posizioni per strato, con scarti sul filamento entro l'1% sul totale e il 2% sommando gli errori assoluti per ruolo. Centrare le sezioni sull'asse della nervatura sposta il risultato delle nuove serie da 288 a 347 su 396. Il conteggio ufficiale conserva il centro del rettangolo d'ingombro per confrontabilità.
+
+Nella raccolta precedente si passa da 5.176 a 5.182 prove entro soglia su 5.344. La serie principale resta a 364 su 364, con 362 configurazioni distinte. Includendo le nuove serie, si passa da 5.346 a 5.470 su 5.740 senza perdere prove già superate. Il G-code è identico con uno e quattro thread in tutti i casi. Delle 270 prove fuori soglia, 209 falliscono solo perché almeno una sezione è vuota in entrambi i programmi. Restano 61 differenze misurate, 30 delle quali sul fondo. Nessuno dei 30.808 tratti di riempimento degli interstizi attraversa il foro nei 378 controlli dedicati.
+
+Su sei nervature a 270° con sovrapposizione nulla aumenta leggermente lo scarto assoluto sul filamento totale, mentre si riduce la somma degli scarti per ruolo. Sul pezzo da 22 mm l'eccesso di riempimento solido interno compensava una carenza sul fondo. Corretto il fondo, lo scarto totale sale da 0,00445% a 0,06169% e quello per ruolo scende da 0,12785% a 0,06170%. Le misure si riferiscono a simulazioni del G-code. Resta da verificare la resa in stampa.
+
+Il ritaglio ha un costo. Su 102 configurazioni delle due nuove serie a intervalli di 30°, la mediana della preparazione passa da 64,54 a 73,37 µs. La mediana delle differenze nelle 612 coppie è +9,10 µs. La prova alterna le versioni sulla stessa CPU con un solo thread, sette coppie di 80 preparazioni per configurazione, scartando la prima coppia. Esclude disposizione automatica ed esportazione. Con avvio, disposizione ed esportazione, sulle 158 nervature larghe la mediana passa da 3,14 a 3,45 ms in Rust. OrcaSlicer impiega 207,78 ms. I due programmi hanno costi di avvio e operazioni accessorie differenti. Questi tempi sono locali e non misurano la velocità relativa dei soli motori di slicing.
+
+Per ripetere i controlli sulle righe e il confronto sulle nervature larghe
+
+```sh
+cargo test --locked --test walls face_rows
+cargo test --locked --test walls pinched_pocket
+cargo test --locked --lib oblique_entry
+cargo build --locked --release --examples
+RAYON_NUM_THREADS=1 python3 -B scripts/taper_benchmark.py /percorso/orca-slicer --zero --wide --arrange
+python3 -B scripts/corner_clearance.py
+python3 -B scripts/corner_clearance.py --middle
+```
+
 ### Nervature corte
 
 [La prova](../scripts/short_wall_benchmark.py) affetta `short-ribs.stl` con una parete, senza riempimento o superfici solide. Accanto a un blocco di riferimento ci sono nove nervature larghe 0,30 mm. Le linee centrali misurano da 0,10 a 2,40 mm. Per ciascuno dei dieci strati si confrontano la posizione rispetto al blocco, la lunghezza, la larghezza e il filamento estruso per ciascuna nervatura. Le tolleranze sono 0,002 mm per posizione e lunghezza, 0,001 mm per larghezza e 0,000021 mm per filamento.
@@ -489,6 +1115,66 @@ L’errore mediano sul filamento scende dal 9,88415% allo 0,00026%. Il massimo r
 
 La mediana dei tempi CLI, tre esecuzioni per profilo con due thread Rayon, è di 4,35 ms in Rust e 241,94 ms in OrcaSlicer 2.5.4. I tempi comprendono avvio, lettura ed esportazione, con operazioni diverse nelle due CLI. Per isolare il costo in Rust, con mesh e profilo già caricati, un thread, nove serie alternate di 100 chiamate a `Job::prepare_profile` dopo il riscaldamento, `incline.stl` richiede 258,79 µs a profilo Z disattivato e 502,62 µs a profilo Z attivo. Sullo stesso tetto, con Arachne, i movimenti di estrusione passano da 179 a 403, come i 403 del riferimento.
 
+## Cuciture Classic sulle pareti inclinate
+
+Sui perimetri convessi isolati con cucitura allineata, due facce quasi complanari possono lasciare un punto di taglio vicino a uno spigolo. Il [controllo sui triangoli](../src/toolpath/seams/visibility.rs) segue [TriangleMeshSlicer.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/TriangleMeshSlicer.cpp#L162). Una diagonale fra facce orientate nello stesso verso è interna a una superficie piana solo se ciascuno dei due vertici opposti dista al massimo 0,000001 mm dal piano vicino. Il motore interroga l’indice delle facce già usato per la visibilità. La proiezione deve ricadere sul lato corrispondente della parete, a mezza larghezza di estrusione dal contorno. Non si aggiungono punti alla sezione condivisa fra strati.
+
+La [scelta della cucitura](../src/toolpath/seams.rs) segue l’ordine del contorno Classic a parità di punteggio e tiene conto dell’appoggio sullo strato inferiore quando sceglie da dove iniziare l’allineamento. Sui tratti consecutivi dello stesso percorso il [calcolo della velocità](../src/toolpath/curl.rs) conserva l’ultimo valore comandato per variazioni fino a 1 mm/s, con ripristino della velocità nominale quando il limite torna entro 1 mm/s da quel valore. Il riferimento è [GCode.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode.cpp#L10312).
+
+La prova ripete la [serie sugli sbalzi](#interpolazione-delle-velocità-sugli-sbalzi) con OrcaSlicer 2.5.4 per Linux. Le due serie principali usano le stesse geometrie con e senza previsione dell’arricciamento. Per misurare la cucitura si confrontano le coordinate XY iniziali della prima estrusione di ogni strato, riportate nel sistema di coordinate del modello. La CLI di OrcaSlicer centra il rettangolo di ingombro, che sui poligoni con un numero dispari di lati è asimmetrico rispetto all’asse del modello. La tolleranza scelta è 0,001 mm, pari al passo delle coordinate esportate da OrcaSlicer. Il confronto delle sequenze di velocità unisce i valori consecutivi uguali per ogni ruolo.
+
+| Serie | Configurazioni entro soglia | Strati con sequenza identica, prima → dopo |
+|---|---:|---:|
+| Senza previsione di arricciamento | 112/112 | 2.331 → 2.352 su 2.352 |
+| Con previsione di arricciamento | 112/112 | 1.943 → 2.004 su 2.352 |
+| Altre impostazioni | 70/70 | 1.407 → 1.407 su 1.470 |
+| Ulteriori poligoni Classic | 52/52 | 1.031 → 1.076 su 1.092 |
+| Intervalli di altezza 3MF | 18/18 | 378 → 378 su 378 |
+| Totale | 364/364 | 7.090 → 7.217 su 7.644 |
+
+Nei quattro ottagoni Classic che prima differivano, le 84 cuciture ora distano al massimo 0,00065 mm dal riferimento. Nel [test di regressione](../tests/curl.rs) con incremento di 0,38 mm il secondo strato parte a X +1,657 mm e Y −1,667 mm rispetto al centro, poco prima del vertice. Le velocità comandate passano da 25 a 27 e poi a 21 mm/s. Su ciascuna delle due serie da 112 configurazioni si misurano le cuciture dei 42 poligoni Classic da 8, 16 e 32 lati. Entro 0,001 mm si passa da 0 a 735 strati su 882. Negli altri 147 strati può essere scelto un vertice diverso anche quando tutte le velocità coincidono. Sui 112 progetti senza previsione lo scarto massimo del tempo di deposizione simulato scende da 0,36941% a 0,00795%.
+
+La prova estesa aggiunge poligoni da 6, 7, 8, 9, 10, 11, 12, 14, 16, 20 e 24 lati, incrementi radiali di 0,24, 0,31, 0,36 e 0,41 mm e raggio iniziale di 2 mm. Per gli ottagoni si usano invece 1,5, 2,4 e 3,8 mm. Le cuciture entro 0,001 mm passano da 315 a 859 su 1.092. Due configurazioni perdono una corrispondenza di velocità ciascuna. All’undicesimo strato con crescita di 0,24 mm, l’ottagono con raggio di 1,5 mm usa 56 anziché 55 mm/s e il dodecagono usa 54 anziché 53 mm/s. Restano entro le soglie su tempi e filamento. Sui 346 STL il G-code Rust è identico con uno e quattro thread. I 605 progetti di controllo delle cuciture e di Spiral Inset mantengono lo stesso G-code della versione Rust precedente.
+
+**Tempo di preparazione Rust.** Sulle stesse 24 configurazioni della prova precedente si alternano in un solo thread la versione prima e dopo la correzione, con geometria e profilo già caricati. Dopo il riscaldamento si raccolgono sette misure di sei lavori per configurazione. La mediana dei 168 tempi per lavoro passa da 6,834 a 6,724 ms. In 10 configurazioni su 24 il tempo mediano diminuisce. Limitando il confronto ai nove poligoni Classic si passa da 8,429 a 8,601 ms. I tempi dipendono dal carico della macchina e non misurano la durata della stampa.
+
+## Interpolazione delle velocità sugli sbalzi
+
+La tabella seguente documenta la versione precedente alla [correzione delle cuciture](#cuciture-classic-sulle-pareti-inclinate).
+
+Le prove usano OrcaSlicer 2.5.4 per Linux e gli stessi provini della [verifica con arricciamento](#velocità-sui-perimetri-arricciati). La versione precedente di RustSlicer già interpolava le velocità quando era attiva la previsione del sollevamento. Con la previsione spenta usava quattro fasce a velocità costante. Il nuovo [calcolo](../src/toolpath/curl.rs) interpola anche in questo secondo caso. L’ultima soglia passa dalla quarta velocità al valore dei ponti sul tratto fra l’87% e il 100% di sporgenza. Un limite inferiore a 0,5 mm/s si risolve nella velocità di riferimento, già corretta per la portata. Ogni segmento rispetta il limite più basso tra i due estremi e la velocità richiesta.
+
+La [prova](../scripts/curl_benchmark.py) confronta tempi di deposizione e quantità di filamento. Per rientrare nelle soglie servono gli stessi ruoli a ogni quota, scarto di filamento entro lo 0,5% e scarto temporale entro il 2%. Quest’ultimo è la somma degli scarti assoluti per strato e ruolo, divisa per il tempo di deposizione di OrcaSlicer. I tempi derivano dalla lunghezza XY e dalla velocità comandata, escludendo viaggi e accelerazioni. La sequenza esatta richiede gli stessi cambi di velocità, nello stesso ordine per ogni ruolo, dopo aver unito i valori consecutivi uguali. Queste misure non includono il tempo impiegato per preparare il lavoro.
+
+```sh
+cargo build --locked --release --examples
+python3 -B scripts/fixtures.py fixtures
+export RAYON_NUM_THREADS=2
+python3 -B scripts/curl_benchmark.py /percorso/OrcaSlicer --no-curl --strict --csv quadrati.csv
+python3 -B scripts/curl_benchmark.py /percorso/OrcaSlicer --no-curl --facets --strict --csv poligoni.csv
+```
+
+Con `--baseline /percorso/inspect-precedente` si misurano entrambe le versioni Rust e si controlla l’identità del G-code fra versioni con la previsione nello stato opposto. Con `--layers dati.json` si salvano le sequenze e i tempi di ogni strato.
+
+| Serie | Entro soglia prima → ora | Strati con velocità esatte prima → ora | Errore temporale mediano prima → ora |
+|---|---:|---:|---:|
+| Quadrati senza previsione | 0 → 28 su 28 | 296 → 588 su 588 | 14,580% → 0,00002% |
+| 8, 16 e 32 lati senza previsione | 4 → 84 su 84 | 848 → 1.743 su 1.764 | 14,458% → 0,00306% |
+| Stesse geometrie con previsione attiva | 112 → 112 su 112 | 1.943 → 1.943 su 2.352 | 0,06218% → 0,06218% |
+| Rallentamento disattivato | 12 → 14 su 14 | 272 → 294 su 294 | 0,00001% → 0,00001% |
+| Valori assoluti e percentuali combinati | 0 → 14 su 14 | 148 → 294 su 294 | 46,037% → 0,00002% |
+| Portata massima di 3,570796327 mm³/s | 0 → 14 su 14 | 85 → 231 su 294 | 20,542% → 0,00004% |
+| Quattro velocità a zero | 10 → 14 su 14 | 250 → 294 su 294 | 0,00002% → 0,00002% |
+| Rilevamento pareti a sbalzo disattivato | 0 → 14 su 14 | 126 → 294 su 294 | 38,566% → 0,00003% |
+
+Sui 112 progetti principali senza previsione, lo scarto temporale mediano passa dal 14,45758% allo 0,00247%. Lo scarto massimo è dello 0,36941% e quello di filamento dello 0,00386%. Restano 21 strati con sequenze di velocità diverse in quattro ottagoni Classic da 2 mm di raggio iniziale. Per esempio al secondo strato con crescita di 0,38 mm il riferimento parte poco prima del vertice e usa 25, 27 e 21 mm/s. Rust parte sul vertice e usa 27 mm/s. Sui 112 progetti con previsione il G-code Rust rimane identico byte per byte alla versione precedente. Su tutti i 294 progetti della tabella il risultato Rust è identico con uno e quattro thread.
+
+La serie aggiuntiva con profili locali usa 18 progetti 3MF, con incrementi di 0,12, 0,28 e 0,38 mm, Arachne e Classic. Tra Z 0,6 e 1,6 mm si disattiva il rallentamento, si sostituiscono le quattro velocità con 55%, 25%, 15%, 10% oppure si riduce la velocità esterna a 55 mm/s. I casi entro soglia passano da 0 a 18 su 18 e le sequenze esatte da 182 a 378 su 378. Nel complesso le 312 configurazioni raggiungono le soglie, con sequenze esatte su 6.059 strati su 6.552.
+
+Il [test dell’arco](../tests/surfaces.rs) verifica il passaggio da 20 a 15 mm/s agli appoggi e i 23 mm/s sulle parti sospese. La classificazione delle pareti usa lo stesso contorno di appoggio a spigoli vivi anche a rallentamento disattivato. La prova dedicata ai ponti copre 21 configurazioni e altri 12 controlli di ordine e verso. Sui 605 progetti di controllo delle [cuciture](#partenza-della-cucitura-allineata-sul-foro) si conservano gli estremi XY, il ruolo, la larghezza e il filamento di ogni estrusione in ordine. Il G-code è identico in 601 casi. Nei quattro casi con mensola da 6 mm la ventola torna al valore precedente dopo l’ultimo tratto adiacente allo sbalzo.
+
+**Prestazioni.** Il benchmark di preparazione Rust usa un solo thread, con mesh e profilo già caricati. Le 24 configurazioni senza previsione combinano quattro geometrie con raggio o semilato iniziale di 2 mm, due generatori e incrementi di 0,12, 0,28 e 0,38 mm. Dopo il riscaldamento, per ogni caso si alterna l’ordine delle due versioni per sette misure da sei preparazioni ciascuna. La mediana dei 168 tempi per lavoro scende da 6,691 a 6,073 ms. La mediana per configurazione migliora in 15 casi su 24.
+
 ## Velocità sui perimetri arricciati
 
 [Lo script](../scripts/curl_benchmark.py) confronta il G-code simulato con OrcaSlicer 2.5.4 per [curl.json](../examples/curl.json). I provini hanno una parete da 0,4 mm senza superfici né riempimento, 12 strati di allargamento e 9 verticali a passo 0,2 mm. Per il quadrato il parametro iniziale è il semilato, per i poligoni regolari è il raggio. Si provano 2 e 5 mm con incrementi di 0,12, 0,18, 0,22, 0,28, 0,32, 0,38 e 0,43 mm. La riduzione di velocità per tempo minimo di strato è disattivata.
@@ -500,7 +1186,7 @@ Il controllo richiede gli stessi ruoli per strato, errore di filamento totale en
 | Quadrati, Arachne e Classic | 28/28 | 534/588 | 0,0658% | 0,4853% |
 | 8, 16 e 32 lati, Arachne e Classic | 84/84 | 1409/1764 | 0,0622% | 0,8884% |
 
-Con `--baseline /percorso/inspect-precedente` si confronta anche la versione prima della nuova opzione, che conservava la chiave senza applicarla. Lo scarto temporale mediano su 112 casi scende dal 26,6516% allo 0,0622%. Gli strati con sequenza identica passano da 675 a 1943 su 2352. Lo scarto massimo di filamento è 0,00681%. Con l’opzione disattivata il confronto fra le due versioni Rust verifica l’identità byte per byte del G-code. La differenza temporale maggiore è sull’ottagono Classic con raggio iniziale di 2 mm e passo radiale 0,32 mm. Rust emette 312 tratti e OrcaSlicer 332. Solo 3 strati su 21 hanno la stessa sequenza.
+Con `--baseline /percorso/inspect-precedente` si confronta anche la versione prima della nuova opzione, che conservava la chiave senza applicarla. Lo scarto temporale mediano su 112 casi scende dal 26,6516% allo 0,0622%. Gli strati con sequenza identica passano da 675 a 1943 su 2352. Lo scarto massimo di filamento è 0,00681%. Nel confronto storico con l’opzione disattivata le due versioni Rust producevano G-code identico byte per byte. Per la versione attuale vedi la [prova senza previsione](#interpolazione-delle-velocità-sugli-sbalzi). La differenza temporale maggiore è sull’ottagono Classic con raggio iniziale di 2 mm e passo radiale 0,32 mm. Rust emette 312 tratti e OrcaSlicer 332. Solo 3 strati su 21 hanno la stessa sequenza.
 
 Con due thread Rayon, su tre esecuzioni per profilo, la mediana delle mediane CLI è di 12,32 ms in Rust e 302,60 ms in OrcaSlicer 2.5.4. Include avvio e I/O, con formati di uscita diversi. Non misura il rapporto fra le velocità dei motori. Per isolare la pianificazione Rust su `fixtures/curl.stl` si cronometra `Job::prepare_profile` con modello e profilo già caricati, un thread Rayon e nove serie da 100 lavori dopo il riscaldamento. La mediana è di 1,211 ms con l’opzione disattivata e 1,204 ms con l’opzione attiva. La differenza è inferiore alla variabilità fra le serie.
 
@@ -3642,7 +4328,7 @@ Il file `duration.csv` contiene 12 modelli, fra cui le nervature, le pareti sott
 | Percorsi propri di ciascun motore, senza script di avvio e fine | 1,671% | 25,759% |
 | Simulazione Rust rispetto a OrcaSlicer con i suoi script predefiniti | 21,800% | 48,866% |
 
-Sul cubo i tempi sono 76,210 s in Rust, 75,941 s in OrcaSlicer senza script e 79,980 s con gli script predefiniti. Su `thin-wall` i valori sono 12,944 s, 12,907 s e 16,966 s. Sul caso peggiore `medium` diventano 6,430 s, 8,661 s e 12,575 s. Su una nervatura aperta Rust alterna il verso fra strati. In `rib` il riferimento torna spesso allo stesso estremo con una retrazione e un viaggio. La differenza sui pezzi brevi è accentuata dal sollevamento iniziale e dal ritorno a X zero dell'esportazione standard.
+Sul cubo i tempi sono 76,210 s in Rust, 75,941 s in OrcaSlicer senza script e 79,980 s con gli script predefiniti. Su `thin-wall` i valori sono 12,944 s, 12,907 s e 16,966 s. Sul caso peggiore `medium` diventano 6,430 s, 8,661 s e 12,575 s. In questa versione Rust alternava il verso fra strati sulle nervature aperte. Per i risultati successivi vedi [i ritorni fra strati](#verso-delle-pareti-aperte-e-ritorni-fra-strati). La differenza sui pezzi brevi è accentuata dal sollevamento iniziale e dal ritorno a X zero dell'esportazione standard.
 
 [Il pianificatore](../src/job/gcode/estimate.rs) usa il G-code finale prima della numerazione. Applica velocità, limiti per asse, accelerazioni, jerk o deviazione agli angoli di Marlin 2, archi e retrazioni esplicite. Due passaggi limitano la velocità raggiungibile in accelerazione e frenata. Il costo totale aggiunge alla materia prima il tempo in ore per `time_cost`. Il confronto usa 12 unità monetarie all'ora e prezzo del materiale nullo. Un test Rust separato verifica la somma con materiale a pagamento.
 
@@ -4167,13 +4853,34 @@ Sul cubo con due materiali l’ordine automatico produce dieci cambi dopo la sel
 
 [Il confronto C++](../scripts/filament_solver_benchmark.py) verifica l’hash di [ToolOrderUtils.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode/ToolOrderUtils.cpp#L797) e compila le funzioni interessate con C++17. Il campione deterministico usa 24 casi per ciascuna dimensione di 1, 2, 3, 4, 5, 6, 8, 10, 12, 21 e 24 filamenti. Fino a cinque filamenti sia sullo strato corrente sia sul successivo, il confronto considera il costo di entrambi gli strati e a parità di costo preferisce meno cambi. Altrimenti, fino a venti filamenti correnti, usa programmazione dinamica con partenza fissata. Oltre venti procede scegliendo il prossimo cambio meno costoso. Rust riusa le soluzioni per gruppi e strati equivalenti. La tabella di programmazione dinamica può richiedere 100 MiB nel caso di venti filamenti e una partenza esterna al gruppo.
 
+### Filamenti per regione
+
+I [sei selettori locali](../README.md#filamenti-per-volume-e-intervallo-di-altezza) sono stati confrontati con la CLI di OrcaSlicer 2.5.4 su una piastra da 16 × 16 × 2 mm. Il confronto usa due PLA da 1,75 mm su un solo ugello, larghezza di linea di 0,4 mm, strati da 0,2 mm, due pareti, due strati sopra e sotto e riempimento rettilineo al 20%. La torre è abilitata nel riferimento.
+
+Per ciascun selettore e per entrambi i generatori Classic e Arachne la prova copre l’intera piastra, metà piastra, due metà adiacenti con lo stesso materiale, un volume tra 0,2 e 1,8 mm, una metà con il materiale predefinito, due volumi sovrapposti, un intervallo di altezza e un intervallo con una seconda assegnazione locale. Il piano JSON rimane identico con uno e quattro thread e dopo il salvataggio e la riapertura del 3MF.
+
+| Misura sui 96 casi | Risultato |
+|---|---:|
+| Strati con gli stessi filamenti nello stesso ordine | 960 su 960 |
+| Sequenze identiche inclusa la selezione iniziale | 96 su 96 |
+| Cambi successivi alla selezione iniziale | 416 in entrambi |
+| Scarto assoluto sul volume del modello, mediana | 0,000085% |
+| Scarto assoluto sul volume del modello, massimo | 0,507226% |
+| Somma degli scarti assoluti per strato e bobina, massimo sul volume del modello | 1,156502% |
+
+Il volume di riferimento somma le estrusioni XY positive in modalità relativa durante la stampa del modello, escludendo la torre. Lo scarto per bobina evidenzia un limite del pieno interno quando un volume sovrascrive un altro volume o un intervallo. Nel caso peggiore RustSlicer attribuisce alla seconda bobina 32,19 mm³ contro 30,40 mm³ di OrcaSlicer, benché il volume totale differisca solo dello 0,014%.
+
+I [test del motore](../tests/local_walls.rs) controllano anche la precedenza della pittura, l’ereditarietà, gli errori sui materiali mancanti e le pareti fra volumi adiacenti. Se si conoscono le assegnazioni globali prima dello slicing, usare `Motion::bind_materials` come in `inspect --material-plan`. Un piano applicato a posteriori può conservare pareti fra una regione con assegnazione esplicita e una con assegnazione ereditata equivalente. Le prove riguardano il piano offline. Il G-code Rust rimane a un solo utensile.
+
+Nei 116 confronti separati sui 29 processi A1 con Bambu PLA Basic e quattro modelli il G-code rimane identico byte per byte alla versione precedente. Le quote e gli insiemi dei tipi di deposizione coincidono con OrcaSlicer su 1.981 strati. Lo scarto mediano sul filamento è dello 0,0313%, con un massimo dello 0,8475%.
+
 ### Volume riassegnabile
 
 [La prova sulla CLI](../scripts/material_plan_benchmark.py) usa una torre di tipo 1, due colori PLA, moltiplicatore 2 e riempimento crosshatch al 20%. Con due pareti di colori diversi il piano assegna al riempimento **18,387 mm³** in dieci strati. La riduzione ricavata dalle lunghezze arrotondate nel G-code è di **18,393 mm³**. Con una sola parete il riempimento riassegnabile non obbliga a cambiare filamento. Lo stesso vale per un oggetto interamente dedicato allo spurgo. La sequenza si riduce alla sola selezione iniziale. Il confronto del volume misura lo spurgo esterno, escludendo il materiale della torre.
 
 La [raccolta dei materiali necessari](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode/ToolOrdering.cpp#L850) tratta separatamente pareti e riempimenti. [L’assegnazione](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode/ToolOrdering.cpp#L3506) usa percorsi interi e limita il volume accreditato alla richiesta. I test Rust verificano la conservazione del volume, la riserva della torre di tipo 2, l’esclusione dei materiali solubili e da supporto, la protezione del corpo del supporto e la maschera dell’oggetto. La capacità `support_fast_purge_mode` è informativa e viene omessa dal blocco di configurazione. Il profilo sceglie la modalità con `prime_volume_mode`.
 
-Il rapporto usa una sola istanza e una sola regione. Per i gap deduce la presenza di pareti interne dai percorsi dello strato. La selezione automatica del supporto preferisce il primo materiale utilizzabile. Restano da confrontare più istanze, più teste sulla CLI, l’adesione fra materiali di regioni diverse e i casi misti con più vincoli di supporto. Mancano la ricalibrazione del flusso per ciascuna bobina e l’emissione dei percorsi riordinati. Le prove misurano il piano offline.
+Il rapporto considera un’istanza per volta e distingue i materiali delle regioni. Per i gap deduce la presenza di pareti interne dai percorsi dello strato. La selezione automatica del supporto preferisce il primo materiale utilizzabile. Restano da confrontare più istanze, più teste sulla CLI, l’adesione fra materiali di regioni diverse e i casi misti con più vincoli di supporto. Mancano la ricalibrazione del flusso per ciascuna bobina e l’emissione dei percorsi riordinati. Le prove misurano il piano offline.
 
 Le 14 chiavi compaiono in 332 file processo e 250 macchina. Rimangono validi gli stessi 11.464 preset su 12.212, con meno campi inattivi in 947 di questi. Le 311 combinazioni per 203 processi completano la simulazione. Tutti i 73 profili di controllo producono G-code identico alla versione precedente. Passano anche i 14 confronti sulle pareti.
 
@@ -4486,6 +5193,58 @@ Il primo confronto su dieci casi coincideva in 82 strati su 100. Le 18 differenz
 
 I [test Rust](../tests/colors.rs) verificano anche le copie sul piatto, la conservazione del volume, la sostituzione del filamento virtuale con quelli fisici e il rifiuto delle assegnazioni non valide. I test desktop simulano clic e cancellazione con egui. Su 12.212 preset il lettore accetta gli stessi 11.473 della versione precedente. In 954 diminuiscono le chiavi inattive, di 1.904 occorrenze complessive dopo l’ereditarietà. Le simulazioni con profili abbinati riescono per 326 combinazioni che coprono 203 processi. Su 73 profili di controllo senza pittura il G-code del cubo resta identico byte per byte.
 
+### Profondità del colore per regione
+
+I risultati di questa sezione precedono la [correzione dei ponti interni fra filamenti](#ponti-interni-fra-filamenti-e-proiezioni-sovrapposte). La [prova sui modificatori e sugli intervalli](../README.md#profondità-del-colore-per-regione) confronta il piano offline con il G-code di OrcaSlicer 2.5.4. Una piastra da 16 × 16 × 2 mm ha due pareti e due strati di guscio per lato, strati da 0,2 mm e linee da 0,4 mm. La seconda bobina colora una singola faccia orizzontale. Ogni prova viene ripetuta dall’alto e dal basso in Classic e Arachne. Entrambi i filamenti sono PLA da 1,75 mm sullo stesso ugello.
+
+Per ciascuna combinazione ci sono 16 casi. Cinque variano la profondità negli intervalli Z. Gli altri includono il controllo senza modificatori, un volume esterno, un volume intermedio, copertura totale e parziale, due regioni adiacenti o sovrapposte, variazioni del numero di strati del guscio e il ritorno esplicito a zero. La serie al 100% lascia che il profilo erediti la profondità dai gusci. Quella al 20% imposta tre strati di colore nel profilo e consente di verificare la proiezione nel riempimento rado.
+
+| Riempimento | Profondità corretta | Strati con gli stessi filamenti nello stesso ordine | Cambi identici | Scarto mediano sul volume | Massimo sul volume | Massimo per bobina e strato |
+|---|---:|---:|---:|---:|---:|---:|
+| 100% | 64/64 | 640/640 | 152/152 | 0,054% | 0,320% | 0,326% |
+| 20% | 64/64 | 640/640 | 208/208 | 0,432% | 1,373% | 4,350% |
+
+La profondità conta gli strati con deposizione positiva della seconda bobina sul modello. I cambi escludono la selezione iniziale, controllata a parte. I volumi usano le [stesse misure per strato e bobina](#filamenti-per-regione). Lo scarto più alto si presenta con Classic, quattro strati di guscio superiore e profondità locale zero. Sul settimo strato RustSlicer attribuisce 26,12 mm³ alla seconda bobina contro 33,75 mm³ di OrcaSlicer. Il controllo della profondità non garantisce percorsi identici.
+
+La versione precedente rifiutava 72 file e riproduceva la profondità attesa in 36 dei 56 casi che riusciva a leggere. Il nuovo piano è identico con uno e quattro thread e dopo il salvataggio e la riapertura di ciascun 3MF. Le tre serie separate di `color_cli.py` conservano gli stessi filamenti del riferimento in tutti i 320 strati. Sui 116 casi dei processi A1 con Bambu PLA Basic il G-code rimane identico alla versione precedente. Queste prove non comprendono cambi fisici sulla A1.
+
+### Ponti interni fra filamenti e proiezioni sovrapposte
+
+La selezione dei ponti considera l’area interna di ogni colore dopo aver tracciato le pareti. Il ponte può poggiare su un riempimento di un’altra bobina. Il piano passa alla regione che stampa lo strato superiore. Con `interface_shells` attivo i gusci di interfaccia mantengono lo storico distinto per colore. Per le superfici piane dipinte su entrambi i lati, la faccia esposta ha la precedenza. Dove si sovrappongono le proiezioni interne, il filamento con indice inferiore occupa per primo la parte in comune. Le zone senza colore vengono assegnate per ultime.
+
+Le prime due serie ripetono i 128 casi della [prova precedente](#profondità-del-colore-per-regione). Le altre 136 prove usano la stessa altezza di 2 mm, dieci strati e riempimento al 20%. La terza serie combina da due a cinque strati superiori con profondità di pittura da uno a otto strati. La quarta inverte i filamenti 2 e 3 sui due lati della piastra. Per il calcolo degli spurghi i tre colori del profilo sono `#F2754E`, `#FFFFFF` e `#FFFFFF`, con moltiplicatore 0,3. L’ultima serie usa una piastra quadrata da 12 mm e due cornici quadrate da 20 e 24 mm con fori da 4 e 6 mm. Tutte le serie comprendono Classic e Arachne.
+
+| Serie | Casi | Scarto mediano sul volume totale | Scarto mediano per strato e bobina | Massimo per strato e bobina |
+|---|---:|---:|---:|---:|
+| Piastra piena | 64 | 0,054% | 0,059% | 0,326% |
+| Piastra al 20% con modificatori e intervalli | 64 | 0,013% | 0,014% | 0,636% |
+| Variazioni di profondità e guscio | 64 | 0,033% | 0,034% | 2,373% |
+| Tre filamenti | 24 | 0,097% | 0,245% | 2,540% |
+| Piastra piccola e cornici | 48 | 0,232% | 0,406% | 2,684% |
+
+Rispetto alla CLI di OrcaSlicer 2.5.4 l’ordine dei materiali coincide su 2.640 strati, contro 2.556 prima della modifica. Coincidono le 264 sequenze complete e tutti i 992 cambi. La mediana dello scarto sul volume totale scende dallo 0,302% allo 0,056%. La mediana della somma degli scarti assoluti per strato e bobina, divisa per il volume del modello di riferimento, scende dallo 0,601% allo 0,111%. Il massimo su questa misura scende dal 10,670% al 2,684%. I piani sono identici con uno e quattro thread e dopo un ciclo di salvataggio e lettura in 3MF.
+
+Sul provino con quattro strati di guscio e profondità locale zero, la seconda bobina ora deposita 33,75 mm³ sul settimo strato come nel riferimento Classic. Lo scarto cumulativo per bobina sull’intero modello passa dal 4,3504% allo 0,00094%. Un altro [test dei percorsi](../tests/local_walls.rs) controlla che la transizione fra due regioni non aggiunga brevi tratti trasversali alle 28 linee del ponte e ai 27 raccordi.
+
+Con una soglia di 0,0001 punti percentuali lo scarto complessivo migliora in 121 casi e aumenta in 12. Lo scarto per bobina migliora in 131 casi e aumenta in due. Entrambi i peggioramenti per bobina riguardano Arachne. Il primo è sulla piastra con il filamento 3 sopra per tre strati e il 2 sotto per otto strati, dal 2,295% al 2,540%. Il secondo è sulla cornice da 20 mm con cinque strati di colore e di guscio, dallo 0,725% allo 0,907%. Restano da affinare i ponti lungo anelli stretti e i cambi di profondità con riempimenti diversi dal rettilineo.
+
+### Cornici dipinte e secondo strato di ponte
+
+La selezione dei ponti sulle cornici dipinte segue i raccordi della parete interna Arachne. I tratti di ritorno della prima e dell’ultima linea divisa possono seguire il bordo del foro. Dopo l’espansione verso le pareti vengono eliminate le isole scollegate dal ponte. Con `enable_extra_bridge_layer=internal_bridge_only` oppure `apply_to_all`, le regioni superiori ricevono anche la seconda passata dei ponti interni che iniziano su un filamento diverso. L’angolo della seconda passata è ruotato di 90°. Con `interface_shells` attivo i filamenti conservano lo storico separato.
+
+La verifica con OrcaSlicer 2.5.4 ripete le 264 configurazioni precedenti e ne aggiunge 160. Le prime 96 riguardano piastre da 13, 14, 15, 17, 18, 19, 21 e 22 mm, con quattro, cinque o sei strati superiori e profondità del colore uguale al guscio o maggiore di uno strato. Le altre 64 ripetono la matrice di profondità sulla piastra da 16 mm con la seconda passata interna attiva. Le nuove serie hanno riempimento rettilineo al 20% e comprendono Classic e Arachne.
+
+| Misura sui 424 casi | Prima | Adesso |
+|---|---:|---:|
+| Scarto mediano sul volume del modello | 0,1013% | 0,0491% |
+| Scarto massimo sul volume del modello | 3,5001% | 0,9052% |
+| Mediana degli scarti assoluti cumulati per strato e bobina | 0,1763% | 0,0511% |
+| Massimo degli scarti assoluti cumulati per strato e bobina | 3,5159% | 0,9674% |
+
+Gli scarti per strato e bobina sono sommati e divisi per il volume del modello di riferimento. Una variazione inferiore a 0,0001 punti percentuali viene trascurata. Questa misura migliora in 103 casi e peggiora in tre cornici Classic, al massimo di 0,013 punti. Lo scarto sul totale migliora in 82 casi e peggiora in 24. Il maggiore aumento si osserva sulla cornice Classic da 20 mm con foro da 4 mm, due strati di guscio e tre di colore, dallo 0,011% allo 0,509%. L’ordine dei filamenti coincide su 4.240 strati e per tutti i 1.728 cambi pianificati. I piani coincidono con uno e quattro thread e dopo il salvataggio e la riapertura del 3MF.
+
+I [test sui percorsi](../tests/local_walls.rs) controllano i ritorni attorno al foro, le estrusioni isolate nel margine di sovrapposizione, la rotazione al cambio di colore e la seconda passata sul bordo sottile. Sul provino Classic con tre strati superiori e due di colore il volume attribuito al secondo filamento passa da 93,15 a 105,02 mm³, come nel riferimento. La verifica riguarda i percorsi simulati, esclusa la torre di spurgo.
+
 ### Confronto sui modelli forati
 
 ```sh
@@ -4503,9 +5262,154 @@ Per verificare le regole definite sul cubo, il secondo gruppo usa una cornice qu
 
 Le due esecuzioni in release producono CSV identici. Sui soli 96 strati con due filamenti lo scarto medio assoluto è di 1,872 punti percentuali. Nella cornice con entrambe le pareti colorate e fasce da 0,65 mm, gli strati di indice 1, 3, 5 e 7 assegnano il 76,666% a T1 in Rust e il 64,559% in OrcaSlicer. Questo caso è il primo da riprovare quando saranno disponibili le pareti interne di separazione fra materiali. Il dato sulla corrispondenza dei filamenti da solo non rileva il problema.
 
+## Area minima e ponti fra colori
+
+La soglia `minimum_sparse_infill_area` si applica al riempimento dopo la sovrapposizione con le pareti. Se l’area è al massimo pari alla soglia, il motore converte l’isola in pieno. Per un’isola dipinta che compare sopra il riempimento rado, il motore usa il perimetro del materiale superiore per verificare l’appoggio sullo strato precedente. Le superfici superiori esposte e i gusci di interfaccia mantengono le proprie regole.
+
+- **84 casi monocolore.** Cubo di 8 × 8 × 2 mm senza gusci orizzontali, strati da 0,2 mm, riempimento rettilineo al 20%, Classic e Arachne. Una o due pareti, sovrapposizione interna dello 0%, 15% o 35%, facce al 25% e sette soglie vicine all’area interna prevista. Le combinazioni di riempimento rado, pieno e ponte interno coincidono con OrcaSlicer 2.5.4 su 840 strati su 840, rispetto ai precedenti 542. Le configurazioni concordi su tutti e dieci gli strati passano da 40 a 84.
+- **216 casi bicolore.** Piastre quadrate alte 2 mm con lato di 8 mm e una parete, oppure 10 e 12 mm con due pareti. Un guscio sopra e sotto, riempimento rettilineo al 20%, faccia superiore o inferiore dipinta per tre, quattro o cinque strati, Classic e Arachne. Soglie di 0, 8, 15, 20, 25 e 32 mm². L’ordine dei filamenti coincide su 2.160 strati e la sequenza dei 792 cambi coincide col riferimento. Il confronto esclude la torre di spurgo.
+
+| Scarto rispetto alla CLI di OrcaSlicer nei 216 casi | Prima | Adesso |
+|---|---:|---:|
+| Mediana sul volume del modello | 0,0557% | 0,0308% |
+| Massimo sul volume del modello | 4,7525% | 3,8529% |
+| Mediana degli scarti assoluti sommati per strato e bobina | 0,0739% | 0,0453% |
+| Massimo degli scarti assoluti sommati per strato e bobina | 12,1515% | 6,3748% |
+
+Entrambi gli scarti usano il volume di riferimento del modello come denominatore. Con una tolleranza di 0,0001 punti, la misura per strato e bobina migliora in 65 casi e rimane stabile in 151. Sul volume totale migliorano 61 casi e peggiorano quattro. Le quattro regressioni riguardano il lato da 8 mm, la soglia da 20 mm² e la faccia superiore dipinta per tre o quattro strati. In Classic con tre strati lo scarto totale sale dallo 0,7365% al 3,6267%, mentre la somma per strato e bobina scende dal 10,8071% al 4,6699%. In questa versione alcuni ponti si fermavano al bordo del centro dipinto. La [prova successiva](#appoggi-dei-ponti-nelle-cornici-dipinte) misura la correzione degli appoggi laterali sugli stessi casi.
+
+```sh
+cargo test --locked --test surfaces minimum_sparse_area_uses_the_overlap_of_each_layer
+cargo test --locked --test colors small_painted_roof_bridges_in_the_upper_filament
+```
+
+## Appoggi dei ponti nelle cornici dipinte
+
+Quando il riempimento di una piccola isola dipinta diventa pieno, un ponte può raggiungere il riempimento della cornice che circonda l’isola. Il motore individua gli appoggi sulla sezione fisica, assegna le due estremità al filamento dell’isola e sottrae queste aree al riempimento della cornice. Le pareti di contorno mantengono il proprio materiale. Se lo strato sottostante contiene già due regioni, il motore limita l’estensione alla profondità disponibile sul riempimento rado. Per i ponti diagonali vengono considerate le linee di entrambi i materiali sottostanti. Come in [PrintObject.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L3840), solo le linee distanti almeno un passo dal bordo del riempimento disponibile possono arrestare la scansione. La scansione si chiude al centro dell’ultimo campione quando non ci sono altre righe, come nel [codice di OrcaSlicer 2.5.4](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L3736).
+
+Questa estensione riguarda un’isola rettangolare in una cornice rettangolare con una parete, riempimento rettilineo o allineato e angolo automatico. I gusci di interfaccia, le seconde passate e le altre combinazioni di profili continuano a usare la pianificazione per regione. Le misure confrontano il solo modello, esclusa la torre di spurgo.
+
+Il [test di regressione](../tests/colors.rs) usa il cubo da 8 × 8 × 2 mm, quattro strati dipinti a partire dall’alto oppure dal basso, soglia 15 mm² e riempimento rettilineo al 20%. Sia in Classic sia in Arachne verifica sette passate su ciascun lato, sei al centro, due appoggi sullo strato precedente e nessuna passata di riempimento rado sul ponte.
+
+```sh
+cargo test --locked --test colors bridge_ends_cross_the_frame_without_repainting_its_walls
+cargo test --locked --test colors diagonal_bridge_ignores_rows_hidden_under_the_painted_boundary
+```
+
+La serie da 216 configurazioni della sezione precedente è stata ripetuta a parametri invariati. Altri 72 casi usano il cubo da 8 mm e angoli di 30°, 45° e 90° al 20%, 0° al 15% e al 30%, 45° al 30%. Il colore copre tre strati con soglia 20 mm² oppure quattro o cinque con soglia 15 mm². Entrambe le serie confrontano Classic e Arachne, con pittura sopra o sotto. Per ogni prova il denominatore è il volume del modello di riferimento. La misura per bobina somma gli scarti assoluti per filamento e per strato prima della divisione.
+
+| Prova | Mediana prima | Mediana dopo | Massimo prima | Massimo dopo |
+|---|---:|---:|---:|---:|
+| Volume del modello, 216 casi | 0,0308% | 0,0264% | 3,8529% | 0,4508% |
+| Scarti per bobina, 216 casi | 0,0453% | 0,0437% | 6,3748% | 0,4509% |
+| Volume del modello, 72 casi aggiuntivi | 3,7689% | 0,0830% | 6,7861% | 0,5273% |
+| Scarti per bobina, 72 casi aggiuntivi | 5,5580% | 0,0889% | 9,4275% | 0,6916% |
+
+Con una tolleranza di 0,0001 punti, entrambe le misure migliorano in 52 casi su 216 e in tutti i 72 aggiuntivi. Le altre configurazioni restano stabili. I quattro peggioramenti segnalati nella prova precedente rientrano sotto lo 0,33% sul volume totale. Sul cubo Arachne con quattro strati dipinti dall’alto, riempimento al 20% e soglia di 15 mm², il ponte passa da 2,111 a 4,952 mm³, come nel riferimento. Con 45° e densità del 30% il ponte misura 6,062 mm³ contro 6,161. Restano scarti nella chiusura degli angoli e nella quantità di riempimento adiacente ai ponti.
+
+Sulle nove serie con 712 configurazioni multicolore, i piani restano identici usando uno e quattro thread e dopo la riapertura dei 3MF. L’ordine dei filamenti e la sequenza dei cambi coincidono con OrcaSlicer 2.5.4 su 7.120 strati e 2.784 cambi pianificati. La prova separata su gusci e incastri misura la quota di T1 per strato e non rientra nelle nove serie.
+
+## Ponti su riempimenti incrociati e curvi
+
+Per una piccola isola dipinta che diventa piena, il motore calcola la direzione del ponte una volta sola e la conserva per l’isola e per le estremità nella cornice. Prima di aggiungere gli appoggi simula le linee dello strato inferiore e le ritaglia all’interno delle aree disponibili dei due materiali. Campiona il contorno del ponte a intervalli di circa 2 mm. Ogni punto contribuisce con la direzione perpendicolare alla linea più vicina. La direzione selezionata è la media nella finestra di 36° più popolata. Per Cross Zag e Locked Zag si usa la griglia prima dello spostamento laterale. Il riferimento è in [PrintObject.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L3481) e nella [selezione degli appoggi](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L3840).
+
+Questa estensione si applica a un’isola rettangolare in una cornice rettangolare con una parete, angolo automatico e una linea per passata. Restano esclusi i gusci di interfaccia, le seconde passate, il riempimento combinato e le isole con più di due materiali. Il test di regressione controlla la bobina delle estremità, la direzione dei tratti lunghi e il volume del ponte.
+
+```sh
+cargo test --locked --test colors painted_bridges_follow_the_lower_infill_across_materials
+```
+
+Le prove con OrcaSlicer 2.5.4 usano un cubo da 8 × 8 × 2 mm, dieci strati, pittura superiore o inferiore e pareti Classic oppure Arachne. Con Cross Hatch si combinano tre angoli (0°, 30°, 45°), tre densità (15%, 20%, 30%) e tre profondità del colore (3, 4, 5 strati). La soglia di riempimento pieno è 20 mm² a tre strati e 15 mm² negli altri casi. Per gli altri 14 motivi si verificano 0° al 20% e 45° al 15% a profondità tre e quattro. Le misure escludono la torre di spurgo. La misura per bobina somma gli scarti assoluti per filamento e strato e divide per il volume del modello di riferimento.
+
+| Serie | Scarto mediano prima | Scarto mediano dopo | Massimo dopo | Casi sotto l’1% dopo |
+|---|---:|---:|---:|---:|
+| Cross Hatch, volume totale | 4,707% | 0,059% | 0,625% | 108/108 |
+| Cross Hatch, per bobina | 6,485% | 0,084% | 0,625% | 108/108 |
+| Altri 14 motivi, volume totale | 5,522% | 0,046% | 3,319% | 206/224 |
+| Altri 14 motivi, per bobina | 7,118% | 0,076% | 5,024% | 202/224 |
+
+I quattordici motivi sono Grid, Triangles, Tri-Hexagon, Cubic, Quarter Cubic, Gyroid, Honeycomb, 3D Honeycomb, Line, Zig Zag, Cross Zag, Locked Zag, TPMS D e TPMS FK. Tutte le 332 configurazioni migliorano in entrambe le misure. Sul volume totale la mediana scende dal 5,317% allo 0,051%. L’errore maggiore resta su Honeycomb con Arachne, tre strati dipinti dall’alto, direzione 0° e densità 20%. In questo caso il ponte ha direzione 90° e volume 6,50 mm³ in Rust, contro 30° e 9,47 mm³ in OrcaSlicer.
+
+**Direzione del ponte.** Per ciascun G-code si sommano le lunghezze delle estrusioni di ponte interno oltre 1,2 mm per angolo arrotondato a 0,1° modulo 180°. Si confrontano le direzioni con la maggiore lunghezza cumulata. Il riferimento ha tratti misurabili in 330 casi su 332. La versione precedente ne aveva in 320 e coincideva entro 1° in 190. La versione attuale ne ha in tutti i 330 e coincide entro 1° in 295, di cui 106 su 106 per Cross Hatch. Quattro configurazioni Grid prima coincidenti differiscono di 90°. Sono le due varianti con quattro strati dipinti dal basso a 0° e il 20% di densità, e le due varianti Arachne con quattro strati dipinti dall’alto o dal basso a 45° e il 15% di densità.
+
+**Controlli.** Nei 712 casi precedenti entrambe le misure di volume restano sotto l’1%. Lo scarto per bobina aumenta di oltre 0,0001 punti in quattro casi, con un aumento massimo di 0,000216 punti. Su tutte le 1.044 configurazioni il piano materiali Rust rimane identico con uno e quattro thread e dopo il salvataggio e la riapertura del 3MF. Rispetto a OrcaSlicer coincidono l’ordine dei materiali sui 10.440 strati e la sequenza dei 3.852 cambi pianificati.
+
+## Direzione dei ponti sulle griglie incrociate
+
+[Il motore](../src/toolpath/internal/pockets/crossed.rs) ora ritaglia separatamente ciascuna linea del riempimento rado contro il centro e la cornice. In questo modo un incrocio fra due linee mantiene intatti i due tratti. Entrambi possono determinare la direzione del ponte. Solo i tratti entro la cornice possono fermare la ricerca delle estremità. Il calcolo riutilizza i tratti ritagliati per questa ricerca.
+
+[PrintObject.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L3481) campiona il bordo a intervalli di circa 2 mm. In caso di equidistanza, l’ordine di visita dei riquadri in [AABBTreeIndirect.hpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/AABBTreeIndirect.hpp#L572) può cambiare la linea prescelta. Rust confronta prima le distanze dai segmenti e poi quelle dai loro riquadri sulla griglia da 0,000001 mm. Se il pareggio persiste, usa l’ordine angolare per una coppia isolata e tiene conto di entrambe le direzioni di una griglia ortogonale con altri appoggi. Questo criterio è un’approssimazione. Il calcolo diretto si applica a piccole regioni rettangolari. Per forme diverse o quando il numero di confronti stimato supera il limite si usa l’indice spaziale generale.
+
+Le 192 prove aggiuntive usano il cubo dipinto da 8 × 8 × 2 mm, una parete Classic o Arachne e tre o quattro strati dipinti dall’alto o dal basso. Le coppie di angolo e densità sono 0° al 15% e al 30%, 30° al 15% e al 20%, 45° al 20% e al 30%. Si aggiungono alle 80 prove già disponibili per i cinque motivi. Si confronta con OrcaSlicer 2.5.4 la direzione con la maggiore lunghezza cumulata di estrusioni di ponte interno oltre 1,2 mm, arrotondando a 0,1° modulo 180°.
+
+| Motivo | Entro 1° prima | Entro 1° dopo |
+|---|---:|---:|
+| Grid | 41/64 | 55/64 |
+| Triangles | 53/64 | 61/64 |
+| Cubic | 53/64 | 61/64 |
+| Tri-Hexagon | 59/64 | 61/64 |
+| Quarter Cubic | 16/16 | 16/16 |
+| Totale | 222/272 | 254/272 |
+
+Lo scarto medio assoluto sul volume del modello passa dallo 0,390% allo 0,193%. Sommando gli scarti assoluti per strato e bobina prima di dividere per il volume del riferimento, la media passa dallo 0,442% allo 0,234%. Venti casi migliorano e nessuno peggiora in queste due misure. In entrambe, i casi sotto l’1% passano da 243 a 263. Il massimo per bobina resta al 5,068% su Cubic con Arachne, tre strati dipinti dall’alto e 30° al 20%.
+
+Delle quattro regressioni Grid della prova precedente, si recuperano le due a 0°. Restano le due a 45° al 15% con Arachne. Tra i nuovi casi Grid si perdono due corrispondenze con Arachne a 0° al 30% e quattro strati dipinti dall’alto o dal basso. Rust sceglie 0° e OrcaSlicer 90°. Includendo tutti gli altri motivi delle prove precedenti, le direzioni entro 1° passano da 452 a 484 su 522 ponti misurabili.
+
+```sh
+cargo test --locked --lib crossing_rows_keep_their_full_span_and_skip_the_frame_walls
+cargo test --locked --test colors painted_crossed_infill_uses_the_dominant_bridge_direction
+```
+
+**Tempi di preparazione.** Su dodici progetti con i cinque riempimenti, la mediana dei 132 lotti passa da 1,290 a 1,227 ms per preparazione. In otto progetti il tempo mediano diminuisce e in quattro aumenta. Il maggior aumento si osserva su Grid con Arachne, pittura inferiore per quattro strati, 30° e densità del 20%. Il tempo sale da 1,472 a 1,645 ms. Nello stesso caso lo scarto sulla direzione scende da 63,1° a meno di 0,1°. I controlli Cross Hatch e Gyroid passano complessivamente da 1,870 a 1,885 ms. Si usa l’esempio `bench` in release con un solo thread su un core, modello già importato e 11 lotti da 16 preparazioni dopo un lotto di riscaldamento. Questi tempi escludono l’esportazione.
+
+Sulle dodici serie da 1.236 configurazioni, Rust produce lo stesso piano materiali con uno e quattro thread e dopo il salvataggio e la riapertura del 3MF. Coincidono con OrcaSlicer l’ordine dei filamenti sui 12.360 strati e la sequenza dei 4.428 cambi pianificati. Le simulazioni sui 29 profili A1 con Bambu PLA Basic e quattro modelli restano identiche alla versione Rust precedente in tutte le 116 prove.
+
+## Appoggi prima dei raccordi brevi
+
+La [previsione delle linee di appoggio](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/Fill.cpp#L1569) in OrcaSlicer 2.5.4 usa i tratti del motivo prima che [l’estrusione unisca le estremità vicine](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillBase.cpp#L212). Rust distingue la passata di stampa, la generazione delle catene e la previsione. Solo quest’ultima esclude i raccordi brevi finali dal calcolo degli appoggi. Restano i collegamenti propri del motivo.
+
+Per i tetti rettangolari pieni senza fori, quando l’area di riempimento rimane uguale fra i due strati, il motore prevede le linee prima di riservare lo spazio per l’anello di sostegno. Grid, Triangles, Cubic, Tri-Hexagon e Quarter Cubic conservano ogni linea anche attraverso gli incroci. La scelta segue il [voto sulle normali](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L3481) campionando il contorno a intervalli di circa 2 mm e sommando i voti entro 18° da ciascuna direzione. Sulle aree grandi interviene la ricerca con indice spaziale. Restano le regole esistenti per le tasche parziali e gli angoli manuali.
+
+I test `full_roof_selects_a_normal_from_the_untrimmed_crossed_rows` e `painted_crossed_infill_uses_the_dominant_bridge_direction` verificano Classic e Arachne. Nel confronto dei G-code si sommano le lunghezze dei tratti estrusi di `Internal Bridge` oltre 1,2 mm per direzione, arrotondata al decimo di grado modulo 180°. Vince la direzione con la maggiore lunghezza cumulata. La tabella conta le corrispondenze con OrcaSlicer entro 1°.
+
+| Serie | Casi | Misurabili | Prima | Ora |
+|---|---:|---:|---:|---:|
+| Cubo e foro, undici motivi | 132 | 66 | 42 | 60 |
+| Tre tetti, cinque motivi incrociati | 180 | 180 | 24 | 176 |
+| Tetti da 12 × 6, 15 × 15 e 20 × 10 mm con una, due e tre pareti e ancoraggio massimo di 2,5 mm | 90 | 90 | 12 | 90 |
+| Isole dipinte delle tre serie precedenti | 524 | 522 | 484 | 489 |
+| Altri casi dipinti con Gyroid, Honeycomb, 3D Honeycomb, Line, TPMS-D e TPMS-FK | 288 | 288 | 230 | 234 |
+
+Nei 402 casi monocolore coincidono gli strati che contengono ponti interni. Sui 336 con ponti misurabili lo scarto assoluto medio sul filamento dei ponti scende dall’1,898% allo 0,118%. Il massimo scende dal 20,314% all’1,808%. Sul cubo Cubic a 45° e densità 30% lo scarto sale da meno dello 0,001% all’1,663% in entrambe le modalità. Restano dieci scarti angolari oltre 1°, inclusi quattro sul quadrato da 5 mm con Grid a 0°.
+
+Sugli 812 casi dipinti coincidono l’ordine dei filamenti su 8.120 strati e i 2.508 cambi. I piani coincidono anche con uno e quattro thread e alla riapertura del 3MF. Lo scarto medio sul volume totale del modello scende dallo 0,2333% allo 0,2023%. Sommando gli scarti assoluti per strato e bobina e dividendo per il volume del modello di riferimento, la media scende dallo 0,3022% allo 0,2566% e il massimo resta al 5,512%. La torre di spurgo è esclusa. Restano 87 scarti angolari oltre 1°. Sul lato inferiore con Gyroid a 45°, densità 30% e profondità quattro, l’errore angolare cresce anche se migliora il volume.
+
+Con i 29 processi A1 e Bambu PLA Basic su quattro modelli, 106 esportazioni su 116 restano identiche alla versione precedente. Sul cubo cambiano dieci esportazioni. Tre processi con ugello da 0,4 e due da 0,6 mm ora coincidono con il riferimento a 135°. I cinque processi da 0,2 mm passano da 45° a 135°, mentre OrcaSlicer mantiene 45°. Il consumo totale resta invariato alla precisione misurata. La scelta fra appoggi equidistanti su una griglia simmetrica resta approssimata.
+
+## Scelta fra diagonali equidistanti
+
+Nella serie precedente l’espansione di un rettangolo poteva aggiungere vertici allineati sui quattro lati e far saltare il ritaglio separato delle linee. Il motore ora semplifica quel contorno prima di riconoscere il rettangolo. Sul quadrato con Grid diagonale, due corde di angoli vicini possono terminare alla stessa distanza da un punto di campionamento. La [scansione di OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillRectilinear.cpp#L3004) usa un angolo in singola precisione e intersezioni su coordinate intere. La [seconda direzione di Grid](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillRectilinear.cpp#L3528) aggiunge un altro quarto di giro. La differenza fra i punti finali può essere di un milionesimo di millimetro e decidere il [voto sulle normali](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L3481).
+
+Il [motore](../src/toolpath/internal/pockets/crossed.rs) ricalcola le estremità delle corde diagonali che collegano due lati adiacenti e seguono il passo della griglia centrata. I due ritagli seguono il bordo del riempimento e quello degli appoggi del ponte. La correzione locale riguarda la scelta della direzione. La disposizione delle linee sparse estruse resta invariata. Il test `grid_bridge_direction_on_a1_presets_matches_the_supporting_chords` confronta il cubo da 8 mm sui cinque processi A1 da 0,2 mm e su due controlli da 0,4 e 0,6 mm.
+
+| Confronto con OrcaSlicer 2.5.4 entro 1° | Prima | Ora |
+|---|---:|---:|
+| Ponti monocolore misurabili nella serie da 402 casi | 326/336 | 332/336 |
+| A1 con ugello da 0,2 mm, sei lati e cinque densità su cinque processi | 110/150 | 127/150 |
+| Griglie quadrate a 45°, Classic | 144/204 | 162/204 |
+| Griglie quadrate a 45°, Arachne | 155/204 | 163/204 |
+| Controllo con ancoraggio massimo di 0 mm | 48/50 | 46/50 |
+| Controllo con ancoraggio massimo di 20 mm | 48/50 | 46/50 |
+
+Le serie si sovrappongono. Nei 402 casi monocolore cambiano solo due cubi Cubic e quattro quadrati da 5 mm con Grid. Sul cubo Cubic lo scarto di filamento scende dall’1,663% a meno dello 0,001%. La media sui 336 ponti passa dallo 0,1185% allo 0,1086%. Gli scarti di direzione residui riguardano Gyroid e TPMS-D a 30° e densità 15%, con entrambi i generatori di pareti.
+
+Nei 116 casi standard con Bambu PLA Basic cambiano solo i cinque cubi da 0,2 mm. Tornano a 45° e mantengono il consumo totale. La serie da 150 casi comprende questi cubi e usa lati da 7, 8, 9, 10, 12 e 16 mm con densità 12%, 15%, 20%, 25% e 30%. Migliorano 25 angoli e peggiorano otto, cinque dei quali sul quadrato da 16 mm. Il filamento dei ponti rimane identico fra le versioni Rust e lo scarto massimo rispetto a OrcaSlicer è dello 0,01194%.
+
+Le due serie da 204 casi usano lati da 7, 9, 10, 11, 14 e 18 mm con densità intere dal 12% al 45%. Insieme recuperano 61 direzioni e ne perdono 35. Nelle due serie da 50 casi peggiorano le griglie da 10 mm con densità 15% e 60%. Restano differenze negli arrotondamenti delle pareti e nell’ordine dei candidati equidistanti. Il confronto misura le traiettorie simulate. La qualità della deposizione su A1 richiede prove fisiche.
+
 ## Gusci e incastri fra materiali
 
-Questa verifica aggiorna i risultati della sezione precedente. Lo stesso [script](../scripts/color_cli.py) confronta i volumi del piano materiali Rust e il G-code prodotto dalla CLI di OrcaSlicer 2.5.4. La serie iniziale copre 200 strati. I 120 strati aggiuntivi provano quattro configurazioni dei gusci e otto degli incastri su un cubo da 8 × 8 × 2 mm. Per ciascuna configurazione lo script esporta il modello in 3MF e lo riapre in entrambi i programmi.
+Una serie separata con lo [script di confronto dei colori](../scripts/color_cli.py) confronta i volumi del piano materiali Rust e il G-code prodotto dalla CLI di OrcaSlicer 2.5.4. La serie iniziale copre 200 strati. I 120 strati aggiuntivi provano quattro configurazioni dei gusci e otto degli incastri su un cubo da 8 × 8 × 2 mm. Per ciascuna configurazione lo script esporta il modello in 3MF e lo riapre in entrambi i programmi.
 
 ```sh
 cargo build --release --examples --locked
@@ -4524,14 +5428,16 @@ Lo scarto di volume riportato è la differenza assoluta fra le percentuali di T1
 
 | Prova | Media | Massimo | Strati con gli stessi filamenti |
 |---|---:|---:|---:|
-| Cubo originale | 0,218 | 2,379 | 120/120 |
-| Cornice | 0,532 | 2,078 | 40/40 |
-| Tubo | 0,279 | 1,474 | 40/40 |
-| Gusci fra materiali | 1,042 | 10,253 | 40/40 |
-| Incastri | 1,948 | 7,630 | 80/80 |
-| Insieme | 0,800 | 10,253 | 320/320 |
+| Cubo originale | 0,215 | 3,013 | 120/120 |
+| Cornice | 0,998 | 3,737 | 40/40 |
+| Tubo | 0,311 | 1,474 | 40/40 |
+| Gusci fra materiali | 0,731 | 13,620 | 40/40 |
+| Incastri | 1,913 | 7,630 | 80/80 |
+| Insieme | 0,814 | 13,620 | 320/320 |
 
-Sui 200 strati già presenti lo scarto medio scende da 0,899 a 0,293 punti. Migliorano 51 strati, peggiorano 29 e 120 rimangono invariati alla precisione del CSV. Nel caso `hole-bands`, agli indici 1, 3, 5 e 7, la quota Rust passa da 76,666% a 64,650% contro il 64,559% di OrcaSlicer. La regressione maggiore riguarda il triangolo suddiviso di `split-top` all’indice 9, con scarto passato da 0,106 a 1,667 punti. Sull’intero campione il caso più distante è `floor-1` all’indice 1, con 49,083% contro 59,336%. La media sui 183 strati con due filamenti è 1,399 punti. Le prove non stabiliscono l’equivalenza dei percorsi, delle quantità totali, dei cambi fisici o dell’adesione fra materiali.
+La misura ora considera tutte le estrusioni positive XY tra i marcatori di inizio e fine oggetto, compresi i ponti interni. Richiede estrusione relativa ed esclude la torre. Il confronto specifica in entrambi i programmi angoli, sovrapposizioni, ancoraggio, risoluzione, soglia minima di 15 mm² e motivo Cross Hatch. Le vecchie misure basate su un elenco di tipi di estrusione non sono direttamente confrontabili.
+
+Dopo l’estensione degli appoggi a Cross Hatch, la media sui 320 strati scende da 0,962 a 0,814 punti percentuali. In `roof-0` allo strato di indice 6 la quota di T1 passa dal 37,047% al 66,753% contro il 66,699% del riferimento. In `floor-0` all’indice 2 lo scarto passa da 3,582 a 2,995 punti. All’indice 3 la quota sale dal 37,063% al 54,485% contro il 68,105% del riferimento. È il caso con lo scarto residuo maggiore. Gli altri 317 strati restano invariati. Questa prova non verifica l’adesione né i cambi fisici.
 
 ### Come vengono costruite le regioni
 
@@ -5028,7 +5934,7 @@ La [proiezione](../src/toolpath/supports/paint.rs) suddivide le facce orientate 
 
 - Per i supporti normali, [SupportMaterial.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Support/SupportMaterial.cpp#L1408) espande le esclusioni di 0,1 mm e [aggiunge gli appoggi](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Support/SupportMaterial.cpp#L1738) dove ci sono zone forzate. La modalità manuale conserva il comportamento dei ponti anche con distacco Z superiore nullo.
 - Per gli alberi, gli appoggi forzati si allargano del diametro della punta nel caso [organico](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Support/TreeSupport3D.cpp#L319) e di 0,8 mm per gli [altri stili](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Support/TreeSupport.cpp#L1277). Il motore sottrae poi la sezione sottostante. Le esclusioni crescono di 0,2 mm.
-- Mancano ancora i volumi 3MF separati per imporre o vietare appoggi e le punte di supporto sulle facce verticali. L’algoritmo per le ramificazioni differisce da quello di OrcaSlicer. I test seguono le quote degli strati del pezzo e non verificano la stabilità fisica dei supporti.
+- Mancano ancora le punte di supporto sulle facce verticali. L’algoritmo per le ramificazioni differisce da quello di OrcaSlicer. I test seguono le quote degli strati del pezzo e non verificano la stabilità fisica dei supporti.
 
 ### Risultati delle CLI
 
@@ -5046,6 +5952,940 @@ Su ciascun caso il confronto verifica le quote Z entro 0,0001 mm e la presenza d
 Sui **49 casi e 980 strati**, 35 casi rispettano tutte le soglie. Il G-code di RustSlicer rimane identico nelle tre ripetizioni per caso. Il consumo per strato e funzione dei supporti coincide tra 3MF e STL con JSON in tutti i casi. La mediana dei tempi mediani per caso è 8,48 ms per RustSlicer e 189,65 ms per OrcaSlicer. I tempi comprendono avvio, lettura del modello ed esportazione su geometrie piccole. Non isolano il costo del calcolo dei supporti.
 
 Per entrambi gli stili ad albero i quattro casi entro soglia sono quelli senza appoggi. Restano da migliorare i 14 casi ad albero che estrudono materiale. Il test richiede per tutti i casi che le due CLI concordino sulla presenza o assenza di supporti. Sono simulazioni offline.
+
+### Volumi 3MF per i supporti
+
+Il [lettore 3MF](../src/mesh/threemf/settings.rs) riconosce i ruoli `support_enforcer` e `support_blocker` definiti in [Model.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Model.cpp#L2919). Ogni parte deve essere una mesh chiusa. Le sue facce restano separate dal corpo stampabile, dal calcolo della base, dall'ingombro usato per il posizionamento e dalla numerazione dei triangoli dipinti. I vertici seguono le trasformazioni del componente, la posa del modello e la compensazione del ritiro.
+
+Come in [PrintObjectSlice.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObjectSlice.cpp#L1754), il [taglio](../src/slice.rs) usa per i volumi gli stessi piani del corpo, anche su strati di altezza variabile. Una maschera inclinata o con un foro conserva la forma della sua sezione. La [proiezione dei supporti](../src/toolpath/supports/paint.rs) unisce le sezioni di ciascun tipo con la pittura corrispondente prima di espandere le esclusioni. I contatti forzati si aggiungono dopo i filtri automatici. In [support-volumes.3mf](../examples/support-volumes.3mf) il rosso copre l'apertura e il verde impone un appoggio sulla metà sinistra. Con il profilo [supports.json](../examples/supports.json) si ottengono sei strati di base e tre di interfaccia.
+
+Le CLI hanno affettato 14 varianti di un arco da 20 strati per ciascuno di quattro stili, con le stesse soglie del confronto sulla pittura. Le prove includono forzatura ed esclusione intere o parziali, rotazione di 90°, due volumi della stessa categoria, conflitto fra categorie, pittura insieme a un volume, inclinazione, foro, supporti disattivati e due limiti in Z. Sotto il ponte a 2 mm il primo campione utile è a 2,1 mm. Un volume che finisce a 2,05 mm non genera appoggi. Uno compreso fra 2,05 e 2,15 mm li genera.
+
+| Stile | Entro soglia | Errore L1 mediano con appoggi | Errore L1 massimo | Scarto massimo degli estremi XY |
+|---|---:|---:|---:|---:|
+| Aderente | 14/14 | 0,0954% | 1,0236% | 0,00068 mm |
+| Griglia | 14/14 | 0,0611% | 1,4652% | 0,00055 mm |
+| Organico | 4/14 | 16,1234% | 57,6686% | 3,61389 mm |
+| Snello | 5/14 | 7,3531% | 14,7109% | 1,46523 mm |
+
+Su 1.120 strati coincidono le quote entro 0,0001 mm e la presenza di base, interfaccia e ponti. Con il limite del 5% sul filamento per strato e funzione e di 0,5 mm sugli estremi, passano 37 casi su 56. Quattro casi per stile sono senza appoggi. Lo scarto maggiore si verifica con un albero organico e volumi in conflitto. I rami e il consumo degli alberi restano diversi. Il G-code Rust è identico con uno e quattro thread. Dopo aver salvato da RustSlicer e riaperto il 3MF in ciascun programma, il consumo di supporti per strato e funzione coincide in 56 casi su 56 con quello dello stesso programma sul file di origine. Queste prove misurano il G-code simulato.
+
+Per ripetere i controlli locali
+
+```sh
+cargo test --locked --test threemf --test surfaces support_volumes
+cargo test --manifest-path app/Cargo.toml --locked prepare_shows_both_support_masks
+cargo run --locked --release --example inspect -- examples/support-volumes.3mf --profile examples/supports.json > arco.simulation.gcode
+```
+
+Sul piatto con più oggetti si usa la sequenza per oggetto. L'assemblaggio per strato rifiuta questi volumi per evitare che un modificatore agisca su un altro pezzo. Restano esclusi i progetti 3MF con più istanze stampabili e le parti indicate tramite intervalli di triangoli.
+
+### Editor dei volumi di supporto
+
+L'[editor](../app/src/volumes.rs) crea volumi per forzare o escludere appoggi a partire dalle sette forme di [GUI_ObjectList.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/slic3r/GUI/GUI_ObjectList.cpp#L2539-L2557) o da una mesh STL chiusa. Si possono modificare anche i volumi letti da un 3MF, duplicarli, rimuoverli e cambiarne la funzione. La [costruzione delle superfici](../app/src/volumes/geometry.rs) usa il passo angolare di [OrcaSlicer 2.5.4](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/slic3r/GUI/GUI_ObjectList.cpp#L2606-L2636), con scarto radiale nominale di 0,002 mm e da 16 a 720 segmenti per giro. La lastra parte dal fondo del modello e misura il 150% della larghezza e della profondità e il 50% dell'altezza. Il disco parte da 0,2 mm di altezza. Per il toro si specificano il diametro del foro e quello del tubo.
+
+Il centro iniziale delle altre forme è il centro del modello. Il lato o diametro proposto è metà della minore dimensione XY, limitato fra 0,1 e 20 mm. OrcaSlicer propone valori in base al piatto e colloca le nuove forme sul bordo del pezzo. La modifica usa campi numerici. Il trascinamento diretto, lo storico delle modifiche applicate e il salvataggio dei valori predefiniti per forma restano da implementare. Il 3MF conserva i triangoli risultanti. Alla riapertura il ridimensionamento usa l'ingombro XYZ della mesh e le rotazioni sono incrementali. La vista del piatto mostra l'ultima forma applicata.
+
+Il confronto usa [l'arco di esempio](../examples/support-volumes.3mf) senza i due volumi originali. Per ogni forma sono stati salvati quattro progetti dall'editor. Il primo impone appoggi con centro in (0, 0, 2,1) mm, il secondo passa alla funzione di esclusione in modalità automatica. Nel terzo la funzione torna a forzare i contatti, il volume si restringe del 20% in X, ruota di 15° in X e 30° in Z e il centro si sposta a X = −2,5 mm. Il quarto aggiunge una copia a X = 2,5 mm. Il toro parte da 3 mm di diametro interno e 2 mm di diametro del tubo.
+
+| Stile | Entro tutte le soglie | Errore L1 mediano con appoggi | Errore L1 massimo | Scarto massimo degli estremi XY |
+|---|---:|---:|---:|---:|
+| Aderente | 21/28 | 1,0329% | 13,0296% | 2,19558 mm |
+| Griglia | 28/28 | 0,0560% | 0,6878% | 0,00055 mm |
+| Organico | 1/28 | 12,0407% | 29,9100% | 1,73435 mm |
+| Snello | 1/28 | 14,6131% | 109,7538% | 3,59460 mm |
+
+Su 112 confronti e 2.240 strati coincidono le quote entro 0,0001 mm e la presenza dei ponti. I due programmi concordano in tutti i casi sulla generazione o meno di supporti. In 111 casi coincidono anche le funzioni dei supporti per strato. Le due differenze di funzione riguardano il toro con stile aderente. Lo stesso G-code di RustSlicer si ripete a uno e quattro thread.
+
+La [verifica completa](#supporti-manuali-e-dipinti) richiede anche lo scarto L1 sul filamento entro il 5% e lo scarto degli estremi entro 0,5 mm. Passano 51 casi. Con lo stile aderente rimangono fuori soglia le quattro prove del toro e le copie della lastra, del cilindro e della sfera. Per gli alberi passa solo la lastra che esclude tutti i contatti, in entrambi gli stili. Gli scarti sulle ramificazioni restano da correggere. I risultati riguardano simulazioni su una sola geometria di base.
+
+I test verificano anche l'importazione di una cornice STL, il passaggio da un volume all'altro, la conservazione della posa e della pittura, i pulsanti dell'editor e il mantenimento dell'anteprima dopo il rifiuto di una mesh aperta.
+
+```sh
+cargo test --locked --manifest-path app/Cargo.toml volumes::tests
+cargo test --locked --manifest-path app/Cargo.toml --test session support_volume_changes
+```
+
+### Volumi negativi
+
+Il [lettore 3MF](../src/mesh/threemf/settings.rs) riconosce `negative_part` come in [Model.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Model.cpp#L2915). Ogni volume conserva la sua mesh e segue le trasformazioni del modello. Come in [PrintObjectSlice.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObjectSlice.cpp#L488), la [sezione del volume](../src/slice.rs) viene sottratta dal materiale. RustSlicer unisce le sezioni dei volumi negativi sullo stesso piano dopo aver risolto le regole di chiusura del corpo. In questo modo due tagli sovrapposti lasciano vuota anche la parte comune e la chiusura dei fori della mesh originale rispetta il taglio. La simulazione FFF ricalcola l'ultimo strato prima di generare i gusci superiori. Il calcolo SLA sul provino da 128 mm³ con foro passante restituisce 96 mm³.
+
+Il confronto con OrcaSlicer 2.5.4 usa 12 varianti di una piastra da 16 × 16 × 2 mm. Comprende un foro passante, una tasca, una fessura che divide il pezzo, un intaglio laterale, una croce, due tagli sovrapposti, due fori separati, un [foro a gradino](../examples/negative.3mf), un taglio inclinato, l'asportazione della metà superiore, un volume esterno e una cavità aperta dal basso. Ogni variante è ruotata di 0°, 30° e 90° con Classic e Arachne, due pareti, strati da 0,2 mm e riempimento rettilineo al 20%. OrcaSlicer legge il 3MF risalvato da RustSlicer. In tutti i casi il G-code di RustSlicer è identico con uno e quattro thread e dopo il salvataggio e la riapertura del modello.
+
+| Misura sul G-code | Esito |
+|---|---:|
+| Quote Z entro 0,0001 mm e identici estremi XY delle pareti esterne | 690/690 strati |
+| Segmenti di estrusione che attraversano i tagli, con margine interno di 0,001 mm | 0 in entrambi i programmi |
+| Scarto relativo massimo sulla lunghezza totale delle pareti esterne | 0,154% |
+| Stesse funzioni di estrusione su tutti gli strati | 63/72 prove |
+| Scarto assoluto relativo sul filamento totale entro l'1% | 69/72 prove |
+| Scarto mediano e massimo sul filamento | 0,199% e 3,683% |
+
+Il foro a gradino con Arachne spiega i tre scarti superiori all'1%. A Z = 1,4 mm manca parte del riempimento solido e a 1,6 mm RustSlicer genera riempimento solido al posto del ponte interno. Le altre differenze di funzione riguardano i due fori con Classic e il taglio inclinato con Arachne. La verifica delle intersezioni considera le linee centrali. Le misure riguardano simulazioni FFF e non attestano la precisione dimensionale di un pezzo stampato.
+
+Il controllo dell'ingombro sul piatto conserva il corpo iniziale. Per la stampa di più oggetti occorre la sequenza per oggetto. La simulazione FFF rifiuta un taglio che elimina tutta la base, uno strato intermedio o l'intero modello. Il limite dei volumi negativi è di due milioni di coppie triangolo-piano per passata.
+
+```sh
+cargo test --locked negative_
+cargo test --locked --manifest-path app/Cargo.toml volumes::tests
+cargo run --locked --release --example inspect -- examples/negative.3mf > negative.simulation.gcode
+```
+
+### Modificatori di riempimento
+
+In [PrintApply.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintApply.cpp#L1189) OrcaSlicer 2.5.4 considera sia il corpo sia le zone create dai modificatori precedenti quando assegna i parametri. [PrintObjectSlice.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObjectSlice.cpp#L488) separa l'intersezione dalla sezione di origine. In RustSlicer il [lettore 3MF](../src/mesh/threemf/settings.rs) riconosce le prime dodici [opzioni locali](../README.md#riempimento-locale) sui volumi `modifier_part`. Le giunzioni precise mantengono un ruolo distinto.
+
+Il [motore](../src/toolpath/local_fill.rs) taglia i volumi sui piani del pezzo e suddivide il riempimento del singolo strato. Ogni sottozona eredita il profilo attivo, comprese le modifiche per quota, e sostituisce solo i valori espliciti in ordine di volume. A parità di impostazioni le regioni adiacenti si ricongiungono. Le pareti del pezzo restano continue. Il 100% entra nel calcolo del solido interno. Lo 0% lascia il vuoto tra i gusci. L'altezza del volume non cambia lo spessore degli strati.
+
+#### Prova su 144 configurazioni
+
+La piastra da 16 × 16 × 2 mm usa due pareti da 0,4 mm, strati da 0,2 mm e riempimento rettilineo di base al 20%. Le sedici varianti a facce aperte coprono mezza piastra al 45%, vuota o piena, modifica totale, griglia, rotazione, zona limitata in Z, [volumi sovrapposti](../examples/local-infill.3mf), ripristino del profilo, volume inclinato o esterno, ancoraggio disattivato, doppia linea, giroide, reticolo laterale e zigzag. Otto varianti sono ripetute con tre strati inferiori e tre superiori. Ogni modello è orientato a 0°, 30° e 90° e affettato con Classic e Arachne. OrcaSlicer usa i file risalvati da RustSlicer.
+
+| Misura sul G-code | Risultato |
+|---|---:|
+| Quote Z entro 0,0001 mm, estremi XY esterni e insieme delle funzioni di estrusione per strato | 1.440/1.440 strati |
+| Lunghezza totale delle pareti esterne entro 0,001% | 144/144 prove |
+| Scarto del filamento totale entro l'1% | 144/144 prove |
+| Scarto massimo del filamento totale | 0,827% |
+| Scarto locale del filamento interno entro l'1% | 128/144 prove |
+| Scarto locale massimo | 1,875% |
+| G-code di RustSlicer identico a uno e quattro thread e alla riapertura del 3MF | 144/144 prove |
+
+Il controllo locale suddivide ogni segmento di estrusione agli attraversamenti dei bordi dei modificatori. Distribuisce il filamento in proporzione alla lunghezza e lo somma per strato, funzione e combinazione di volumi attraversati. Lo scarto è la somma delle differenze assolute fra i due programmi, divisa per il filamento di riferimento esclusi i perimetri. Restano sopra l'1% sedici prove con gusci, quattro con una zona piena, sei con modificatori sovrapposti e sei con volume limitato in altezza.
+
+Il [ritaglio delle linee parallele](../src/toolpath/anchors/infill/multiline.rs) si basa sulla contrazione di mezzo passo usata in [FillRectilinear.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillRectilinear.cpp#L3439). Nelle zone suddivise esclude i tratti coincidenti con il bordo interno, calcolati sulla stessa griglia di 0,000001 mm. Sulla variante aperta a griglia doppia lo scarto massimo del filamento totale è sceso dal 7,158% allo 0,091%. Su quella con gusci è passato dall'1,098% allo 0,395%.
+
+Per misurare il tempo di preparazione, `bench profile` ha ripetuto ogni configurazione in cinque gruppi da venti esecuzioni a un thread, con il modello già importato. La mediana dei tempi mediani è 0,316 ms per Classic e 0,306 ms per Arachne. Una prova separata dei comandi completi su 24 configurazioni dà 5,84 ms per RustSlicer e 171,48 ms per OrcaSlicer. Ogni misura usa cinque esecuzioni dopo una prova iniziale, alternando l'ordine. Include l'avvio e il salvataggio del G-code. OrcaSlicer esporta anche le statistiche e usa il parallelismo predefinito. RustSlicer simula a un thread. Su queste piastre piccole i tempi di avvio pesano molto e il confronto tra comandi non isola le prestazioni dei motori.
+
+I test includono l'ereditarietà delle opzioni, il ritorno al profilo di base a fine volume, la conservazione dei fori e della posa all'esportazione, gli errori di validazione e la duplicazione nell'editor. Il taglio ha un limite di due milioni di coppie triangolo-piano e la suddivisione ammette 256 regioni per passata. Per i perimetri vedi [pareti per volume](#pareti-per-volume). La prova misura simulazioni su piastre piccole e non copre la resistenza meccanica o la precisione della stampa reale.
+
+```sh
+cargo test --locked --test slicing --test threemf local_infill
+cargo test --locked --manifest-path app/Cargo.toml volumes::tests
+cargo run --locked --release --example inspect -- examples/local-infill.3mf --profile examples/local-infill.json > local.simulation.gcode
+```
+
+### Velocità e flussi locali
+
+I volumi `modifier_part` ora accettano altre 20 opzioni del [profilo di riempimento](../README.md#riempimento-locale). Un esempio pronto per l'editor è [local-rates.3mf](../examples/local-rates.3mf) con [local-rates.json](../examples/local-rates.json). Il [motore](../src/toolpath/local_fill.rs) parte dal profilo dell'intervallo Z attivo. Per ogni funzione di estrusione suddivide solo la parte interessata, combina le opzioni dei volumi sovrapposti e riunisce le zone con impostazioni uguali. Le velocità e i flussi rimangono associati ai movimenti anche quando cambia l'ordine di stampa. Il limite è di 4.096 profili locali di deposizione distinti per lavoro. Il generatore di archi interrompe la curva quando cambia il profilo.
+
+In OrcaSlicer 2.5.4 [PrintRegion.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintRegion.cpp#L39) dà precedenza alla larghezza iniziale. Il riempimento sparso mantiene il passo della zona anche su questo strato. [Fill.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/Fill.cpp#L1079) distingue le superfici in funzione della velocità e, per il riempimento sparso, del flusso. [GCode.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode.cpp#L9515) condiziona i flussi del pieno interno e del riempimento sparso a `set_other_flow_ratios`. Le due facce hanno fattori indipendenti.
+
+La prova usa 20 varianti della piastra da 16 × 16 × 2 mm, dieci aperte e dieci con tre strati inferiori e superiori. Ogni variante è ruotata di 0°, 30° e 90° e affettata con Classic e Arachne. Sono inclusi volumi sovrapposti, inclinati, limitati in altezza, esterni e a copertura totale. OrcaSlicer legge i 3MF riesportati da RustSlicer. Le simulazioni Rust sono confrontate byte per byte fra uno e quattro thread e dopo il salvataggio e la riapertura del 3MF.
+
+Per le velocità si confrontano gli insiemi di valori del G-code per singolo strato e funzione di riempimento, arrotondati a 0,01 mm/s. Questo controllo non verifica la posizione o l'ordine dei tratti. Per il filamento per zona si taglia ogni estrusione sui bordi dei modificatori e si attribuisce il consumo in proporzione alla lunghezza. Si sommano gli scarti assoluti per strato, funzione e zona e si divide per il consumo del riferimento, escluse le pareti.
+
+| Controllo sulle 120 configurazioni | Prima delle due correzioni | Dopo |
+|---|---:|---:|
+| Stesse quote Z entro 0,0001 mm e stesse funzioni per strato | 120 | 120 |
+| Estremi XY e lunghezza delle pareti esterne coincidenti alla precisione del confronto | 120 | 120 |
+| Stesse velocità per strato e funzione del riempimento | 108 | 120 |
+| Scarto sul filamento totale sotto l'1% | 112 | 114 |
+| Scarto sul filamento per zona sotto l'1% | 77 | 100 |
+
+Le due correzioni riguardano il primo strato e gli anelli di appoggio. Una larghezza locale di 0,58 mm ora lascia il primo strato a 0,40 mm. Sotto un ponte il generatore crea anelli separati per le zone di pieno con profili diversi. In questo modo può applicare 24 e 50 mm/s sullo stesso strato. I risultati numerici delle 144 prove di riempimento precedenti rimangono invariati.
+
+Lo scarto mediano è 0,038% sul filamento totale e 0,160% per zona. I sei casi sopra l'1% sul totale cambiano soltanto i flussi delle superfici piene (`closed_flow`). A parità di velocità e geometria, OrcaSlicer può riunire superfici che differiscono solo per quel fattore. RustSlicer conserva la scelta esplicita per ogni zona. Su questi casi lo scarto arriva al 2,564% sul totale e al 5,487% per zona. Restano inoltre differenze locali nelle giunzioni dei tratti, nelle direzioni e nell'ordine delle linee. Le prove riguardano simulazioni e non misurano il risultato fisico.
+
+Con il modello già importato la preparazione impiega 0,359 ms in Classic e 0,366 ms in Arachne, come mediana delle 60 configurazioni per generatore. Ogni configurazione è misurata con cinque gruppi di venti esecuzioni a un thread. Su 24 configurazioni la mediana dei comandi completi è 4,09 ms per RustSlicer e 178,56 ms per OrcaSlicer. Il metodo usa cinque esecuzioni dopo una prova iniziale, alternando l'ordine. Su piastre così piccole l'avvio e il salvataggio pesano molto. RustSlicer simula a un thread e OrcaSlicer genera anche le statistiche con il parallelismo predefinito. Il confronto non isola i tempi dei motori.
+
+```sh
+cargo test --locked --test rates
+cargo test --locked --manifest-path app/Cargo.toml volumes::tests
+cargo run --locked --release --example inspect -- examples/local-rates.3mf --profile examples/local-rates.json > rates.simulation.gcode
+```
+
+### Pareti per volume
+
+Questa serie verifica le prime 17 opzioni di parete oltre alle 32 opzioni di riempimento del [modificatore 3MF](../src/mesh/infill.rs). L'[editor](../app/src/volumes.rs) inizializza i controlli delle pareti dal profilo attivo. Vedi [opzioni ed esempio](../README.md#pareti-per-volume).
+
+Il [motore](../src/toolpath/local_fill/perimeters.rs) interseca i volumi con la sezione del pezzo prima di generare i perimetri. Ogni zona eredita le impostazioni del profilo attivo in Z e dei volumi precedenti. Dopo le intersezioni il motore riunisce i profili compatibili. Il limite è di 256 regioni per strato prima della riunione. La geometria fisica rimane disponibile per i controlli di appoggio. A parità di sezione e opzioni, il motore riutilizza le pareti dello strato precedente e mantiene separato lo storico del riempimento.
+
+Il criterio di compatibilità segue [Layer.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Layer.cpp#L157) per i parametri implementati. In particolare la soglia per i piccoli perimetri, la precisione della parete esterna e la parete alternata non separano da sole due profili. La velocità dei piccoli perimetri può invece separarli. [PerimeterGenerator.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PerimeterGenerator.cpp#L1535) aggiunge un perimetro a strati alterni quando il riempimento è attivo. [GCode.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode.cpp#L8626) risolve la velocità percentuale dei piccoli perimetri rispetto alla velocità della parete esterna.
+
+**Metodo di confronto**
+
+La CLI Linux di OrcaSlicer 2.5.4 ha affettato 30 varianti della piastra da 16 × 16 × 2 mm, ognuna a 0°, 30° e 90° con Classic e Arachne. Metà delle varianti lascia aperte le facce e l'altra metà usa tre strati inferiori e superiori. La prova copre anche volumi inclinati, limitati in altezza, adiacenti, sovrapposti, esterni e annidati. I 3MF letti da OrcaSlicer sono quelli riesportati da RustSlicer. Ogni simulazione Rust è ripetuta a uno e quattro thread e dopo la riapertura del 3MF.
+
+Per ciascuno strato si confrontano separatamente gli insiemi delle velocità G-code delle pareti esterne e interne arrotondate a 0,01 mm/s. Per il filamento delle pareti si taglia ogni estrusione ai confini dei volumi e si attribuisce il consumo in proporzione alla lunghezza. La somma degli scarti assoluti per strato, zona e tipo di parete è divisa per il consumo totale delle pareti di riferimento. La lunghezza delle pareti viene confrontata sull'intero modello, gli estremi XY su ogni strato. Queste misure non verificano l'ordine dei tratti, la posizione di ogni giunzione o la qualità fisica di stampa.
+
+**Casi che hanno richiesto una correzione**
+
+- Due volumi adiacenti ruotati di 30° lasciavano una striscia di circa 0,00000049 mm² fra le due intersezioni. Il filtro dei residui numerici ora interviene prima della generazione delle pareti. Il [modello di regressione](../examples/local-walls-touch.3mf) produce le stesse lunghezze di parete della piastra equivalente senza suddivisione.
+- Un volume che modifica solo la parete alternata o la soglia per i perimetri piccoli non deve produrre pareti doppie al confine. La verifica distingue il caso a copertura parziale da quello a copertura totale e include una variante con velocità dei piccoli perimetri al 65% anziché al 50%.
+- Sotto una copertura con pareti alternate, il motore proietta l'apertura dello strato successivo quando la sezione e le maschere si ripetono. Usare il numero di pareti del profilo generale aggiungeva un anello di appoggio superfluo.
+- Nel caso `closed_inset` una zona centrale da 8 × 8 mm ha una sola parete. L'anello circostante ne ha due. [PrintObject.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L3135) raccoglie le aree di riempimento di tutte le zone prima di verificare [lo spazio necessario per un ponte](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L3815). Trattare l'anello isolatamente lasciava solo 117,56 mm di ponti interni nella simulazione Classic a 0°. Considerando anche la zona centrale, RustSlicer genera 393,97 mm contro 394,92 mm in OrcaSlicer. Il controllo condiviso si applica al riempimento sparso senza variazioni locali di densità.
+
+**Risultati**
+
+| Misura su 180 simulazioni | Esito |
+|---|---:|
+| Stesse quote Z entro 0,0001 mm e stesse funzioni di estrusione sui 1.800 strati | 180/180 |
+| Stesse velocità per strato e tipo di parete | 180/180 |
+| Scarto sul filamento delle pareti per zona inferiore all'1% | 180/180 |
+| Lunghezza delle pareti esterne entro l'1% | 180/180 |
+| Lunghezza delle pareti interne entro l'1% | 179/180 |
+| Stessi estremi XY delle pareti esterne alla precisione del confronto | 179/180 |
+| Scarto sul filamento totale inferiore all'1% | 178/180 |
+
+Prima delle due correzioni ai ponti le funzioni coincidevano in 168 casi e lo scarto sul filamento totale restava sotto l'1% in 174. Lo scarto massimo sul totale è sceso dal 4,181% all'1,0825%. Restano sopra l'1% le varianti Arachne di `closed_inset` a 0° e 90°. Il pieno interno usa più materiale, mentre lo scarto sulle sole pareti per zona è inferiore allo 0,001%. Prima della [correzione delle nervature ruotate](#stiratura-e-flussi-locali) l'unica differenza negli estremi XY era 0,1025 mm con Arachne e il modificatore inclinato a 30°. In questa variante anche la lunghezza delle pareti interne differiva dell'1,065% e lo scarto sulle pareti per zona raggiungeva lo 0,997%.
+
+Le 180 simulazioni Rust coincidono byte per byte dopo la riapertura del 3MF e tra uno e quattro thread. Le misure dei 120 confronti precedenti su velocità e flussi del riempimento restano identiche. Le prove non coprono tutte le combinazioni di modificatori con colorazione, supporti, ponti e cambi simultanei di densità. La geometria dei piccoli interstizi e del recupero delle pareti sottili richiede verifiche su pezzi dedicati.
+
+La preparazione a modello già importato richiede una mediana di 0,694 ms per Classic e 0,762 ms per Arachne. Ogni configurazione è misurata con cinque gruppi di venti esecuzioni a un thread. Su 24 configurazioni la mediana dei comandi completi è 4,34 ms per RustSlicer e 168,56 ms per OrcaSlicer. Ogni comando è ripetuto cinque volte dopo una prova iniziale, alternando l'ordine. Sono inclusi avvio e scrittura del G-code. RustSlicer simula a un thread e OrcaSlicer esporta anche le statistiche con il parallelismo predefinito. Sulle piastre piccole i tempi di avvio pesano molto e il confronto tra comandi non misura il rapporto fra i tempi dei soli motori.
+
+```sh
+cargo test --locked --test local_walls
+cargo test --locked --manifest-path app/Cargo.toml volumes::tests
+cargo run --locked --release --example inspect -- examples/local-walls.3mf --profile examples/local-walls.json > walls.simulation.gcode
+```
+
+### Stiratura e flussi locali
+
+Il [modificatore 3MF](../src/mesh/infill.rs) e l'[editor](../app/src/volumes.rs) gestiscono 32 opzioni di riempimento, 27 di parete e 8 di stiratura. Vedi [esempio e parametri](../README.md#stiratura-e-flussi-locali).
+
+Il [motore di stiratura](../src/toolpath/local_fill/ironing.rs) distingue le superfici superiori dal pieno e ricava il rientro dal contorno fisico prima di ritagliare i volumi. In questo modo due zone contigue con passi diversi arrivano fino alla linea di separazione. Il profilo del filamento può sostituire velocità, flusso, passo e rientro come in [Fill.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/Fill.cpp#L1703).
+
+La [compatibilità delle pareti](../src/toolpath/local_fill/perimeters.rs) segue [Layer.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Layer.cpp#L157). Una diversa sovrapposizione con il riempimento può separare le pareti. I soli fattori di flusso non bastano a separarle. [GCode.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode.cpp#L9530) attiva questi fattori con `set_other_flow_ratios` e applica il flusso del primo strato anche alla stiratura.
+
+**Confronto con la CLI Linux di OrcaSlicer 2.5.4**
+
+Le 30 varianti della piastra da 16 × 16 × 2 mm comprendono 10 piastre aperte e 20 con tre strati inferiori e superiori. Sei varianti della nervatura da 15 × 1,10 × 2 mm verificano flusso, velocità e filtro di lunghezza degli interstizi. Entrambe le serie usano Classic e Arachne a 0°, 30° e 90°. OrcaSlicer ha letto i 3MF riesportati da RustSlicer. Il G-code di simulazione Rust coincide byte per byte fra uno e quattro thread e dopo la riapertura di ogni 3MF.
+
+| Misura | Piastra | Nervatura |
+|---|---:|---:|
+| Stesse quote Z entro 0,0001 mm e stesse funzioni di estrusione per strato | 180/180 | 36/36 |
+| Stessi estremi XY delle pareti esterne alla precisione del confronto | 180/180 | 36/36 |
+| Stesse velocità per strato e funzione controllata | 180/180 | 36/36 |
+| Scarto massimo sul filamento delle funzioni controllate per zona | 0,07732% | 0,000379% |
+| Scarto massimo sul filamento totale | 0,977516% | 0,000379% |
+
+Le funzioni controllate per velocità e filamento per zona sono pareti esterne e interne, interstizi e stiratura. Il metodo è quello della sezione [Pareti per volume](#pareti-per-volume). Nei 90 casi con stiratura lo scarto massimo sul solo filamento della stiratura è 0,971032%. Nei 12 con interstizi riempiti è 0,000335% sul solo riempimento degli interstizi. Il confronto non verifica ogni singolo segmento né la finitura di una stampa reale. Il test di inversione locale controlla il verso delle pareti in due metà di una piastra con soglia zero. Restano da confrontare sbalzi reali con soglie diverse.
+
+**Due correzioni emerse dalle prove**
+
+- In 12 simulazioni la stiratura del pieno partiva a 19 o 22 mm/s. Sul primo strato [OrcaSlicer usa la velocità di riempimento iniziale](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode.cpp#L9636), qui 28 mm/s. Dal secondo strato vale la velocità della zona.
+- Nei sei casi Arachne a 30° una nervatura da 1,10 mm riceveva una linea centrale in più per circa 139 mm sui dieci strati. Il [calcolo dello spessore](../src/walls.rs) ora riconosce rettangoli ruotati e conserva due passate da 0,55 mm. Ripetendo i 180 confronti precedenti sulle pareti cambia solo `slope` a 30° in Arachne. Lo scarto massimo sugli estremi XY scende da 0,1025 mm a zero alla precisione del confronto. Lo scarto sulla lunghezza delle pareti interne scende dall'1,064515% allo 0,006165%. Restano sopra l'1% sul filamento totale le due prove Arachne di `closed_inset` a 0° e 90°.
+
+La preparazione delle piastre a modello già importato richiede una mediana di 0,524 ms con Classic e 0,510 ms con Arachne. Ogni configurazione è misurata a un thread in cinque gruppi di venti esecuzioni. Su 24 configurazioni la mediana dei comandi completi è 4,17 ms per RustSlicer e 170,23 ms per OrcaSlicer. Il confronto include avvio e scrittura del G-code, con cinque misure dopo una prova iniziale e ordine alternato. RustSlicer simula a un thread, OrcaSlicer usa il parallelismo predefinito e genera anche le statistiche. Su queste piastre piccole il peso dei costi di avvio è elevato. I tempi delle CLI non permettono di stimare il rapporto di velocità fra i soli motori.
+
+```sh
+cargo test --locked --test local_walls
+cargo test --locked --test walls arachne_uses_the_physical_thickness_of_rotated_ribs
+cargo test --locked --manifest-path app/Cargo.toml volumes::tests
+cargo run --locked --release --example inspect -- examples/local-finish.3mf --profile examples/local-finish.json > finish.simulation.gcode
+```
+
+### Ponti e sbalzi locali
+
+Le 16 opzioni della scheda [Ponti](../README.md#ponti-e-sbalzi-locali) sono attive nei modificatori 3MF e negli intervalli in Z. [Layer.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Layer.cpp#L157) confronta il rilevamento della parete sospesa quando decide se generare perimetri distinti. [Fill.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/Fill.cpp#L1082) distingue invece anche le velocità dei ponti. Il [motore](../src/toolpath.rs) determina gli appoggi sulla sezione fisica e poi divide la superficie fra i profili locali. Sul secondo strato mantiene la direzione esterna e ruota quella interna di 90°. Per le pareti sospese il [calcolo del rallentamento](../src/toolpath/curl.rs) legge i valori della singola estrusione.
+
+**Prove con OrcaSlicer 2.5.4 su Linux**
+
+Un arco da 20 × 8 × 4 mm ha due pilastri da 4 mm e una luce da 12 mm. Una piastra da 16 × 16 × 2 mm ha riempimento rettilineo al 20%. Si confrontano 20 configurazioni dell'arco e 10 della piastra. Per altre sei configurazioni si attiva anche il secondo strato di ponte. Entrambe le serie usano Classic e Arachne a 0°, 30° e 90°. La CLI di OrcaSlicer ha letto i 3MF riesportati da RustSlicer. Le simulazioni Rust sono identiche byte per byte a uno e quattro thread e dopo la riapertura di ogni 3MF.
+
+| Controllo | Serie principale | Con secondo strato |
+|---|---:|---:|
+| Quote Z entro 0,0001 mm e stesse funzioni di estrusione per strato | 180/180 | 36/36 |
+| Estremi XY delle pareti esterne entro 0,0001 mm | 180/180 | 36/36 |
+| Stesse velocità per strato e funzione controllata | 180/180 | 36/36 |
+| Scarto sul filamento totale sotto l'1% | 180/180 | 33/36 |
+| Scarto sul consumo complessivo dei soli ponti sotto l'1% | 164/180 | 20/36 |
+| Scarto sul materiale per zona sotto l'1% | 152/180 | 18/36 |
+
+Sui 3.540 strati si confrontano separatamente gli insiemi delle velocità delle estrusioni per ponti esterni, ponti interni e pareti sospese, arrotondate a 0,01 mm/s. Per le stesse funzioni si ripartisce il filamento dei segmenti che intersecano il confine del volume in proporzione alla lunghezza su ciascun lato. Si sommano gli scarti assoluti per funzione, zona e strato e si normalizza sul consumo di riferimento di queste funzioni. Il controllo sul consumo totale comprende anche le altre estrusioni del modello. Le prove non verificano la coincidenza di ogni singolo segmento né la qualità di una stampa fisica.
+
+**Correzioni e limiti**
+
+- Prima delle correzioni le velocità coincidevano in 174 casi della serie principale e le funzioni di estrusione in 140. Ora i perimetri condivisi prendono il profilo della prima regione compatibile e il motore elimina i residui numerici prima di riempire il materiale a fianco del ponte.
+- A 90° il modificatore `split` creava un perimetro con lo stesso primo lato e lo stesso numero di vertici di quello originale. Riutilizzando la vecchia giunzione si aggiungevano 8 mm di estrusione per parete e per strato sul tetto dell'arco. Ora il [punto di partenza](../src/toolpath/seams.rs) deve appartenere al lato effettivo. Lo scarto sul filamento totale scende dal 3,22% a meno dello 0,11% in tutti e sei i casi `split`.
+- Per il secondo strato [OrcaSlicer tratta la faccia sopra il ponte esterno come un'altra faccia inferiore](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L2390). La proiezione conserva quindi uno strato pieno in più sopra la campata. La base a contatto col piatto mantiene lo spessore impostato. Il riuso della campata unica fra zone con la stessa direzione evita inoltre i frammenti sottilissimi che rallentavano il caso `in_two` a 30°.
+- Nella serie principale lo scarto massimo sul totale è 0,8843%. Con il secondo strato le tre varianti sopra l'1% sono `half` con entrambi i generatori e `two` con Classic a 30°, con un massimo dell'1,3025%. La distribuzione locale può differire anche quando il totale è vicino. Una linea vicina al confine può ricadere nella metà opposta. Lo scarto locale massimo è 8,0114% per `two` a 90° in Arachne. Restano da verificare direzioni relative su rotazioni negative, appoggi dipinti e interazioni con i supporti. I risultati numerici dei 180 confronti precedenti su stiratura e flussi locali sono invariati.
+
+A modello già importato la preparazione della serie principale richiede una mediana di 1,582 ms con Classic e 1,619 ms con Arachne. Ogni configurazione è misurata a un thread in cinque gruppi di venti esecuzioni. Il caso più lento della serie è l’arco a 30° con rilevamento degli sbalzi diverso nelle due zone, 11,969 ms con Arachne. Su 24 configurazioni la mediana dei comandi completi è 7,09 ms per RustSlicer e 199,47 ms per OrcaSlicer. Il confronto include avvio e scrittura del G-code, con cinque misure dopo una prova iniziale e ordine alternato. RustSlicer simula a un thread, OrcaSlicer usa il parallelismo predefinito e genera anche le statistiche. Su questi modelli piccoli il peso dei costi di avvio è elevato. I tempi delle CLI non permettono di stimare il rapporto di velocità fra i soli motori.
+
+```sh
+cargo test --locked --test surfaces -- bridge a_rebuilt_wall shared_wall_rate
+cargo test --locked --test local_walls
+cargo test --locked --manifest-path app/Cargo.toml volumes::tests
+cargo run --locked --release --example inspect -- examples/local-bridges.3mf --profile examples/local-bridges.json > bridges.simulation.gcode
+```
+
+### Giunzioni a sciarpa locali
+
+La scheda [Giunzioni](../README.md#giunzioni-a-sciarpa-locali) salva nel 3MF le 11 opzioni della sciarpa e lo spazio di chiusura. [PrintConfig.hpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintConfig.hpp#L1639) le assegna alla regione, mentre posizione e sfalsamento rimangono opzioni dell’oggetto. Come in [Layer.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Layer.cpp#L189), il [confronto dei profili](../src/toolpath/local_fill/perimeters.rs) distingue anche la velocità e il flusso della sciarpa. Cambiare solo `seam_gap` lascia il perimetro in comune. Il profilo di processo viene aggiornato prima dall’intervallo Z, poi dai volumi in ordine. Il segnale `has_scarf_joint_seam` considera tutte e tre le fonti come in [PrintApply.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintApply.cpp#L1411).
+
+Nelle [due passate](../src/scarf.rs) i segmenti adiacenti alla giunzione lunghi meno di 0,05 mm possono essere assorbiti mantenendo il punto iniziale. Se la parte piana prima del prossimo vertice è più corta di mezzo passo e di 1 mm, la rampa si prolunga fino allo spigolo. Su una linea quasi diritta si può saltare il vertice mantenendo la lunghezza richiesta, entro una deviazione di 0,05 mm e a parità di larghezza. Vedi [ExtrusionEntity.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/ExtrusionEntity.cpp#L445). [GCode.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode.cpp#L8589) esclude il primo strato, il vaso e le stampanti a nastro. Sul nastro inclinato l’abbassamento iniziale rischierebbe di spostare l’ugello contro la parete precedente. Il controllo sul nastro è un test del motore Rust.
+
+**Confronto con OrcaSlicer 2.5.4 su Linux**
+
+La prima serie usa una piastra da 16 × 16 × 2 mm, una variante con foro quadrato da 6 mm e un anello con gli stessi diametri esterno e interno. Le 30 configurazioni includono volumi interi, parziali, sovrapposti e limitati in altezza, cambi di verso, angoli, velocità, altezze iniziali e flussi. La seconda serie verifica dieci combinazioni di lunghezza (5,8–15,8 mm) e passi (5–12) sul foro quadrato. Ogni configurazione è provata a 0°, 30° e 90° con Classic e Arachne. OrcaSlicer legge i modelli riesportati da RustSlicer. I G-code di simulazione Rust coincidono byte per byte con uno e quattro thread e alla riapertura di tutti i 3MF.
+
+| Misura | Serie principale | Lunghezze e passi |
+|---|---:|---:|
+| Quote Z degli strati entro 0,0001 mm | 180/180 | 60/60 |
+| Stesse velocità delle pareti interne ed esterne per strato, a 0,01 mm/s | 180/180 | 60/60 |
+| Stesse funzioni di estrusione per strato | 179/180 | 60/60 |
+| Stessi strati e numero di rampe esterne | 180/180 | 60/60 |
+| Quota di partenza uguale nelle rampe esterne | 1.590/1.590 | 1.080/1.080 |
+| Tutti gli inizi XY delle rampe entro 0,01 mm, solo prove con salita | 114/144 | 40/60 |
+| Scarto sulla lunghezza della salita sotto l’1%, solo prove con salita | 142/144 | 60/60 |
+| Massimo scarto sul filamento delle pareti per strato, funzione e zona | 0,0411% | 0,0034% |
+| Massimo scarto sul filamento totale | 0,2439% | 0,1779% |
+
+Il confronto abbina gli inizi delle salite esterne di ogni strato minimizzando la massima distanza XY. La lunghezza è la somma delle distanze in pianta dei movimenti in estrusione con Z crescente. Gli scarti assoluti per strato si sommano e si dividono per la lunghezza di riferimento. Per il filamento locale ogni segmento viene diviso ai confini dei volumi. La somma delle differenze assolute per zona, funzione e strato è rapportata al filamento delle pareti di OrcaSlicer.
+
+Prima del raccordo allo spigolo sette prove superavano l’1% di errore sulla salita. Nella serie principale ne restano due. A 30° e 90° con Classic, il modificatore che taglia a metà il foro quadrato può scegliere l’altro angolo. La rampa sale per 6,32 mm anziché 5,92 mm. Sugli anelli lo scarto fra le posizioni iniziali arriva a 15,46 mm anche con lunghezze simili. Sull’anello diviso a 30° Classic aggiunge un breve riempimento dell’interstizio assente nel riferimento. Gli otto confronti del profilo globale passano e i 180 risultati della serie principale sui ponti rimangono invariati.
+
+Su 180 configurazioni la mediana della preparazione con mesh caricata e un thread è 0,577 ms per Classic e 0,593 ms per Arachne. Ogni misura usa cinque serie di 20 preparazioni. Sugli anelli i massimi salgono a 37,49 e 35,64 ms rispettivamente. Sui 24 confronti delle CLI le mediane sono 4,80 ms per RustSlicer e 182,69 ms per OrcaSlicer. Ogni comando è stato misurato cinque volte dopo un riscaldamento alternando l’ordine. I tempi comprendono avvio, caricamento e scrittura del G-code. RustSlicer usa un thread in simulazione. OrcaSlicer usa il parallelismo predefinito e calcola anche le statistiche. Questi tempi dipendono dalla macchina e dai costi fissi di avvio.
+
+```sh
+cargo test --locked --lib scarf
+cargo test --locked --test local_walls
+cargo test --locked --manifest-path app/Cargo.toml volumes::tests
+cargo run --locked --release --example inspect -- examples/local-scarf.3mf --profile examples/local-scarf.json > scarf.simulation.gcode
+```
+
+### Rugosità locale
+
+In [Rugosità](../README.md#rugosità-locale) sono disponibili i 12 parametri della superficie ruvida per volume e per altezza. Il [motore](../src/toolpath/local_fill/texture.rs) parte dal profilo attivo alla quota di sezione e applica in ordine i modificatori che intersecano il materiale. Ogni zona eredita i parametri che non ridefinisce. La distanza massima di appoggio comprende la larghezza della parete esterna e la massima ampiezza attiva, come in [FuzzySkin.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Feature/FuzzySkin/FuzzySkin.cpp#L430).
+
+La [divisione dei tratti](../src/fuzzy/regions.rs) avviene sulla linea centrale della parete, prima dello spostamento dei punti. A parità di effetto, due tratti adiacenti conservano la stessa sequenza di campioni anche se uno seleziona solo il contorno e l’altro comprende i fori. Quando l’effetto cambia, il tratto finisce sul contorno originale. La rugosità da sola lascia continuo il perimetro. La pittura si può abilitare con `none` o cancellare localmente con `disabled_fuzzy`. I test controllano anche la riattivazione al cambio di quota, il primo strato, i limiti del piatto e la conservazione dei parametri nel 3MF.
+
+**Confronto con OrcaSlicer 2.5.4 su Linux**
+
+La prima serie usa 30 configurazioni su una piastra da 16 × 16 × 2 mm, una variante con foro quadrato da 6 mm e un anello con diametri 16 e 6 mm. Sono inclusi i sei motivi, le tre modalità, modificatori sovrapposti, un confine inclinato, una fascia in altezza e un cambio locale del numero di pareti. La seconda serie combina rugosità e giunzioni a sciarpa in sei configurazioni. Ogni modello viene provato a 0°, 30° e 90° con Classic e Arachne. Ogni profilo usa due pareti di base, strati da 0,2 mm e nessun riempimento. OrcaSlicer legge il 3MF riesportato da RustSlicer. Le simulazioni Rust coincidono byte per byte con uno e quattro thread e alla riapertura del 3MF.
+
+| Misura | Rugosità | Con sciarpa |
+|---|---:|---:|
+| Quote Z degli strati entro 0,0001 mm | 180/180 | 36/36 |
+| Stesse funzioni di estrusione e velocità delle pareti per strato a 0,01 mm/s | 180/180 | 36/36 |
+| Scarto sotto l’1% sulla lunghezza della parete esterna | 177/180 | 36/36 |
+| Scarto sotto l’1% sulla lunghezza delle pareti interne | 180/180 | 36/36 |
+| Scarto sul filamento totale sotto l’1% | 177/180 | 36/36 |
+| Scarto mediano sul filamento totale | 0,038% | 0,064% |
+| Scarto mediano sul filamento per zona, funzione e strato | 0,176% | 0,160% |
+| Stesse zone a campionamento fitto sui lati rettilinei | 155/162 | 30/36 |
+
+OrcaSlicer può cambiare la sequenza casuale a ogni avvio. Il confronto usa lunghezze e quantità di filamento. Per la misura locale ogni segmento viene diviso ai confini dei modificatori. La somma delle differenze assolute per zona, funzione e strato è rapportata al consumo di riferimento delle pareti. La verifica del campionamento considera fitte le metà dei lati con almeno cinque estremi di estrusione lontano dagli spigoli, separando foro, contorno e profondità. È un indicatore sensibile al passo, alle rampe e al punto di giunzione. Esclude i 18 anelli, già suddivisi in molti segmenti anche quando lisci.
+
+Le tre eccezioni sul consumo riguardano il motivo `ripple` su mezza piastra con Classic. OrcaSlicer passa il [tratto parziale](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Feature/FuzzySkin/FuzzySkin.cpp#L691) al [calcolo ciclico delle onde](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Feature/FuzzySkin/FuzzySkin.cpp#L172). In una finestra centrale di 14,8 × 0,6 mm, lontana dalle pareti, il G-code di riferimento deposita circa 267,09 mm di percorso sui nove strati trattati. RustSlicer mantiene aperto il tratto e nella finestra deposita 0 mm. Lo scarto sul filamento totale arriva al 18,66%. Negli altri 213 confronti resta al massimo allo 0,224%. I 50 confronti della rugosità globale superano le soglie del benchmark. I 180 risultati della serie principale sulle giunzioni a sciarpa restano invariati.
+
+Per le 180 configurazioni della prima serie la mediana di preparazione con mesh caricata e un thread è 1,135 ms in Classic e 1,207 ms in Arachne. Ogni misura comprende cinque serie di 20 preparazioni. Su 24 confronti delle CLI la mediana è 6,051 ms per RustSlicer e 185,387 ms per OrcaSlicer, con cinque esecuzioni dopo una prova iniziale e ordine alternato. I tempi includono l’avvio, il caricamento e la scrittura del G-code. RustSlicer usa un thread in simulazione. OrcaSlicer usa il parallelismo predefinito e calcola anche le statistiche. Su questi modelli piccoli il costo di avvio è rilevante.
+
+```sh
+cargo test --locked --test local_walls --test fuzzy
+cargo test --locked --manifest-path app/Cargo.toml volumes::tests
+cargo run --locked --release --example inspect -- examples/local-fuzzy.3mf --profile examples/local-fuzzy.json > fuzzy.simulation.gcode
+```
+
+### Riempimento avanzato per volume
+
+Il [modello di esempio](../README.md#riempimento-avanzato-per-volume) combina otto opzioni locali. La [partizione](../src/toolpath/local_fill.rs) risolve prima la sovrapposizione dei volumi. Solo dopo scarta gli effetti incompatibili con la trama risultante, come in [Fill.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/Fill.cpp#L956-L965). La chiusura delle celle riguarda il nido d’ape 3D. L’arrotondamento segue i [motivi compatibili](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintConfig.hpp#L181-L200). Per griglia, triangoli, stelle e cubico richiede più di una linea. Al termine di ogni passaggio il motore ripristina il fattore dello strato e conserva la cache delle curve normalizzate.
+
+Per [Locked Zag](../src/toolpath/anchors/infill/zag.rs), se due zone differiscono solo per larghezza o densità, il motore costruisce una sola fascia esterna. Prima ritaglia le due famiglie di linee per densità, poi estende il nucleo nella fascia e applica le larghezze ai tratti. Le larghezze in percentuale si riferiscono all’ugello. Il controllo dello spessore usa lo strato effettivo. Il riferimento è [FillLockedZag](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillRectilinear.cpp#L3971-L4044).
+
+**Confronto con OrcaSlicer 2.5.4 su Linux**
+
+Le 30 configurazioni usano una piastra da 16 × 16 × 2 mm, piena in sezione o con un foro quadrato da 6 mm, due pareti, dieci strati da 0,2 mm e nessun guscio orizzontale. Includono modificatori sovrapposti, un confine inclinato, una fascia in altezza e trame diverse nello stesso strato. Le rotazioni sono 0°, 30° e 90° con Classic e Arachne. OrcaSlicer legge il 3MF riesportato da RustSlicer. In tutti i casi il G-code simulato da RustSlicer coincide byte per byte con uno e quattro thread e alla riapertura del 3MF.
+
+| Misura | Risultato |
+|---|---:|
+| Stesse quote Z entro 0,0001 mm e stessi estremi XY delle pareti esterne | 180/180 |
+| Stessi ruoli per strato e stesse velocità del riempimento rado a 0,01 mm/s | 180/180 |
+| Scarto sotto l’1% sul filamento totale | 158/180 |
+| Scarto sotto l’1% sul solo riempimento rado | 154/180 |
+| Scarto sotto l’1% per strato e zona sul riempimento rado | 153/180 |
+| Scarto mediano sul filamento totale | 0,00016% |
+| Scarto mediano per strato e zona | 0,00023% |
+
+La misura locale divide i segmenti ai confini dei modificatori e somma gli scarti assoluti per strato e zona, rapportandoli al consumo totale di riempimento rado del riferimento. Con il profilo di esempio lo scarto sul filamento totale è inferiore allo 0,001% in tutte le sei combinazioni.
+
+**Passate coincidenti e limiti**
+
+Nei file di riferimento si contano 136 ripetizioni in 20 configurazioni. La misura conta, nello stesso strato, i segmenti di riempimento rado lunghi almeno 0,05 mm con entrambi gli estremi uguali a 0,0001 mm, anche se percorsi in senso inverso o con larghezze diverse. In `mix` a 0° con Classic il nucleo percorre quattro volte la stessa riga sul confine. RustSlicer assegna una sola larghezza a ciascun tratto e rimuove le passate esattamente coincidenti fra griglie di densità diverse. Nessuno dei 180 G-code Rust contiene ripetizioni secondo questa misura. Il controllo lascia fuori le sovrapposizioni parziali.
+
+In 14 dei 22 casi oltre l’1% sul totale il riferimento ha passate ripetute. Le altre differenze riguardano il raccordo delle linee, la zona intorno al foro con Arachne e due volumi adiacenti con parametri identici a 30° in Arachne. In quest’ultimo caso RustSlicer conserva un nucleo unico e lo scarto sul filamento totale raggiunge il massimo del 6,21%. Lo scarto locale massimo è dell’11,04% con foro e cambio di larghezza a 30°.
+
+I 180 confronti della [rugosità locale](#rugosità-locale) restano invariati. Nella serie globale `--settings` tutti i 23 casi rispettano le soglie del 2% su lunghezza e filamento e di 0,001 mm sulla larghezza. Il controllo `--strict` rimane negativo perché solo 18 casi su 23 rispettano la distanza di 0,02 mm sui percorsi campionati. Le cinque eccezioni interessano Locked Zag con ancoraggi e traslazione della fascia.
+
+Con la mesh già caricata, su 90 casi per generatore la mediana della preparazione è 2,012 ms con Classic e 2,100 ms con Arachne. Ogni misura usa cinque serie da 20 preparazioni a un thread. Su 24 confronti delle CLI, le mediane sono 8,671 ms per RustSlicer e 195,560 ms per OrcaSlicer. Dopo un avvio di prova ogni comando viene eseguito cinque volte alternando l’ordine. I tempi comprendono caricamento, avvio e scrittura del G-code. RustSlicer usa un thread in simulazione. OrcaSlicer usa il parallelismo predefinito e calcola anche le statistiche. Su questi piccoli modelli il costo di avvio incide molto sul risultato.
+
+```sh
+cargo test --locked --test local_walls
+cargo test --locked --manifest-path app/Cargo.toml volumes::tests
+cargo build --locked --release --examples
+target/release/examples/inspect examples/local-zag.3mf --profile examples/local-zag.json > zag.simulation.gcode
+python3 scripts/zigzag_benchmark.py /percorso/orca-slicer --settings
+```
+
+
+### Flusso di stampa per volume
+
+Il [modello di esempio](../README.md#flusso-di-stampa-per-volume) contiene due volumi. La velocità diversa separa i percorsi sui quali vengono applicati `print_flow_ratio` e `first_layer_flow_ratio`. Il fattore del primo strato richiede `set_other_flow_ratios`. La voce `small_area_infill_flow_compensation` abilita o sospende la correzione locale dei tratti brevi quando il profilo ha inizializzato il modello. Il calcolo segue [GCode.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode.cpp#L9515-L9553) e [le condizioni della compensazione](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode.cpp#L9199-L9219).
+
+I modificatori ereditano i parametri del profilo attivo in Z. Per ogni nuovo volume la [partizione](../src/toolpath/local_fill.rs) visita le regioni già create dalla più recente alla più vecchia, come in [PrintApply.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintApply.cpp#L1189-L1208). Le zone compatibili condividono la prima regione del gruppo. Per il riempimento rado il moltiplicatore specifico può separare le zone. Il flusso di stampa generale e i moltiplicatori dei pieni vengono invece applicati dopo il raggruppamento, come in [Fill.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/Fill.cpp#L1080-L1095). Ogni movimento conserva il riferimento ai propri parametri anche quando il pianificatore rinvia un anello di appoggio.
+
+Il [lettore dei modificatori](../src/mesh/threemf/settings.rs) usa le [conversioni dei profili](../src/profile/legacy.rs) per `wall_infill_order`, `ironing_direction`, `sparse_infill_anchor`, `sparse_infill_anchor_max`, `initial_layer_flow_ratio` e `top_one_wall_type`. Se il 3MF contiene entrambe le forme prevale quella attuale, indipendentemente dall’ordine XML. Il nome storico `initial_layer_flow_ratio` indica il flusso del pieno inferiore. Il moltiplicatore per tutto il primo strato è `first_layer_flow_ratio`. Restano attivi i controlli su ruoli misti, voci duplicate e valori fuori limite.
+
+**Confronto con OrcaSlicer 2.5.4 su Linux**
+
+La serie comprende 32 configurazioni a 0°, 30° e 90° con Classic e Arachne. Ogni piastra misura 16 × 16 × 2 mm, con o senza foro quadrato da 6 mm. Sono inclusi volumi incrociati e inclinati, fasce in altezza, stiratura, condizioni di attivazione e profili con tre strati pieni per lato. Nelle 24 prove di compatibilità OrcaSlicer legge i nomi storici nel 3MF originale. Negli altri casi legge il 3MF riesportato da RustSlicer. I G-code di RustSlicer coincidono byte per byte con uno e quattro thread e alla riapertura di ogni 3MF.
+
+| Misura | Risultato |
+|---|---:|
+| Stesse quote Z entro 0,0001 mm e stessi ruoli per strato | 192/192 |
+| Stesse velocità per strato e ruolo a 0,01 mm/s | 189/192 |
+| Estremi XY delle pareti esterne coincidenti | 189/192 |
+| Scarto sotto l’1% sul filamento del primo strato | 182/192 |
+| Scarto sotto l’1% sul filamento totale | 183/192 |
+| Scarto sotto l’1% sul filamento per zona, ruolo e strato | 180/192 |
+| Scarto mediano sul filamento totale | 0,0086% |
+| Scarto mediano per zona, ruolo e strato | 0,0140% |
+
+Il confronto locale divide ogni segmento ai confini dei modificatori. Somma le differenze assolute di filamento per strato, ruolo e zona e le rapporta al consumo totale di riferimento. Nei sei casi incrociati la precedenza corretta porta lo scarto massimo sul totale dal 5,642% allo 0,066%. Con i nomi storici il massimo è 0,045%.
+
+Le nove eccezioni sul filamento totale comprendono sei piastre forate, una sovrapposizione con cambio del numero di pareti e due volumi adiacenti ruotati di 30°. In questi ultimi due casi le zone hanno flussi diversi e geometria compatibile. RustSlicer usa il primo volume per tutto il gruppo. OrcaSlicer conserva il flusso di base sulle pareti in Classic e Arachne e sul riempimento in Arachne. Lo scarto sul totale arriva al 10,09%.
+
+Nella prova `strip` un bordo inclinato lascia al settimo strato una striscia di 0,1 mm accanto a un’isola stampabile. Classic ora conserva l’isola e segnala la riduzione delle pareti. Se sparisce tutto il perimetro esterno, il lavoro viene ancora rifiutato. Le tre differenze di velocità sono in questa prova con Classic. Con Arachne cambiano gli estremi XY fino a 0,292 mm e la lunghezza esterna fino all’1,612%. Lo scarto sul consumo totale resta entro lo 0,513% in tutte le sei prove.
+
+Nella [serie precedente sui flussi locali](#velocità-e-flussi-locali) i casi sotto l’1% sul filamento totale passano da 114 a 120 su 120. Sul filamento di riempimento per zona passano da 100 a 106. La correzione riguarda le sei configurazioni `closed_flow` che variavano solo i moltiplicatori di flusso dei pieni. Nelle altre tre serie di 180 casi ciascuna restano invariati i conteggi sotto l’1% sul totale per stiratura, ponti e riempimento avanzato.
+
+Con la mesh già caricata, su 96 casi per generatore la mediana della preparazione è 0,486 ms con Classic e 0,498 ms con Arachne. Ogni misura usa cinque serie da 20 preparazioni a un thread. Su 24 confronti delle CLI, le mediane sono 4,374 ms per RustSlicer e 182,794 ms per OrcaSlicer. Dopo un avvio di prova ogni comando viene eseguito cinque volte alternando l’ordine. I tempi comprendono caricamento, avvio e scrittura del G-code. RustSlicer usa un thread in simulazione. OrcaSlicer usa il parallelismo predefinito e calcola anche le statistiche. Su questi piccoli modelli il costo di avvio incide molto sul risultato.
+
+```sh
+cargo test --locked --test local_walls --test threemf --test rates
+cargo test --locked --manifest-path app/Cargo.toml volumes::tests
+cargo run --locked --release --example inspect -- examples/local-flow.3mf --profile examples/local-flow.json > flow.simulation.gcode
+```
+
+
+### Orientamento per volume
+
+Il confronto usa [OrcaSlicer 2.5.4](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/Fill.cpp#L1040-L1069) e l’[esempio con due modificatori](../README.md#orientamento-per-volume). Le opzioni sono `align_infill_direction_to_model`, `center_of_surface_pattern`, `sparse_infill_rotate_template` e `solid_infill_rotate_template`. In importazione si riconosce anche [rotate_solid_infill_direction](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintConfig.cpp#L9924-L9931) con i valori storici 0 e 1.
+
+Ogni sequenza distinta viene valutata una volta sui piani del modello. Si applicano i parametri del profilo e dell’intervallo Z, quindi quelli dei volumi nell’ordine del 3MF. Una sequenza vuota annulla quella ereditata. Si risolvono le direzioni esplicite delle facce prima di applicare la rotazione dell’istanza, anche per la [stiratura](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/Fill.cpp#L1804-L1815). I limiti sono 512 caratteri ASCII per sequenza e quattro milioni di coppie fra sequenze locali distinte e strati. Le curve casuali conservano la ripetibilità di RustSlicer.
+
+Le prove coprono 32 configurazioni, tre rotazioni dell’istanza (0°, 30° e 90°) e due generatori di pareti (Classic e Arachne). Si usano piastre da 16 × 16 × 2 mm piene o con foro quadrato, volumi affiancati e sovrapposti, intervalli parziali in altezza, angoli assoluti e relativi, sequenze azzerate, facce con direzione fissa, stiratura e tre modalità di centratura. OrcaSlicer legge i 3MF riesportati da RustSlicer. In tutti i casi il G-code di simulazione è identico a uno e quattro thread e dopo il salvataggio e la riapertura del modello.
+
+Su 192 confronti coincidono il numero di strati, le quote Z entro 0,0001 mm, gli estremi XY delle pareti esterne, i ruoli e gli insiemi di velocità di estrusione a 0,01 mm/s per strato e ruolo. Lo scarto assoluto sul filamento totale ha mediana 0,0089% e massimo 0,4645%. Sul solo primo strato 188 casi restano sotto l’1%, con un massimo dell’1,568%. La somma degli scarti assoluti per strato, ruolo e zona, rapportata al filamento totale di riferimento, resta sotto l’1% in 182 prove con un massimo dell’1,253%.
+
+Per le direzioni si dividono i tratti ai confini dei volumi. In ogni zona, strato e ruolo si confronta il tratto più lungo sopra 2 mm, modulo 180°. Sono esclusi pareti, interstizi e facce delle prove a spirale. Una singola direzione può descrivere male un anello di appoggio con più lati di pari lunghezza.
+
+| Tipo di percorso | Direzioni entro 0,02° |
+|---|---:|
+| Riempimento rado | 2.794 / 2.794 |
+| Pieni interni, inclusi anelli di appoggio | 729 / 744 |
+| Facce superiori e inferiori | 252 / 252 |
+| Stiratura | 18 / 18 |
+| Ponti interni | 166 / 186 |
+| Totale | 3.959 / 3.994 |
+
+Sui ponti interni il motore campiona le linee di appoggio dello strato precedente prima di riservare lo spazio per il perimetro di sostegno, come nel [calcolo del ponte di OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L3915-L3959). Gli scarti angolari superiori a 0,02° scendono da 81 a 35. Restano 20 differenze sui ponti sopra motivi misti e 15 sugli anelli di appoggio del settimo strato. Lo scarto può raggiungere 90°.
+
+Per le [curve piane](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillPlanePath.cpp#L97-L118) si confrontano separatamente la spirale di Archimede in alto e la spirale ottagonale in basso. Si campionano i tratti nella metà anteriore a intervalli di massimo 0,1 mm. Per ciascun G-code si calcola la percentuale di lunghezza che ricade entro 0,02 mm da un tratto dell’altro G-code, conservando il minore dei due valori.
+
+Espandere separatamente i riempimenti verso le pareti lasciava due sporgenze agli estremi del taglio fra volumi. Con la centratura sulla singola superficie e il pezzo ruotato di 30° l’origine si spostava di circa 0,045 mm. Sulle facce intere con motivi piani ora si ritaglia la superficie dopo averla estesa fino alle pareti. Il minimo sui 60 confronti passa dal 18,84% al 99,46%. I confronti con copertura integrale passano da 18 a 54. I sei scarti residui riguardano le piastre forate con Arachne.
+
+La [serie globale sulle rotazioni](../scripts/orientation_benchmark.py) passa in 72 casi su 72 con 1.208 direzioni entro 0,02°. I risultati dei 192 casi della [serie sui flussi locali](#flusso-di-stampa-per-volume) sono invariati.
+
+Con la mesh già caricata, su 96 casi per generatore la mediana della preparazione è 0,683 ms con Classic e 0,663 ms con Arachne. Ogni misura usa cinque serie da 20 preparazioni a un thread. Su 24 confronti delle CLI, le mediane sono 4,506 ms per RustSlicer e 188,454 ms per OrcaSlicer. Dopo un avvio di prova ogni comando viene eseguito cinque volte alternando l’ordine. I tempi comprendono caricamento, avvio e scrittura del G-code. RustSlicer usa un thread in simulazione. OrcaSlicer usa il parallelismo predefinito e calcola anche le statistiche. Su questi piccoli modelli il costo di avvio incide molto sul risultato.
+
+```sh
+cargo test --locked --test rotations --test local_walls --test threemf
+cargo test --locked --manifest-path app/Cargo.toml volumes::tests
+cargo build --locked --release --examples
+target/release/examples/inspect examples/local-angles.3mf --profile examples/local-angles.json > angles.simulation.gcode
+python3 scripts/orientation_benchmark.py /percorso/orca-slicer --strict
+```
+
+
+### Pulizia ugello per volume
+
+Confronto con OrcaSlicer 2.5.4 per Linux. Il [3MF di esempio](../examples/local-wipe.3mf) con il [profilo di simulazione](../examples/local-wipe.json) usa un modificatore tra 0,6 e 1,4 mm. Sui dieci strati da 0,2 mm, quattro usano il profilo locale. Vedi [istruzioni per l’editor](../README.md#pulizia-ugello-per-volume).
+
+Le sei opzioni si possono impostare anche su un intervallo Z. La [scelta del perimetro](../src/toolpath/local_fill/perimeters.rs) segue i criteri di [Layer.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Layer.cpp#L157-L204). Cambiare la pulizia da sola conserva le pareti comuni. Un cambio di velocità della parete esterna può separarle. Il [pianificatore](../src/toolpath/seam_moves.rs) inserisce i tratti di ingresso e uscita prima di calcolare le retrazioni. Il [controllo del percorso interno](../src/travel/inward.rs) verifica l’appoggio sul materiale già depositato anche per una pulizia più corta dello spostamento trasversale richiesto.
+
+La [velocità](../src/job/gcode.rs) segue il profilo di destinazione per gli spostamenti nello stesso strato. Per la retrazione al cambio di strato e quella finale conta il profilo in uscita. [GCode.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode.cpp#L7803-L7819) ripassa le regioni dei perimetri dopo il riempimento, prima dell’eventuale stiratura. RustSlicer usa l’ultima parete generata per ripristinare il profilo quando lo strato termina con il riempimento. Nei lavori con più isole l’ordine delle regioni può differire. Il calcolo del raffreddamento usa la stessa velocità di pulizia dell’esportazione.
+
+La serie combina 32 configurazioni, rotazioni di 0°, 30° e 90° e pareti Classic e Arachne. Comprende piastre di 16 × 16 × 2 mm piene o forate, con una o due pareti, regioni sovrapposte, fasce in altezza, riempimento rado e facce chiuse. Il profilo imposta una retrazione di 0,8 mm, una pulizia di 2 mm e una velocità di spostamento di 120 mm/s. Le varianti includono la pulizia di 0,25 mm e i casi senza retrazione o senza pulizia. OrcaSlicer legge i 3MF riesportati. Per ciascuna prova il G-code Rust è identico con uno e quattro thread e dopo il salvataggio e la riapertura del 3MF.
+
+| Controllo sulla singola simulazione | Casi su 192 |
+|---|---:|
+| Quote Z entro 0,0001 mm, ingombro XY esterno e insieme delle funzioni di stampa per strato | 192 |
+| Stesse velocità di estrusione per strato e funzione, arrotondate a 0,01 mm/s | 192 |
+| Consumo totale di filamento entro lo 0,5% | 192 |
+| Avvicinamenti e uscite dalla giunzione | 181 |
+| Numero, velocità, lunghezza delle pulizie e quantità di filamento in ogni fase della retrazione | 180 |
+| Confronto completo, compresi i vettori della pulizia | 160 |
+
+Lo scarto relativo massimo del filamento è 0,4712% con Arachne e facce chiuse divise fra due regioni a 90°. La mediana dei 192 scarti è 0,00014%. Per le lunghezze totali delle pareti interne ed esterne gli scarti massimi sono rispettivamente 0,00283% e 0,00168%.
+
+I confronti completi passano da 150 a 160 con la correzione del tratto breve all’uscita dall’anello e il ripristino della velocità a fine strato. Le 32 differenze residue riguardano 17 modelli forati, 3 prove di riempimento rado a 30° e 12 prove con facce chiuse. In queste ultime cambia anche il numero di pulizie. Complessivamente RustSlicer genera 6.932 eventi di pulizia contro i 7.001 di OrcaSlicer.
+
+La serie precedente di 192 confronti sull’orientamento restituisce lo stesso CSV. Le prove globali esistenti verificano altri 40 casi di [giunzione](../scripts/loop_wipe_benchmark.py), 5 confronti aggregati su geometrie complesse e 27 casi di [retrazione](../scripts/wipe_benchmark.py). I tre casi diagnostici di retrazione restano separati. Su `linked` si contano 30 pulizie contro 34.
+
+I confronti seguono l’ordine di esecuzione. Si verificano i vettori XY dei singoli tratti entro 0,002 mm, gli avanzamenti F entro 0,1 mm/min e la lunghezza totale di ciascuna pulizia entro 0,003 mm. Le quattro quantità di filamento prima, durante, dopo e al ripristino devono coincidere entro 0,0003 mm. Il confronto completo include numero e tipo dei tratti di ingresso e uscita. Uno spostamento della giunzione può cambiare più vettori successivi. Il confronto non richiede la stessa origine XY del tratto.
+
+Con la mesh già caricata, su 96 casi per generatore la mediana della preparazione è 0,386 ms con Classic e 0,383 ms con Arachne. Ogni misura usa cinque serie da 20 preparazioni a un thread. Su 24 confronti delle CLI, le mediane sono 4,652 ms per RustSlicer e 195,096 ms per OrcaSlicer. Dopo un avvio di prova ogni comando viene eseguito cinque volte alternando l’ordine. I tempi comprendono caricamento, avvio e scrittura del G-code. RustSlicer usa un thread in simulazione. OrcaSlicer usa il parallelismo predefinito e calcola anche le statistiche. Su questi piccoli modelli il costo di avvio incide molto sul risultato.
+
+### Stiratura del filamento e velocità locali
+
+La serie confronta sette impostazioni con OrcaSlicer 2.5.4 per Linux. Vedi [esempio e istruzioni](../README.md#stiratura-del-filamento-e-velocità-locali). Si usano 32 configurazioni, rotazioni di 0°, 30° e 90° e pareti Classic e Arachne. Ogni prova verifica l’identità del G-code Rust con uno e quattro thread e dopo il salvataggio e la riapertura del 3MF. La CLI di OrcaSlicer legge il file riesportato. Le piastre misurano 16 × 16 × 2 mm. Per il rallentamento si usa un quadrato che si allarga di 0,38 mm per lato a ogni strato per 12 strati, seguito da 9 strati verticali.
+
+| Misura | Risultato |
+|---|---:|
+| Stesso numero di strati, quote entro 0,0001 mm e stessi estremi XY delle pareti esterne | 192 su 192 |
+| Stesse funzioni e stessi insiemi di velocità di estrusione per funzione, arrotondate a 0,01 mm/s | 2.316 strati su 2.316 |
+| Filamento totale entro l’1% | 192 su 192 |
+| Lunghezza di stiratura entro l’1% dove presente | 144 su 150 |
+| Filamento di stiratura entro l’1%, suddiviso per strato, metà e velocità | 150 su 150 |
+
+Il confronto per zona riporta i tratti nelle coordinate del modello e divide l’estrusione in proporzione alla lunghezza su ogni lato della mezzeria. Somma gli scarti assoluti dei singoli gruppi e divide per il consumo di stiratura di OrcaSlicer. Tutti i 336 gruppi hanno un corrispondente. Lo scarto massimo è 0,972%. Per il consumo totale del pezzo la mediana dello scarto assoluto relativo è 0,2123% e il massimo è 0,7254%. La corrispondenza delle velocità non verifica l’ordine dei tratti. RustSlicer genera 121.605 segmenti estrusi e OrcaSlicer 123.965.
+
+**Stiratura.** [Fill.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/Fill.cpp#L1792-L1829) determina passo, rientro, flusso e velocità privilegiando il filamento. RustSlicer [conserva i valori del processo](../src/surface.rs) fino alla [risoluzione di tutti i modificatori](../src/toolpath/local_fill.rs). Un figlio che imposta `nil` recupera anche valori di processo coperti da un modificatore precedente. Sulla piastra divisa con passo di 0,25 mm e rientro di 0,9 mm la [griglia comune alle facce rettangolari](../src/toolpath/frame.rs) porta la lunghezza di stiratura da 1.193,16 a 1.178,96 mm, pari al riferimento. Lo scarto massimo di filamento per la sola stiratura scende dal 2,3651% allo 0,972%. Lo scarto massimo della lunghezza rimane 1,678% sulla piastra forata divisa. Altre quattro prove con motivo concentrico superano l’1% in lunghezza.
+
+**Supporti.** [Layer.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Layer.cpp#L157-L171) include la velocità dei piccoli perimetri di supporto nei criteri per [condividere le pareti](../src/toolpath/local_fill/perimeters.rs). Con `small_support_perimeter_speed=15` su mezza piastra la lunghezza delle pareti esterne passa da 624 a 928 mm, anche senza supporti. La sola soglia di 12 mm lascia invariata la lunghezza. In 20 prove aggiuntive su un arco con luce di 12 mm coincidono tutte le 160 coppie strato-funzione dei supporti e delle interfacce dopo il primo strato. I supporti comuni usano il profilo generale, con velocità di 20 e 12 mm/s, ridotte rispettivamente a 5 e 3 mm/s con soglia globale di 100 mm e velocità del 25%.
+
+**Bordi sollevati.** Come in [PrintObject.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L1040), il [calcolo del sollevamento](../src/toolpath/curl.rs) può iniziare sotto il volume che richiede il rallentamento. Il limite si applica ai percorsi abilitati. Nei 36 casi locali coincidono gli insiemi di velocità su 756 strati. Nella serie globale di 28 prove per modalità con [curl_benchmark.py](../scripts/curl_benchmark.py) coincidono 560 strati su 588 con previsione e 588 su 588 senza previsione. Lo scarto relativo cumulato dei tempi di estrusione per funzione resta entro lo 0,587%.
+
+Le regressioni comprendono i 192 casi di pulizia ugello con CSV invariato e 180 casi precedenti di finitura con consumi totali entro l’1%. Per la [stiratura dei supporti](../scripts/ironing_benchmark.py) tutti i 20 controlli rispettano le soglie previste. Fra i quattro casi diagnostici separati rimangono differenze fino al 5,10% di materiale di stiratura sull’albero snello.
+
+Con la mesh già caricata, su 96 casi per generatore la mediana della preparazione è 0,703 ms con Classic e 0,696 ms con Arachne. Ogni misura usa cinque serie da 20 preparazioni a un thread. Su 24 confronti delle CLI, le mediane sono 4,834 ms per RustSlicer e 183,038 ms per OrcaSlicer. Dopo un avvio di prova ogni comando viene eseguito cinque volte alternando l’ordine. I tempi comprendono caricamento, avvio e scrittura del G-code. RustSlicer usa un thread in simulazione. OrcaSlicer usa il parallelismo predefinito e calcola anche le statistiche. Su questi piccoli modelli il costo di avvio incide molto sul risultato.
+
+### Densità per volume
+
+Il confronto con OrcaSlicer 2.5.4 per Linux comprende 32 configurazioni a 0°, 30° e 90° con pareti Classic e Arachne. Le prove usano piastre da 16 × 16 × 2 mm, anche forate, e coppie di corpi da 8 × 8 × 2 mm con i centri distanti 11,25 mm. Vedi [esempio con due modalità simultanee](../README.md#densità-per-volume). In tutte le prove il G-code di RustSlicer rimane identico con uno e quattro thread e dopo il salvataggio e la riapertura del 3MF. La CLI di OrcaSlicer legge il modello riesportato da RustSlicer.
+
+| Prova | Casi | Filamento totale entro 1% | Filamento rado entro 1% | Filamento rado entro 2% | Scarto massimo sul rado |
+|---|---:|---:|---:|---:|---:|
+| Densità adattiva, sovrapposizioni e controlli inattivi | 120 | 112 | 89 | 119 | 3,0821% |
+| Origini separate su due corpi | 30 | 30 | 30 | 30 | 0,0015% |
+| Lightning e passaggi alla griglia | 42 | 42 | 17 | 24 | 14,1449% |
+| **Totale** | **192** | **184** | **136** | **173** | **14,1449%** |
+
+Tutti i 1.920 strati hanno quote coincidenti entro 0,0001 mm, stessi estremi XY esterni e stessi insiemi di ruoli e velocità di estrusione per ruolo a 0,01 mm/s. Lo scarto mediano sul filamento totale è 0,1436%, il massimo 1,3854%. Gli otto casi oltre l’1% riguardano il foro quadrato da 6 mm. I percorsi differiscono anche con consumi simili. RustSlicer genera 182.962 segmenti estrusi e OrcaSlicer 188.914.
+
+Per verificare le due zone separatamente, ogni tratto di riempimento rado viene diviso sul piano mediano del modello prima della rotazione. Per i corpi affiancati si confrontano sinistra e destra, per le piastre fronte e retro. Tutti i 1.536 gruppi di strato, metà e velocità hanno un corrispondente. La somma degli scarti assoluti per gruppo, divisa per il consumo rado di OrcaSlicer, rimane entro l’1% in 134 casi su 192. Il massimo è 14,3729% con Lightning e Arachne a 30°.
+
+**Densità adattiva.** [PrintObject.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L1274-L1304) prepara i campi sull’intero oggetto. RustSlicer [campiona le sezioni una volta](../src/toolpath/adaptive.rs) e condivide la trasformata di distanza fra gradiente continuo e gusci a gradini. Le altre modalità calcolano i propri campi. [Layer.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Layer.cpp#L56-L68) unisce le regioni con un margine di 0,00001 mm. Su una piastra da 16 mm con giroide e interpolazione continua, includere il margine cambia l’ultima fila di campioni della griglia da 0,5 mm. La lunghezza con pareti Classic passa da 216,469 a 192,063 mm, pari al riferimento. Lo scarto massimo sul consumo rado delle 120 prove scende dal 13,2343% al 3,0821%.
+
+**Origini e Lightning.** Le [opzioni dipendenti dalla trama](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/Fill.cpp#L1023-L1038) si risolvono dopo la sovrapposizione dei volumi. La [scelta dell’origine](../src/toolpath/origins.rs) viene ripristinata all’uscita dalla zona. Il [generatore di Lightning](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/Lightning/Generator.cpp#L94-L122) legge gli angoli dalla prima regione condivisa. Su un quadrato alto 4 mm il consumo rado è 22,07687 mm sia senza modificatori sia con un volume completo a 70°, 20° e 80°. Impostando gli stessi angoli nel profilo generale sale a 24,93296 mm. [Rispettare i bordi interni nell’aggancio dei rami](../src/toolpath/lightning.rs) abbassa lo scarto massimo sul rado dal 34,5714% al 14,1449%. La posizione dei rami rimane approssimata.
+
+**Regressioni.** I 192 risultati della [serie sulla stiratura locale](#stiratura-del-filamento-e-velocità-locali) sono invariati. Nelle prove dei profili generali restano entro il 2% su lunghezza e consumo per strato ed entro 0,001 mm sulla larghezza 63/63 casi adattivi, 44/44 con origini separate e 22/26 Lightning. Il campionamento geometrico a 0,02 mm coincide rispettivamente in 63, 43 e 17 casi. Rimangono fuori dalla verifica rigorosa le serie Lightning e origini separate.
+
+Con la mesh già caricata, su 96 casi per generatore la mediana della preparazione è 3,307 ms con Classic e 3,330 ms con Arachne. Ogni misura usa tre serie da 5 preparazioni a un thread. Su 24 confronti delle CLI, le mediane sono 9,640 ms per RustSlicer e 182,829 ms per OrcaSlicer. Dopo un avvio di prova ogni comando viene eseguito cinque volte alternando l’ordine. I tempi comprendono caricamento, avvio e scrittura del G-code. RustSlicer usa un thread in simulazione. OrcaSlicer usa il parallelismo predefinito e calcola anche le statistiche. Su questi piccoli modelli il costo di avvio incide molto sul risultato.
+
+### Strati pieni per volume
+
+Il confronto con OrcaSlicer 2.5.4 per Linux comprende 36 configurazioni di una piastra da 16 × 16 × 2 mm, con e senza foro quadrato da 6 mm, orientata a 0°, 30° e 90° con pareti Classic e Arachne. Ogni prova usa dieci strati da 0,2 mm e due pareti. Il [modello di esempio](../README.md#strati-pieni-per-volume) contiene un inserto sulla metà anteriore. RustSlicer produce lo stesso G-code con uno e quattro thread e dopo il salvataggio e la riapertura del 3MF in tutti i 216 casi. OrcaSlicer legge i 3MF riesportati.
+
+| Geometria | Casi | Scarto sul filamento totale sotto 1% | Mediana | Massimo |
+|---|---:|---:|---:|---:|
+| Piastra senza foro | 192 | 192 | 0,0628% | 0,7984% |
+| Piastra forata | 24 | 13 | 0,6849% | 2,4316% |
+| **Totale** | 216 | 205 | 0,0857% | 2,4316% |
+
+Sui 2.160 strati coincidono le quote Z entro 0,0001 mm, gli estremi XY esterni, i tipi di percorso presenti e gli insiemi delle velocità di estrusione per tipo a 0,01 mm/s. La prima versione selezionava gli stessi tipi di percorso per tutti gli strati in 198 casi su 216 e rimaneva sotto l’1% di scarto sul filamento totale in 126. Il numero di segmenti estrusi dopo le correzioni è 117.475 in RustSlicer e 117.978 in OrcaSlicer.
+
+Per misurare la distribuzione locale, ogni tratto di riempimento rado, pieno interno o ponte interno viene diviso sul piano mediano fra fronte e retro, tenendo conto della rotazione del modello. Sei prove senza questi percorsi sono escluse. Tutti i 4.632 gruppi per strato, metà, funzione e velocità trovano un corrispondente. La somma degli scarti assoluti per gruppo, divisa per il consumo dei tre tipi di percorso di OrcaSlicer, rimane sotto l’1% in 164 casi su 210. La mediana è 0,2530% e il massimo è 9,1954% con un inserto sulla piastra forata a 30° e pareti Classic.
+
+Lo scarto per singolo tipo di percorso può essere più alto. Considerando soltanto i casi in cui OrcaSlicer genera quel tipo, il consumo del riempimento rado rimane sotto l’1% di scarto in 174 casi su 186, quello dei pieni interni in 114 su 162 e quello dei ponti interni in 67 su 102. I rispettivi massimi sono 4,18%, 15,30% e 13,97%.
+
+**Area delle isole.** [LayerRegion.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/LayerRegion.cpp#L612-L628) rende piene le isole con area minore o uguale alla soglia se la densità è positiva. Il [calcolo locale](../src/toolpath/local_fill/solids.rs) unisce le zone con impostazioni equivalenti, comprende la sovrapposizione con le pareti e distingue le facce esterne dagli strati interni. In dodici ulteriori prove Classic a 0° le due applicazioni scelgono gli stessi strati. Fino a 105,8 mm² la metà anteriore rimane rada. Da 105,9 a 106,5 mm² compaiono un appoggio al primo strato, un ponte al secondo e pieni dal terzo al nono. A partire da 107 mm² tutti e dieci gli strati della zona sono pieni. Le soglie dipendono dal profilo e dalla geometria.
+
+**Sequenze e appoggi.** [utils.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/utils.cpp#L2247-L2270) conta gli strati del modello da uno. [PrintObject.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L4776-L4783) applica la sequenza alla regione interna. Un modificatore tra 0,8 e 1,4 mm con periodo 3 seleziona il sesto strato. Una sequenza vuota o nulla può disattivare quella del profilo o dell’intervallo Z. La selezione finale si ottiene combinando le maschere prima del ritaglio sui bordi del riempimento. Quando una sequenza globale viene disattivata sul fronte della piastra a 30°, evitare il doppio ritaglio riduce lo scarto totale dal 3,188% allo 0,382% con Classic e dal 2,988% allo 0,133% con Arachne.
+
+Il [calcolo degli appoggi](../src/toolpath/internal/pockets.rs) cerca le linee rade sullo strato inferiore e prolunga il ponte oltre il primo appoggio, seguendo la [scansione di OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L3553-L3655). L’estensione usa le righe previste per inserti semplici su sezioni quadrangolari senza fori, trama rettilinea o allineata e angolo del ponte automatico. Senza riempimento di base, il contorno di appoggio si chiude attorno all’inserto. Con facce piene o modificatori delle pareti la soglia si valuta dopo aver ricavato i gusci, senza la stessa previsione anticipata. La corrispondenza delle quote e dei ruoli non garantisce che ogni estremità sia sostenuta nello stesso punto.
+
+Le 192 prove precedenti su densità, origini e Lightning conservano lo stesso CSV. Sui profili con strati pieni aggiuntivi globali rientrano nella tolleranza del banco di prova 40 casi di base su 40, 24 gradini su 24 e 29 modelli su 30. Per i gradini lo scarto massimo sugli appoggi è 0,00048 mm. Sul tubo con sequenza `3,7#2,12` lo scarto aggregato per strato e ruolo è 1,1053%.
+
+Con la mesh già caricata, su 108 casi per generatore la mediana della preparazione è 1,402 ms con Classic e 1,423 ms con Arachne. Ogni misura usa tre serie da 5 preparazioni a un thread. Su 24 confronti delle CLI, le mediane sono 6,651 ms per RustSlicer e 191,842 ms per OrcaSlicer. Dopo un avvio di prova ogni comando viene eseguito cinque volte alternando l’ordine. I tempi comprendono caricamento, avvio e scrittura del G-code. RustSlicer usa un thread in simulazione. OrcaSlicer usa il parallelismo predefinito e calcola anche le statistiche. Su questi piccoli modelli il costo di avvio incide molto sul risultato.
+
+
+### Gusci per volume
+
+Il confronto con OrcaSlicer 2.5.4 per Linux comprende 45 configurazioni a 0°, 30° e 90° con pareti Classic e Arachne. Le piastre misurano 16 × 16 × 2 mm. Il foro quadrato ha lato 6 mm. Le terrazze e i modelli con pareti inclinate sono alti 4 mm. Il [3MF con tetto e fondo su due metà diverse](../README.md#gusci-per-volume) usa strati da 0,2 mm e riempimento rettilineo al 20%. In tutti i casi il G-code di RustSlicer rimane identico con uno e quattro thread e dopo il salvataggio e la riapertura del modello. OrcaSlicer legge i 3MF riesportati.
+
+| Modello | Prove | Scarto sul filamento totale sotto 1% | Mediana | Massimo |
+|---|---:|---:|---:|---:|
+| Piastra senza foro | 180 | 180 | 0,0320% | 0,5151% |
+| Piastra forata | 24 | 24 | 0,1273% | 0,8499% |
+| Terrazza con rilievo centrale | 42 | 42 | 0,2227% | 0,9048% |
+| Pareti inclinate | 24 | 19 | 0,8244% | 1,3639% |
+| **Totale** | **270** | **265** | **0,0906%** | **1,3639%** |
+
+Nei 3.360 strati coincidono le quote Z entro 0,0001 mm, le funzioni dei percorsi e le velocità di estrusione per funzione a 0,01 mm/s. Lo scarto sugli estremi XY esterni raggiunge 0,0001 mm. Tutti i cinque casi con scarto totale superiore all’1% hanno pareti inclinate e rotazione di 30°. RustSlicer genera 148.714 segmenti estrusi e OrcaSlicer 128.304. La differenza si concentra sulle pareti inclinate, con 39.197 segmenti contro 16.077. Sul modello a 30° con Arachne e rinforzo completo, 1.616 dei 1.924 tratti di pieno interno sono più corti di 0,7 mm. OrcaSlicer ne ha 237 su 353. Questo è un limite di qualità e di dimensione del G-code anche quando il consumo totale risulta simile.
+
+**Distribuzione del materiale.** I segmenti vengono divisi sul piano mediano fra fronte e retro nella posa originale. Si considerano i riempimenti radi, i pieni interni, i ponti interni e le facce superiore e inferiore. Tutti i 7.922 gruppi per strato, metà, funzione e velocità trovano un corrispondente. La somma degli scarti assoluti per gruppo, divisa per il consumo di questi percorsi in OrcaSlicer, rimane sotto l’1% in 197 prove su 270. La mediana è 0,2167% e il massimo è 3,3161% sulla piastra forata. Sul solo pieno interno il massimo raggiunge 20,35% quando cambiano gli appoggi della terrazza, con 2,293 mm di filamento in RustSlicer e 2,879 mm in OrcaSlicer.
+
+**Strati e spessore.** [PrintObject.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L2632-L2711) propaga le superfici tenendo conto di entrambi i vincoli. RustSlicer [risolve le sovrapposizioni](../src/toolpath/local_fill/shells.rs) prima di applicare le [proiezioni](../src/toolpath/shells.rs). La finestra di strati comprende anche la quota necessaria per gli appoggi del ponte. Due zone con profondità diverse possono condividere la stessa faccia esterna. In 16 prove aggiuntive per intervallo Z, comprese transizioni fra 0,2 e 0,1 mm, coincidono le quote, le funzioni e le velocità su 174 strati. Lo scarto massimo sul filamento totale è 0,0409%.
+
+**Espansione e ponti.** Come nel [calcolo di OrcaSlicer per isola](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L2113-L2174), il [ritaglio locale](../src/toolpath/tops.rs) precede la distinzione fra contorno esterno e foro. Un volume che taglia a metà il rilievo centrale ne apre il contorno. In questo caso l’espansione verso l’esterno estende il tetto sotto il rilievo. Gli [appoggi dei ponti](../src/toolpath/internal/pockets.rs) seguono anche le aperture rettangolari ruotate e i diversi tratti attraversati dalla stessa linea su un gradino. Prima delle correzioni 244 prove rientravano nell’1% di consumo totale e in sei casi la terrazza aveva un pieno interno in più. Sulla terrazza senza modificatori a 30° con Arachne il consumo nei ponti interni passa da 24,09 a 26,39 mm contro 26,46 mm di riferimento.
+
+**Limiti.** Il numero di perimetri della sezione base con una sola parete sul tetto o al primo strato dipende ancora dal profilo e dagli intervalli Z. Per variare il numero di pareti su una porzione del pezzo occorre il modificatore delle pareti. Restano differenze negli appoggi in prossimità delle interfacce, nella segmentazione delle pareti inclinate e nei percorsi attorno ai fori.
+
+Le 216 prove precedenti sugli strati pieni mantengono le stesse funzioni e velocità. In 210 il CSV è identico, negli altri sei lo scarto si riduce sia sul consumo totale sia sui ponti interni. Superati anche 60 confronti sulle facce superiori, 80 su pareti inclinate e 48 su altri modelli con rinforzo verticale. I 24 casi con gusci profondi hanno 2.680 strati, nessuna differenza nelle funzioni e scarto massimo dello 0,2247% sui riempimenti aggregati per strato e funzione.
+
+Con la mesh già caricata, su 135 casi per generatore la mediana della preparazione è 1,431 ms con Classic e 1,376 ms con Arachne. Ogni misura usa tre serie da 5 preparazioni a un thread. Su 24 confronti delle CLI, le mediane sono 5,659 ms per RustSlicer e 177,134 ms per OrcaSlicer. Dopo un avvio di prova ogni comando viene eseguito cinque volte alternando l’ordine. I tempi comprendono caricamento, avvio e scrittura del G-code. RustSlicer usa un thread in simulazione. OrcaSlicer usa il parallelismo predefinito e calcola anche le statistiche. Su questi piccoli modelli il costo di avvio incide molto sul risultato.
+
+
+### Riempimento combinato per volume
+
+Il confronto con OrcaSlicer 2.5.4 per Linux comprende 41 configurazioni ruotate di 0°, 30° e 90° con pareti Classic e Arachne. Ogni piastra misura 16 × 16 × 2 mm. Dove presente, il foro è quadrato con lato 6 mm. L’ugello misura 0,4 mm. I 3MF riesportati da RustSlicer sono gli ingressi di OrcaSlicer. In RustSlicer il G-code rimane identico con uno e quattro thread e prima e dopo il salvataggio dei 3MF.
+
+| Modello e passo Z | Prove | Scarto mediano sul filamento totale | Massimo |
+|---|---:|---:|---:|
+| Piastra a 0,2 mm | 204 | 0,00020% | 0,8423% |
+| Piastra a 0,1 mm con due limiti di altezza | 24 | 0,00018% | 0,00032% |
+| Piastra forata a 0,2 mm | 18 | 0,33576% | 0,9836% |
+| **Totale** | **246** | **0,00022%** | **0,9836%** |
+
+In tutti i 2.700 strati coincidono le quote Z entro 0,0001 mm e gli insiemi di funzioni. Per ogni funzione coincidono le velocità di estrusione a 0,01 mm/s. Le altezze delle linee di riempimento rado e pieno interno coincidono a 0,00001 mm. Si contano 85.420 segmenti estrusi in RustSlicer e 87.126 in OrcaSlicer. Nell’esempio [con due limiti](../README.md#riempimento-combinato-per-volume) i due motori usano 302 segmenti ciascuno e percorrono entrambi 1.067,15 mm di riempimento rado. Con il profilo a 0,2 mm, Classic e una sola metà combinata, la lunghezza dei percorsi radi in RustSlicer scende da 1.188,89 a 950,04 mm. Il numero totale di segmenti sale da 190 a 198 perché le due zone richiedono percorsi separati.
+
+**Gruppi e precedenza.** Come in [PrintObject.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L4976-L5099), il [motore](../src/toolpath/combine.rs) determina la sequenza sull’intero modello per ogni altezza massima. Esclude il primo strato di stampa, che può appartenere al raft. Interseca le aree stampabili con impostazioni compatibili e limita il margine di sicurezza alla regione di appartenenza. Al 100% di densità opera sul pieno interno. A densità nulla salta la zona. La prova include cambi di velocità, intervalli parziali, sovrapposizioni, inserti pieni, riempimenti rettilinei, a griglia, concentrici, a nido d’ape e giroidi. In un caso a 30° con Arachne la rimozione dei residui numerici sul contorno elimina 0,063 mm di filamento superfluo su ciascuno dei quattro strati saltati. Quando termina il modificatore di velocità, la metà adiacente prosegue la combinazione senza perdere una coppia.
+
+In altre 20 prove con modificatori e intervalli Z coincidono quote, funzioni, altezze e velocità su 226 strati, anche con passo variabile. Lo scarto sul filamento totale arriva allo 0,3594%. Quando un volume mantiene la combinazione attiva attraverso un intervallo che la disattiva o ne riduce il limite, lo scarto massimo scende dall’1,8121% a meno dello 0,001%. Le variazioni Z che coinvolgono anche altre opzioni continuano a interrompere i gruppi al confine tra due profili diversi.
+
+**Distribuzione del materiale.** La misura divide i segmenti al confine fra fronte e retro nella posa originale. Somma gli scarti assoluti per strato, metà, funzione, altezza e velocità, poi divide per il consumo del riferimento su riempimenti, facce e ponti interni. I 3.906 gruppi trovano tutti un corrispondente. In 226 delle 240 prove con materiale in queste funzioni lo scarto è inferiore all’1%. La mediana è 0,00036% e il massimo 2,1547% sulla piastra forata con gusci. Le altre sei prove hanno densità nulla e nessuna faccia piena. Sul solo pieno interno, un inserto a 30° con Classic usa 1,815 mm di filamento contro 1,719 mm, uno scarto del 5,63%.
+
+**Regressioni.** Il G-code delle 270 prove sui gusci e delle 216 prove sugli strati pieni coincide con quello della versione precedente. La [suite globale](../scripts/combined_infill_benchmark.py) supera le 51 prove di altezze, larghezze, direzioni, lunghezza e consumo. Nelle altre 36 prove su forme diverse coincidono le altezze di estrusione.
+
+**Tempi.** Con la mesh già caricata la mediana della preparazione a un thread su 123 configurazioni per generatore è 0,755 ms con Classic e 0,773 ms con Arachne. Ogni misura usa tre serie di cinque preparazioni. Su 24 confronti delle CLI, le mediane sono 5,117 ms in RustSlicer e 203,421 ms in OrcaSlicer. Ogni comando viene eseguito cinque volte dopo una prova iniziale, alternando l’ordine. Il confronto include avvio, caricamento e scrittura del G-code. RustSlicer usa un thread in simulazione. OrcaSlicer usa il parallelismo predefinito e calcola anche le statistiche. Su queste piastre piccole incide molto il costo di avvio.
+
+La prova aggiuntiva sulle pareti inclinate ha evidenziato la frammentazione del pieno interno con una rotazione di 30°. La sezione successiva documenta la correzione.
+
+### Pieni stretti su pareti inclinate
+
+Il [riconoscimento delle cornici](../src/toolpath/narrow.rs) ora lavora negli assi del pezzo. Su una cornice rettangolare verifica che il foro sia concentrico e lo spessore uniforme. Su un profilo a U verifica entrambe le estremità e i due spigoli interni. Tollera ritorni quasi collineari del ritaglio e piccoli smussi confinati agli angoli. I profili irregolari continuano a usare gli altri metodi di riempimento. Per i pieni a singola linea sotto il limite dell’85% del diametro dell’ugello, il percorso segue la mezzeria con portata variabile agli angoli. Il riferimento usa [FillConcentric](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillConcentric.cpp#L134-L140) anche con pareti Classic.
+
+**Confronto con OrcaSlicer 2.5.4.** Due tronchi di piramide alti 4 mm, dodici rotazioni da 0° a 120°, Classic e Arachne. Sul modello quadrato un modificatore imposta ciascuna delle quattro modalità di rinforzo su metà pezzo. Sul modello rettangolare il rinforzo è completo. Le 120 simulazioni hanno le stesse quote e gli stessi tipi di percorso per strato del riferimento. Il G-code di RustSlicer coincide con uno e quattro thread.
+
+| Misura sulle 120 prove | Prima | Adesso | OrcaSlicer |
+|---|---:|---:|---:|
+| Tratti di pieno interno sotto 0,7 mm | 159.267 | 20.340 | 21.864 |
+| Scarto assoluto mediano sul filamento totale | 1,147% | 0,100% | — |
+| Scarto assoluto massimo sul filamento totale | 2,850% | 0,193% | — |
+| Scarto assoluto mediano sul solo pieno interno | 6,960% | 1,276% | — |
+
+Lo scarto di filamento totale migliora in tutte le prove. A 30° con Arachne e rinforzo completo si passa da 1.616 tratti brevi a 230 contro 237 di OrcaSlicer. Con il rilevamento disattivato restano 1.616 contro 2.477. A 0° e 90° il conteggio con rilevamento attivo sale da 32 a 236 contro 246. I tratti aggiuntivi modulano il flusso agli angoli.
+
+Sulle 48 cornici chiuse lo scarto massimo del solo pieno interno è 0,203%. Sulle 72 U arriva all’1,432%. Al diciassettesimo strato del quadrato a 0° con Arachne e rinforzo moderato su metà pezzo, OrcaSlicer collega le due estremità con una traversa e usa 1,295 mm di filamento nel pieno interno. RustSlicer genera due percorsi separati e usa 1,030 mm. Rimangono differenze anche nella direzione di percorrenza e nel dosaggio in curva.
+
+**Regressioni.** Nelle 270 [prove sui gusci](#gusci-per-volume) il G-code cambia solo nei 24 casi inclinati. Tutte le prove restano entro l’1% di filamento totale rispetto a OrcaSlicer, contro 265 prima. Coincidono quote, funzioni e insiemi di velocità per funzione sui 3.360 strati. I 246 G-code del [riempimento combinato](#riempimento-combinato-per-volume) sono invariati.
+
+### Fori poligonali per volume
+
+Le [quattro opzioni dei fori](../README.md#fori-poligonali-per-volume-e-intervallo-z) si applicano anche agli intervalli Z e ai modificatori 3MF. Il [motore](../src/polyhole.rs) interseca il bordo con ciascun volume attivo. Un foro spezzato fra regioni con valori diversi resta circolare. Le opzioni estranee alla conversione vengono confrontate come valori espliciti. Scrivere il valore ereditato su un solo lato può quindi creare una separazione anche se il profilo lo applica già. La prima sezione confermata fissa i parametri. Dopo un’interruzione, una sequenza con lo stesso identificativo non riparte. Il confronto con [PrintObject.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L238-L342) riguarda un singolo materiale.
+
+**Prove.** Un foro di 5 mm e uno ovale di 5 × 5,1 mm, due generatori e tre pose a 0°, 30° e 90°. Le 180 prove includono volumi parziali, adiacenti, sovrapposti, esterni e interni al foro. Altre 24 prove coprono intervalli Z, strati a passo variabile e precedenza delle opzioni. Si confrontano i centri dei percorsi di parete lungo 180 raggi per strato con la [misura radiale](../scripts/polyhole_benchmark.py). I valori in tabella sono gli scarti assoluti massimi rispetto a OrcaSlicer 2.5.4.
+
+| Serie | Strati | Raggio | Filamento sulla parete del foro | Filamento totale |
+|---|---:|---:|---:|---:|
+| Modificatori | 1.800 | 0,06892 mm | 0,275% | 0,836% |
+| Intervalli Z | 248 | 0,03178 mm | 0,275% | 0,507% |
+
+Su 2.048 strati coincidono quote, funzioni e insiemi delle velocità per funzione. Il G-code di RustSlicer rimane identico con uno e quattro thread e dopo esportazione e riapertura del 3MF. Su due strati, il terzo e l’ottavo del caso Classic a 30° con due semivolumi identici, lo scarto radiale supera 0,05 mm. Nella stessa posa con la sola opzione globale lo scarto resta sotto 0,0001 mm.
+
+Nelle due simulazioni aggiuntive del [modello di esempio](../examples/local-polyholes.3mf) il foro è esagonale solo sugli strati 4–7. Lo scarto radiale rimane sotto 0,029 mm. Sullo strato 8 RustSlicer usa anche 32 mm/s per la parete esterna dove OrcaSlicer usa solo 35 mm/s. La suite globale sui fori rientra nelle tolleranze ordinarie. Quattro casi superano l’obiettivo più stretto di 0,03 mm, denominati `profile`, `first`, `expand` e `triangle`.
+
+**Tempi.** Con la mesh già caricata, su 90 configurazioni per generatore la mediana della preparazione con un thread è 18,237 ms con Classic e 22,144 ms con Arachne. Ogni misura usa tre serie di cinque preparazioni. Su 24 confronti delle CLI le mediane sono 25,485 ms per RustSlicer e 225,696 ms per OrcaSlicer. Ogni comando viene eseguito cinque volte dopo una prova iniziale, alternando l’ordine. Il confronto include avvio, caricamento e scrittura del G-code. RustSlicer usa un thread in simulazione. OrcaSlicer usa il parallelismo predefinito e calcola anche le statistiche. Le misure riguardano il tubo di dieci strati.
+
+### Lamature e perimetri extra per volume
+
+In **Prepara → Volumi e modificatori → Modifica → Ponti** e negli intervalli Z sono disponibili `counterbore_hole_bridging` ed `extra_perimeters_on_overhangs`. I [due esempi](../README.md#lamature-e-perimetri-extra-per-volume) mostrano la lamatura di un foro e una mensola a sbalzo. I risultati seguenti confrontano il G-code di simulazione con OrcaSlicer 2.5.4.
+
+**Scelta della regione.** [Layer.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Layer.cpp#L160-L313) unisce le regioni compatibili per costruire i perimetri e seleziona il profilo con più riempimento rado. A parità di densità prevale il primo. La [partizione delle pareti](../src/toolpath/local_fill/perimeters.rs) considera anche i volumi che modificano la sola densità quando è presente una delle due nuove opzioni. Nella verifica dell’appoggio conta la sezione fisica inferiore, anche quando il modificatore inizia a metà pezzo.
+
+**Lamature.** [PerimeterGenerator.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PerimeterGenerator.cpp#L2133-L2260) sposta le pareti e riserva lo spazio per il ponte. La prima regione riceve il riempimento aggiuntivo fuori dal modello. [PrintObject.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObject.cpp#L2005-L2007) lo include nelle superfici solo se quella regione richiede lo strato sacrificale. Nel [motore Rust](../src/toolpath/counterbore.rs), un volume più denso può quindi decidere la geometria dei perimetri senza chiudere il foro. La [scansione dei ponti](../src/toolpath/anchors/infill.rs) mantiene un tratto continuo quando la linea sfiora il margine di svolta ma lascia libero il foro.
+
+Le 148 prove usano Classic e Arachne, lamature quadrate e circolari da 8 mm e fori passanti da 3 mm. Coprono angoli di 45° e 90°, modificatori parziali e sovrapposti, ripristini e intervalli Z. Su tutte le prove coincidono il numero di tratti di ponte lunghi almeno 1,5 mm al settimo strato, il numero di tratti attraverso il foro e la presenza di pareti sospese. Nessun attraversamento al di fuori della copertura prevista. A 90° si osservano i seguenti conteggi su entrambe le forme.
+
+| Trattamento | Tratti lunghi | Tratti nel foro |
+|---|---:|---:|
+| Ordinario | 40 | 0 |
+| Parziale | 15 | 0 |
+| Sacrificale sull’intera sezione | 24 | 8 |
+| Sacrificale richiesto dalla sola metà più densa | 32 | 0 |
+
+Lo scarto assoluto mediano del filamento sui ponti è 0,00745%, il massimo 0,255%. Prima della [correzione del pieno diagonale](#pieno-diagonale-attorno-ai-fori), gli scarti sul pezzo intero erano rispettivamente 2,061% e 3,148%. Nel caso quadrato con ponte parziale a 90° e Arachne, il pieno interno usava 96,53 mm contro 91,40 mm. La differenza compariva anche con l’opzione impostata sul profilo globale. Nel caso quadrato con metà più densa e strato sacrificale, Arachne in OrcaSlicer aggiunge un ponte interno all’ottavo strato. È l’unica differenza nei tipi di percorso per strato nelle 148 prove.
+
+**Sbalzi.** Su 114 prove con archi e mensole a 0°, 30° e 90° coincidono le funzioni presenti su ciascuno dei 2.280 strati. In tutte le 42 configurazioni con mensola rinforzata, il primo tratto di parete sospesa di RustSlicer parte sul pilastro. Lo scarto massimo del filamento sulle pareti in sbalzo è 0,577%. Sul totale la mediana è 0,034% e 112 prove restano entro l’1%. Le due eccezioni sono le mensole a 30° con metà più densa, fino all’1,742%. Alla stessa rotazione e con metà selezionata a densità uniforme, il ponte ordinario misura 217,314 mm contro 193,128 mm, con il 12,523% di scarto sul filamento del ponte.
+
+Su entrambe le serie, 3.760 strati in totale, coincidono le quote e gli insiemi delle velocità dei ponti esterni e delle pareti in sbalzo. Altre velocità differiscono, in particolare nel pieno interno con limite di portata di 2 mm³/s. Le simulazioni Rust coincidono con uno e quattro thread e dopo esportazione e riapertura del 3MF.
+
+**Regressioni.** I 324 G-code su [fori poligonali](#fori-poligonali-per-volume) e [pieni stretti](#pieni-stretti-su-pareti-inclinate) sono invariati. Nella [suite globale sulle lamature](../scripts/counterbore_benchmark.py) tutte le misure geometriche coincidono con la versione precedente. Superano le soglie 32 casi di base su 32, 192 su 208 nella serie estesa e 153 su 168 nelle prove di direzione. La [suite globale sugli sbalzi](../scripts/extra_benchmark.py) resta sotto l’1% in 52 prove su 54. Sul bordo stretto chiuso lo scarto massimo raggiunge il 9,70% con entrambi i generatori.
+
+**Tempi.** Su 24 configurazioni dei due modelli di lamatura, dell’arco e della mensola, la mediana della preparazione in memoria in Rust è 2,627 ms con un thread. Per ogni configurazione sono state eseguite tre serie di cinque preparazioni. Per i comandi completi sono state alternate le esecuzioni dei due programmi, scartata la prima per ciascuno e calcolata la mediana di cinque ripetizioni. La mediana fra le configurazioni è 6,737 ms per la simulazione Rust con un thread e 193,074 ms per OrcaSlicer con le impostazioni di parallelismo predefinite. I numeri includono l’avvio e operazioni di uscita diverse. Non permettono di stimare il rapporto di velocità tra i soli motori.
+
+### Correzione degli sbalzi per volume
+
+Il [modello della mensola](../README.md#correzione-degli-sbalzi-per-volume) mostra il comportamento di `make_overhang_printable`. Il [motore Rust](../src/dimensions/conical.rs) usa il valore del profilo, poi quello dell’intervallo Z, infine le opzioni dei modificatori in ordine di progetto. Come in [PrintObjectSlice.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintObjectSlice.cpp#L1603-L1706), la correzione scende di uno strato solo se in basso esiste materiale abilitato. In alto si restringe la sezione completa prima di ritagliare i volumi attivi. In questo modo due modificatori affiancati non introducono una fessura sul confine. Le isole sporgenti aggiunte al pezzo restano attive nel passaggio successivo. L’angolo e l’area degli incavi protetti restano comuni a tutto il pezzo.
+
+Le 252 prove con OrcaSlicer 2.5.4 coprono un arco e una mensola, 21 configurazioni a 0°, 30° e 90° attorno a Z, con Classic e Arachne. Ogni modello usa due pareti e il 20% di riempimento rettilineo. Sono inclusi casi senza correzioni, attivazioni parziali, modificatori sovrapposti, intervalli Z e angoli di proiezione dalla verticale di 0°, 35°, 55° e 90°. Le quote coincidono su tutti i 5.040 strati. In Rust il G-code di simulazione resta identico con uno e quattro thread e dopo il salvataggio e la riapertura del 3MF.
+
+Lunghezza in mm del perimetro esterno della mensola con Classic e proiezione a 55°, coincidente entro 0,001 mm tra i due programmi.
+
+| Correzione | Strato 1 | Strato 5 | Strato 9 | Strato 10 | Strato 11 |
+|---|---:|---:|---:|---:|---:|
+| Solo sulla mensola allo strato 11 | 22,400 | 22,400 | 22,400 | 22,400 | 46,400 |
+| Strati 10 e 11 | 22,400 | 22,400 | 22,400 | 45,829 | 46,400 |
+| Intervallo da 1 a 3 mm | 22,400 | 22,400 | 45,258 | 45,829 | 46,400 |
+| Metà della profondità | 22,400 | 42,974 | 45,258 | 45,829 | 46,400 |
+| Volume intero | 40,689 | 42,974 | 45,258 | 45,829 | 46,400 |
+
+**Parete esterna.** Con le [soglie del confronto globale](#correzione-della-geometria-degli-sbalzi) passano tutte le 126 configurazioni Classic e tutte le 126 Arachne. Prima della modifica 24 casi Arachne superavano almeno una soglia quando la rampa copriva metà della profondità. La tabella riporta, per ciascuna misura, lo scarto massimo rispetto a OrcaSlicer fra i 5.040 strati.
+
+| Misura sulla parete esterna | Prima | Adesso | Soglia |
+|---|---:|---:|---:|
+| Distanza campionata | 0,099032 mm | 0,044180 mm | 0,05 mm |
+| Larghezza media ponderata | 0,014933 mm | 0,000385 mm | 0,001 mm |
+| Lunghezza XY | 0,2331% | 0,0613% | 1% |
+| Filamento | 3,89785% | 0,0660% | 1% |
+
+**Pezzo intero.** Lo scarto assoluto del filamento totale ha mediana 0,0060% e massimo 0,1733%. I tipi di percorso presenti coincidono su 5.040 strati su 5.040, contro 4.986 prima della modifica. In 30 configurazioni Classic rimangono 54 differenze di velocità. Per il riempimento degli interstizi RustSlicer usa 20 mm/s e OrcaSlicer 30 mm/s. Impostando `gap_infill_speed` a 30 mm/s anche in RustSlicer, gli insiemi delle velocità di estrusione per tipo e strato coincidono in tutti i casi.
+
+La proiezione propaga lo stato di attivazione del materiale aggiunto. Per le altre opzioni locali RustSlicer continua a usare le sezioni originali dei modificatori. Le misure riguardano il G-code simulato. La resistenza delle rampe richiede una prova di stampa.
+
+### Profilo Z per volume e intervallo di altezza
+
+Le quattro impostazioni ZAA si applicano al processo, agli intervalli di altezza e ai modificatori 3MF. Il piano di sezione è comune al modello e cambia dal secondo strato. Le pareti compatibili seguono la regione con la densità di riempimento più alta. A parità di densità prevale la prima regione. Le superfici superiori e la stiratura usano il profilo della regione che genera il percorso. Una differenza di quota o di inclinazione da sola non divide il riempimento.
+
+Il confronto con OrcaSlicer 2.5.4 usa due rampe larghe 8 mm. La prima sale di 0,8 mm in 12 mm. La seconda sale di 4 mm in 4 mm e termina con un pianerottolo di 4 mm. La base è alta 1 mm. I profili di prova usano strati da 0,2 mm, larghezza 0,4 mm, una parete, un solo strato superiore e un interno vuoto salvo nel volume a densità maggiorata. Sono profili geometrici di confronto, distinti dai preset A1.
+
+Per ciascuna rampa e per ciascun generatore Classic e Arachne sono state provate 20 configurazioni. Due sono controlli globali, quattro usano intervalli Z anche combinati con un volume, le altre 14 coprono tutto il pezzo, una metà, due metà adiacenti o un singolo strato. Le varianti includono le quote minime di 0,025 e 0,05 mm, la soglia angolare di 0° e 35° e la direzione di riempimento fissa o alternata.
+
+| Misura sui percorsi simulati | Risultato |
+|---|---:|
+| Combinazioni con lo stesso numero di strati e gli stessi strati a quota variabile per parete esterna e superficie superiore | 80/80 |
+| Strati complessivi | 1.360 |
+| Scarto assoluto mediano sul filamento | 0,000145% |
+| Scarto assoluto massimo sul filamento | 0,01924% |
+| Differenza massima sulla lunghezza della parete esterna a quota variabile | 0,0005 mm |
+| Differenza massima sulla lunghezza della superficie superiore a quota variabile | 0,0035 mm |
+| Differenza massima fra i picchi di scostamento verticale della superficie superiore | 0,0107 mm |
+
+Un segmento viene contato se almeno un estremo si discosta di oltre 0,0005 mm dalla quota nominale. Sulla prima rampa, coprendo metà pezzo a densità uniforme, nessuna parete segue il profilo Z. Al 15% di densità nella metà attiva lo seguono quattro strati di parete e nessuna superficie superiore. Con due metà attive si ottengono quattro strati di parete e cinque di superficie superiore. Il confronto delle quote massime non garantisce la coincidenza di tutti i punti intermedi.
+
+Il controllo senza ZAA sulla rampa dolce ha evidenziato un appoggio mancante sotto la parete successiva. Il singolo strato superiore sopra una cavità ora si estende sotto la parete anche con sezioni piane. Lo scarto sul filamento scende dal 6,843% allo 0,00027% in Classic e allo 0,00025% in Arachne.
+
+La simulazione è ripetuta a uno e quattro thread e dopo il salvataggio e la riapertura del 3MF. Le [prove del motore](../tests/contour.rs) verificano anche le quote non valide e l’equivalenza fra modifica sull’intero pezzo e profilo generale. Per la quota comune, l’eredità fra volumi sovrapposti viene stimata dai rispettivi ingombri prima della sezione. Due forme concave con ingombri sovrapposti ma senza intersezione reale possono quindi far scegliere una quota più bassa del necessario. Le prove non verificano il passaggio fisico dell’ugello sopra i percorsi.
+
+### Nervature sottili e rampe
+
+Il [generatore delle pareti](../src/walls.rs) riconosce le [nervature rettilinee](../src/walls/branch.rs) con estremità libera o fra due corpi rettangolari. Misura l’apertura sulle spalle della nervatura anche quando la sezione è ruotata. Con Arachne una linea singola può raccordarsi al pilastro anche quando la larghezza minima stampabile supera l’apertura. Quando due linee coprono l’intero spessore, il motore sposta i loro assi e adatta il flusso lungo il raccordo. Le passate successive continuano nei corpi rettangolari. Le nervature oblique rispetto ai corpi, troppo corte o con larghezza variabile seguono gli algoritmi generali.
+
+Sulla [mensola di esempio](../README.md#correzione-degli-sbalzi-per-volume) al quarto strato Arachne usa una linea da circa 0,383 mm. Al quinto passa a due linee da circa 0,430 mm. Prima della modifica erano larghe 0,400 mm e rimaneva una terza linea centrale. Con Classic gli interstizi agli strati 5 e 7 misurano 10,287 e 10,858 mm in entrambi i programmi. Impostando in RustSlicer il filtro sulla lunghezza minima a 14 mm si eliminano entrambi.
+
+**Prova indipendente.** Una sezione a T con nervatura lunga 11 mm, 34 spessori da 0,20 a 2,30 mm, rotazioni di 0° e 33°, due pareti e cinque strati da 0,20 mm. La verifica della parete esterna usa le stesse quattro soglie delle rampe. Il confronto dei tipi di percorso riguarda tutte le estrusioni presenti per strato, senza vincoli sul loro ordine.
+
+| Generatore | Parete esterna prima | Parete esterna adesso | Strati con gli stessi tipi di percorso prima | Adesso |
+|---|---:|---:|---:|---:|
+| Classic | 67/68 | 68/68 | 190/340 | 340/340 |
+| Arachne | 41/68 | 68/68 | 330/340 | 340/340 |
+
+Lo scarto assoluto mediano sul filamento totale scende da 0,670% a 0,0345%. In Classic sulla nervatura da 0,40 mm ruotata di 33° scompaiono due passate coincidenti e lo scarto scende dal 35,33% a meno dello 0,001%. In 11 casi Arachne lo scarto aumenta, al massimo di 0,216 punti percentuali. Un solo caso supera l’1% sul totale. Sulla nervatura da 1,32 mm a 33° lo scarto rimane all’1,118%. Nel raccordo della parete interna RustSlicer aggiunge un breve percorso chiuso. Sui cinque strati la parete interna usa 5,967 mm di filamento contro 5,834 mm e il riempimento rado 1,901 mm contro 1,868 mm.
+
+**Regressioni.** Al momento della modifica delle nervature erano identici i 262 G-code di RustSlicer sulle [lamature e sui rinforzi](#lamature-e-perimetri-extra-per-volume) e altri 1.815 campioni delle tre serie sulle giunzioni a T, sulle biforcazioni e sulle estremità. Restano entro le rispettive soglie anche i 62 casi globali sui perimetri e le 74 prove sui supporti della [serie estesa](../scripts/conical_benchmark.py). Su questi ultimi coincidono gli strati di supporto e di interfaccia. Lo scarto massimo del filamento delle due funzioni è 9,44%.
+
+**Tempi.** Su 24 configurazioni dei due pezzi la mediana della preparazione in memoria in Rust è 3,397 ms con un thread. Per ciascuna configurazione sono state eseguite tre serie di cinque preparazioni. Alternando i comandi completi, dopo un avvio di riscaldamento e cinque ripetizioni per configurazione, la mediana dei tempi mediani è 7,291 ms per la simulazione Rust con un thread (6,965 ms prima della modifica) e 197,979 ms per OrcaSlicer con il parallelismo predefinito. Il confronto include l’avvio e operazioni di uscita diverse. Non misura il rapporto di velocità tra i soli motori.
+
+### Pieno diagonale attorno ai fori
+
+Con il [modello della lamatura quadrata](../fixtures/square-counterbore.stl), usa il [profilo di esempio](../examples/counterbore.json) e imposta `solid_infill_direction` a 45°. Dal secondo al sesto strato il pieno segue i due lati di ciascun angolo stretto. Dove la sezione si allarga, il motore mantiene le diagonali più lunghe. Disattivando `detect_narrow_internal_solid_infill` si vedono solo le passate rettilinee con i raccordi.
+
+Il [calcolo](../src/toolpath/narrow/frame_rows.rs) esamina le corde alla distanza nominale delle linee prima di adattare il passo. In una cornice rettangolare uniforme con diagonali a 45° rispetto ai lati, riconosce le serie di almeno sei passate inferiori a 4 mm sui due lati del foro. I percorsi concentrici restano nella zona senza sovrapposizione con le pareti. Il riempimento rettilineo conserva mezzo passo di contatto con le zone concentriche. Le piccole regioni triangolari alle estremità possono contenere un anello o una singola linea attorno al centro del cerchio inscritto.
+
+Il calcolo usa lo spessore residuo per scegliere fra una coppia di linee e una linea centrale. Se la linea centrale si allarga molto sul raccordo interno, il motore prova a sostituirla con un anello e arretra le due estremità per evitare di depositare materiale due volte. In Arachne la forma del raccordo segue l’ultima parete quando il motore riconosce i punti di tangenza.
+
+La suddivisione si applica al pieno interno al 100% di una sezione continua con un solo foro e con un motivo a linee. Il limite di ricerca è 512 righe nella direzione di scansione. Restano ai percorsi generali le regioni parziali, le inclinazioni diverse da 45° rispetto ai lati e le forme con più fori. Le verifiche misurano il G-code simulato e non includono stampe fisiche.
+
+**Lamature.** Nuova esecuzione delle [148 prove con modificatori e intervalli Z](#lamature-e-perimetri-extra-per-volume) contro OrcaSlicer 2.5.4. Sulle 74 lamature quadrate lo scarto assoluto mediano del filamento totale scende dal 2,906% allo 0,345%. Lo scarto sul solo pieno interno migliora in tutti i 74 casi e la mediana scende dal 5,227% allo 0,349%. Nelle 74 prove sul foro a 48 lati la mediana sul pezzo intero rimane all’1,603%. I numeri delle passate di ponte, gli attraversamenti e il filamento dei ponti esterni restano invariati rispetto alla versione precedente.
+
+Nel caso quadrato con ponte parziale a 90°, modificatore sul tetto della cavità e pareti Arachne, il filamento del pieno interno passa da 96,531 a 92,022 mm. OrcaSlicer usa 91,399 mm. Lo scarto scende da 5,132 a 0,623 mm. Le differenze di segno opposto tra gli strati si compensano in parte.
+
+| Strato | Rust prima, mm | Rust adesso, mm | OrcaSlicer, mm |
+|---|---:|---:|---:|
+| 2, 4 e 6, ciascuno | 10,779 | 10,028 | 10,062 |
+| 3 e 5, ciascuno | 10,779 | 10,004 | 10,060 |
+| 7, accanto al ponte | 9,760 | 9,760 | 8,862 |
+| 8 e 9, ciascuno | 16,439 | 16,085 | 16,115 |
+
+**Eccezione precedente.** Prima della [correzione dei ponti interni](#ponti-interni-sopra-le-lamature), con la membrana sacrificale e metà della sezione più densa lo scarto totale in Arachne era salito dallo 0,055% all’1,311%. All’ottavo strato mancava un ponte interno da 8,319 mm di filamento. Prima il pieno in eccesso mascherava quasi del tutto la differenza sul pezzo intero. Le altre 73 configurazioni quadrate restano entro l’1% di scarto totale.
+
+**Prova indipendente.** Le 198 cornici hanno lato esterno di 16, 20 o 25 mm, 11 spessori da 3,15 a 5,25 mm, due pareti e cinque strati da 0,20 mm. La rotazione del pezzo e delle passate varia insieme a 0°, 30° e 90° per mantenere l’inclinazione relativa di 45°. Il confronto misura lo scarto assoluto rispetto a OrcaSlicer e distingue il consumo dell’intero pezzo da quello del solo pieno interno.
+
+| Misura | Mediana prima | Mediana adesso | Massimo adesso | Entro l’1% adesso |
+|---|---:|---:|---:|---:|
+| Totale Classic | 4,604% | 0,487% | 0,936% | 99/99 |
+| Totale Arachne | 4,686% | 0,576% | 1,039% | 94/99 |
+| Pieno interno Classic | 7,202% | 0,732% | 1,597% | 76/99 |
+| Pieno interno Arachne | 7,256% | 0,875% | 1,624% | 66/99 |
+
+Migliorano entrambe le misure in tutte le configurazioni. Le cinque eccezioni sul totale riguardano il lato da 16 mm con Arachne. I tipi di percorso presenti coincidono su tutti i 990 strati e il G-code di RustSlicer rimane identico con uno e quattro thread. I segmenti di estrusione del pieno interno scendono da 247.450 a 150.378 contro 149.816 in OrcaSlicer. Questo conteggio dipende anche dalla discretizzazione delle curve.
+
+**Ingombro.** Per ciascun segmento del pieno interno riportiamo il percorso negli assi della cornice e calcoliamo la distanza dal bordo esterno e dal foro. Per il foro consideriamo gli estremi e ogni intersezione del segmento con le due diagonali. Sottraendo metà della larghezza del cordone resta un margine minimo di 0,423 mm rispetto ai bordi nominali. Prima della [correzione dei raccordi](#larghezza-del-pieno-nei-raccordi) la larghezza locale arrivava a 0,800 mm in 15 prove, mentre il massimo di OrcaSlicer sull’intera serie è 0,645 mm. Il controllo esclude attraversamenti del foro nelle simulazioni. Non misura la copertura fra le linee o la qualità di stampa dei raccordi.
+
+**Regressioni.** Identiche alla versione precedente le 826 simulazioni sulle serie di fori poligonali, intervalli Z, pieni stretti su pareti inclinate, rampe, nervature e rinforzi degli sbalzi. La [serie globale sulle lamature](../scripts/counterbore_benchmark.py) mantiene gli stessi esiti nelle prove di base (32/32), estese (192/208) e di direzione (153/168). Nella serie di direzione cambiano i consumi di quattro configurazioni con lamatura quadrata a 45°. Gli scarti sul filamento totale passano dall’intervallo 2,948–3,112% a 0,067–0,622%.
+
+**Tempi.** Su 12 configurazioni di lamature e 12 cornici la mediana della preparazione in memoria in Rust è 6,464 ms con un thread. Per ogni configurazione sono state eseguite tre serie di cinque preparazioni. Alternando i comandi completi, con un avvio di riscaldamento e cinque ripetizioni per configurazione, la mediana dei tempi mediani è 9,836 ms per la simulazione Rust con un thread (4,989 ms prima della modifica) e 193,095 ms per OrcaSlicer con il parallelismo predefinito. Il confronto include l’avvio e operazioni di uscita diverse. Non misura il rapporto di velocità tra i soli motori.
+
+### Ponti interni sopra le lamature
+
+Sul modello quadrato da 16 mm con lamatura da 8 mm e foro passante da 3 mm, usa due perimetri e tre strati inferiori e superiori da 0,2 mm. Imposta il riempimento rettilineo al 15% con direzione a 45° e `minimum_sparse_infill_area` a zero. Disattiva la correzione globale della lamatura. Un modificatore che copre tutta la metà anteriore porta la densità al 100% e seleziona la membrana sacrificale. Al settimo strato il gradino contiene un ponte esterno. All’ottavo strato in Arachne un ponte interno attraversa il riempimento sparso posteriore e si appoggia sulla zona densa. In Classic resta il pieno normale.
+
+Il motore adatta il contorno agli angoli dell’ultima parete prima di dividere le due densità. Conserva direttamente la zona sparsa ottenuta dal taglio. Una seconda sottrazione poteva trasformare una differenza di pochi nanometri lungo il bordo in un tratto di ponte di diversi millimetri. Sul gradino la sovrapposizione ignora questi residui entro due milionesimi di millimetro. Quando l’espansione della cavità cancella il raccordo Arachne, il controllo dello spazio verifica anche la distanza netta di tre passi sul contorno originale, tenendo conto dei pieni sottostanti. Per lo strato successivo ripristina il foro passante prima di limitare il ponte e il suo appoggio.
+
+| Misura in Arachne con membrana | Prima | Adesso | OrcaSlicer 2.5.4 |
+|---|---:|---:|---:|
+| Pieno interno al settimo strato, mm di filamento | 4,585 | 5,384 | 5,120 |
+| Ponte interno all’ottavo, mm di percorso | 0 | 158,637 | 159,233 |
+| Ponte interno all’ottavo, mm di filamento | 0 | 8,288 | 8,319 |
+| Pieno interno all’ottavo, mm di filamento | 16,085 | 10,368 | 10,132 |
+| Scarto assoluto sul filamento totale | 1,311% | 0,671% | — |
+
+Con ponte parziale il percorso interno passa da 121,680 a 160,805 mm contro 161,654 mm nel riferimento. Lo scarto sul filamento totale sale dallo 0,676% allo 0,690%. I consumi di ponte e pieno sono più vicini al riferimento e si compensano meno sul totale.
+
+**Serie di controllo.** Nelle 148 prove sulle lamature coincidono i tipi di percorso di tutti i 1.480 strati e resta invariato il filamento dei ponti esterni rispetto alla versione precedente. In 140 casi il G-code di RustSlicer rimane identico. Tutte le 74 configurazioni quadrate sono entro l’1% di scarto sul filamento totale. Sulle 74 a 48 lati la mediana sale dall’1,603% all’1,610%.
+
+**Soglia di attivazione.** La seconda serie confronta 11 semilati della lamatura da 3,45 a 4,35 mm, sei tagli di densità e due generatori di pareti. Il modificatore copre la parte anteriore o quella posteriore fino a una linea centrale o spostata di 2 mm. I G-code di RustSlicer coincidono dopo il salvataggio e la riapertura del 3MF e con uno e quattro thread.
+
+| Misura su 132 configurazioni | Prima | Adesso |
+|---|---:|---:|
+| Decisione sul ponte uguale al riferimento | 102 | 124 |
+| Ponti mancanti | 30 | 0 |
+| Ponti in più | 0 | 8 |
+| Scarto assoluto mediano sul filamento | 0,684% | 0,604% |
+| Scarto massimo sul filamento | 2,104% | 2,826% |
+| Entro l’1% sul filamento | 99 | 118 |
+
+Nelle 42 prove con il ponte in entrambi i motori la mediana dello scarto sul filamento del ponte è 0,191%. Il margine minimo del cordone di ponte interno dal foro passante e dal bordo esterno è 0,526 mm. I controlli considerano anche gli attraversamenti delle diagonali e sottraggono metà larghezza del cordone. Restano sei ponti in più con la parte posteriore densa e semilato di 3,95 o 4 mm, altri due con semilato di 4,05 mm e zona densa più piccola. Sono tutti casi Arachne. Le simulazioni non misurano il cedimento del filamento in stampa.
+
+**Regressioni.** Identiche le 1.024 simulazioni precedenti su fori poligonali, intervalli Z, pieni stretti, rampe, nervature, rinforzi degli sbalzi e cornici quadrate.
+
+**Tempi.** Su 24 configurazioni con taglio centrale, la mediana delle preparazioni in memoria di RustSlicer con un thread è 4,464 ms. Per ogni configurazione sono state eseguite tre serie da cinque preparazioni. Alternando i comandi completi con un avvio di riscaldamento e cinque ripetizioni, la mediana dei tempi mediani è 8,407 ms per RustSlicer (prima 7,842 ms) e 201,340 ms per OrcaSlicer. I comandi comprendono l’avvio e operazioni di uscita diverse. OrcaSlicer usa il parallelismo predefinito. Il confronto non isola le prestazioni dei soli motori.
+
+### Larghezza del pieno nei raccordi
+
+Con il rilevamento dei pieni stretti attivo, una sola passata centrale sul rettilineo può diventare due o tre passate nella curva fra due lati di un foro quadrato. In precedenza, il ritaglio di un braccio poteva produrre due segmenti consecutivi con un estremo in comune. Il conteggio di tre bracci impediva la suddivisione e lasciava un’estrusione larga fino a 0,800 mm.
+
+Ora il motore riunisce i tratti che condividono un estremo in cui si incontrano solo due linee. Se il raccordo della parete è noto, calcola direttamente lo spazio disponibile negli assi del pezzo. Le soglie per il cambio del numero di passate si applicano al passo fra i centri. Quando lo spazio permette una terza passata, i due rami tornano al passo nominale e la passata centrale occupa lo spazio residuo. Il [test sulle cornici](../tests/surfaces.rs) verifica cinque spessori, tre rotazioni e tutti e cinque gli strati.
+
+**Confronto con OrcaSlicer 2.5.4.** Abbiamo ripetuto le [198 simulazioni del pieno diagonale](#pieno-diagonale-attorno-ai-fori). La tabella riporta la larghezza massima del pieno interno in millimetri. Ogni riga comprende nove configurazioni Arachne, con tre dimensioni esterne e rotazioni di 0°, 30° e 90°.
+
+| Spessore della cornice | Rust prima | Rust adesso | OrcaSlicer |
+|---|---:|---:|---:|
+| 4,0 mm | 0,800 | 0,550 | 0,579 |
+| 4,1 mm | 0,800 | 0,537 | 0,579 |
+| 4,2 mm | 0,675 | 0,586 | 0,595 |
+
+Sulle 99 configurazioni Arachne la media degli scarti assoluti fra le larghezze massime scende da 0,073 a 0,030 mm. Il G-code cambia in 36 casi. Lo scarto sul filamento totale cala in 18 e cresce in 18. Nei 36 casi la mediana passa dallo 0,252% allo 0,151%. Tutti i 99 G-code Classic restano identici, compresi i nove con il picco di 0,704 mm a spessore 3,55 mm. Su tutta la serie restano 193 casi su 198 entro l’1% di scarto sul filamento totale. Il margine minimo del pieno interno rispetto ai bordi nominali, sottratta la metà della larghezza del cordone, resta di 0,423 mm.
+
+**Copertura simulata.** Nei 36 casi modificati campioniamo i due raccordi interessati su ciascuno dei primi due strati. In ogni angolo misuriamo un quadrato di lato 2,8 mm dal vertice del foro verso l’esterno, sugli assi della cornice. La griglia ha passo di 0,01 mm. Un punto risulta coperto se la distanza da almeno un segmento di parete o pieno interno è al massimo metà della sua larghezza. La tabella riporta l’area scoperta media per angolo in mm².
+
+| Spessore | Rust prima | Rust adesso | OrcaSlicer |
+|---|---:|---:|---:|
+| 3,35 mm | 0,0270 | 0,0308 | 0,0036 |
+| 4,0 mm | 0,0671 | 0,0376 | 0,0744 |
+| 4,1 mm | 0,0850 | 0,0609 | 0,0629 |
+| 4,2 mm | 0,0574 | 0,1101 | 0,1201 |
+
+La massima distanza di un punto scoperto dal bordo di un cordone scende da 0,155 a 0,097 mm. In OrcaSlicer è 0,097 mm. In media l’area scoperta sale da 0,0591 a 0,0599 mm² contro 0,0653 mm² nel riferimento. Il caso da 3,35 mm resta lontano dal riferimento. La misura geometrica non rileva sovraestrusione, deformazioni del filamento o resistenza in stampa.
+
+**Spessori vicini alla soglia.** Su una cornice da 16 mm con Arachne abbiamo variato lo spessore da 3,90 a 4,30 mm a passi di 0,01 mm e ruotato il pezzo e il riempimento insieme di 0° e 33°. In 41 delle 82 simulazioni la larghezza massima del pieno superava 0,65 mm. Ora il massimo è 0,648 mm contro 0,655 mm nel riferimento. Lo scarto medio assoluto fra i massimi di ciascuna coppia di G-code Rust e OrcaSlicer scende da 0,090 a 0,032 mm. Fra i due orientamenti il massimo di Rust varia al più di 0,000001 mm alla precisione esportata.
+
+Sulla stessa serie lo scarto mediano assoluto sul filamento totale scende dallo 0,347% allo 0,234%. Rimangono 20 configurazioni oltre l’1%, con un massimo dell’1,254%. Lo scarto mediano sul filamento del pieno interno scende dallo 0,531% allo 0,360%. I tipi di percorso per strato coincidono in entrambe le serie. Nelle due serie le simulazioni di Rust con uno e quattro thread producono G-code identici.
+
+**Regressioni.** Identici gli 826 G-code su fori poligonali, intervalli Z, pieni stretti su pareti inclinate, rampe, nervature e rinforzi degli sbalzi. Ricalcolate le [due serie sulle lamature](#ponti-interni-sopra-le-lamature). Cambiano 37 G-code su 148 nella prima serie e 24 su 132 nella seconda. Restano invariati i tipi di percorso per strato e il filamento dei ponti interni ed esterni. Lo scarto assoluto mediano sul filamento totale sale rispettivamente dallo 0,834% allo 0,842% e dallo 0,604% allo 0,608%. Nella seconda serie restano otto ponti aggiuntivi e lo scarto massimo sale dal 2,826% al 2,843%.
+
+**Tempi.** Per ciascun generatore abbiamo provato due lati esterni (16 e 20 mm), tre spessori (4,0, 4,1 e 4,2 mm) e due rotazioni (0° e 30°). La mediana dei tempi mediani del comando completo in Arachne scende da 11,911 a 6,604 ms. In Classic sale da 5,675 a 6,077 ms. Su tutte e 24 le configurazioni passa da 9,100 a 6,446 ms. Il comando di OrcaSlicer impiega 186,572 ms. I comandi eseguono operazioni di uscita diverse e includono l’avvio. Abbiamo alternato i comandi dopo un giro di riscaldamento e misurato cinque ripetizioni. Rust usa un thread e OrcaSlicer il parallelismo predefinito. In memoria il solo calcolo di Rust richiede 2,326 ms in mediana su tre serie da cinque preparazioni per configurazione.
+
+### Bambu Lab A1 per FDM
+
+Il [catalogo integrato](parity.md#preset-per-bambu-lab-a1) include quattro ugelli, 29 processi e 144 filamenti distinti. Abbiamo verificato le 2.182 combinazioni di ugello, processo e filamento dichiarate compatibili nei file BBL di OrcaSlicer 2.5.4. Il comando `preset_check` di RustSlicer restituisce gli stessi dati con la libreria integrata e con il catalogo esterno. Tutti gli abbinamenti passano il controllo dei preset. A seconda della combinazione rimangono 79 o 80 chiavi senza effetto sulla simulazione, compresi metadati e istruzioni macchina.
+
+**Piatto e quota finale.** La prima selezione della A1 usa il piatto PEI testurizzato indicato dal modello. Con Bambu PLA Basic il primo strato passa da 35 °C del Cool Plate a 65 °C. La scelta esplicita di `curr_bed_type` prevale. I processi di sistema privi di `precise_z_height` ereditano il valore 0 di [PrintConfig.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintConfig.cpp#L4437-L4444). Per un pezzo alto 2 mm con passo di 0,30 mm, l’ultima deposizione è quindi a 2,10 mm. Un’impostazione esplicita nel progetto o negli antenati del processo si conserva. Il comportamento dei profili parziali caricati direttamente resta invariato.
+
+**Confronto fra motori.** Le prove usano i 29 processi A1 con il rispettivo PLA Basic su quattro STL del progetto. Per OrcaSlicer abbiamo risolto gli antenati e le inclusioni dei JSON di macchina, processo e filamento, poi eseguito la CLI 2.5.4 con `--load-settings`, `--load-filaments` e `--curr-bed-type="Textured PEI Plate"`. Per RustSlicer abbiamo usato `--bambu-a1`, `--center-on-bed`, `--printer-variant` e `--print-settings-id`. Tutti i G-code di RustSlicer sono identici con uno e quattro thread. Sul cubo coincidono anche con il caricamento esterno di BBL.json.
+
+Confrontiamo il filamento dei movimenti di deposizione XY del modello, sommando le estrusioni positive relative. Sono esclusi avvio, spurgo iniziale, retrazioni, recuperi sul posto, timelapse e fine lavoro. Il confronto non misura il consumo totale della macchina. Le quote si riferiscono alla prima deposizione di ogni strato. Per i tipi di percorso confrontiamo gli insiemi presenti in ciascuno strato.
+
+Sul cubo da 8 × 8 × 2 mm, prima di correggere il passo finale coincidevano tutte le quote in 8 profili su 29. Ora coincidono in 29 su 29. Lo scarto mediano assoluto sul filamento del modello scende dall’1,689% allo 0,012% e il massimo dall’8,543% allo 0,847%. Con il profilo Standard da 0,20 mm e ugello da 0,4 mm RustSlicer usa 48,568 mm contro 48,567 mm di OrcaSlicer.
+
+| Modello | Strati con gli stessi tipi di percorso | Scarto mediano | Scarto massimo | Entro l’1% |
+|---|---:|---:|---:|---:|
+| Cubo | 395/395 | 0,012% | 0,847% | 29/29 |
+| Cornice con foro | 395/395 | 0,043% | 0,183% | 29/29 |
+| Staffa | 395/395 | 0,100% | 0,780% | 29/29 |
+| Pareti inclinate | 796/796 | 0,030% | 0,658% | 29/29 |
+| Totale | 1.981/1.981 | 0,031% | 0,847% | 116/116 |
+
+Tutte le 1.981 quote coincidono. I risultati riguardano il filamento del modello e i tipi di percorso per strato. Le sequenze di movimenti, le cuciture e le velocità possono differire. Le prove successive documentano l’effetto di ciascuna modifica rispetto alla versione immediatamente precedente.
+
+#### Pieno diagonale sui rettangoli della A1
+
+Il [calcolo degli angoli](../src/toolpath/narrow/frame_rows.rs) separa due punte triangolari dalle passate centrali quando è attivo `detect_narrow_internal_solid_infill`. Il [test di regressione](../tests/surfaces.rs) verifica entrambe le direzioni del pieno. Per l’ugello da 0,8 mm controlla il rilevamento disattivato, la giunzione del 10% e quella del 100% che esaurisce le punte più corte. Per l’ugello da 0,2 mm controlla otto percorsi per strato, con più anelli per punta.
+
+Nel cubo standard con ugello da 0,8 mm e processo Draft da 0,48 mm, le sette diagonali centrali conservano la larghezza di 0,82 mm. Prima il percorso continuo richiedeva 0,895 mm. Il filamento complessivo del modello passa da 46,872 a 46,292 mm contro 46,291 mm di OrcaSlicer. Lo scarto scende dall’1,256% allo 0,003%. Nella serie dei 116 casi cambiano 24 cubi e 28 pezzi inclinati. Il solo pieno interno non peggiora in nessun caso. Su cinque pezzi inclinati il totale peggiora fino a 0,098 punti percentuali perché uno scarto su altri percorsi era compensato da quello sul pieno.
+
+La serie parametrica usa prismi alti 2 mm, larghi da 7,6 a 12,2 mm a passi di 0,2 mm. Per ciascuna larghezza si prova una base quadrata e un rettangolo più lungo di 3 mm. Il processo Fine da 0,06 mm usa l’ugello da 0,2 mm, Standard da 0,20 mm quello da 0,4 mm, Extra Draft da 0,42 mm quello da 0,6 mm. Si provano anche Draft da 0,48 mm ed Extra Draft da 0,56 mm con ugello da 0,8 mm. Gli STL sono centrati sul piatto, con disposizione e orientamento automatici disattivati nella CLI di OrcaSlicer.
+
+| Misura sui 240 prismi | Prima | Dopo |
+|---|---:|---:|
+| Scarto mediano sul filamento totale | 0,232% | 0,007% |
+| Scarto mediano sul solo pieno interno | 0,672% | 0,014% |
+| Casi entro l’1% sul totale | 235 | 238 |
+| Casi entro l’1% sul solo pieno interno | 149 | 215 |
+| Stesso numero di percorsi di pieno al secondo strato | 0 | 172 |
+| Lunghezza del segmento maggiore del pieno al secondo strato entro 0,002 mm | 117 | 214 |
+
+Il confronto conta i tratti di deposizione consecutivi separati da spostamenti. Il pieno interno migliora o rimane invariato in tutti i casi. Sul totale 16 pezzi peggiorano fino a 0,292 punti percentuali. Restano sopra l’1% due prismi quadrati con ugello da 0,8 mm e G-code invariato, quello di lato 9 mm con passo di 0,48 mm e quello di lato 7,8 mm con passo di 0,56 mm.
+
+La serie separata di [strati pieni aggiuntivi](../scripts/solid_layer_benchmark.py) supera le soglie in 40 prove di base su 40 e su 29 dei 30 casi con altri modelli. Il tubo con schema `3,7#2,12` conserva lo stesso G-code della versione precedente. Lo scarto dell’1,105% in questa prova è la somma degli scarti assoluti per strato e tipo di riempimento, divisa per il filamento dei riempimenti di riferimento. Le quote dei ponti e i tipi di riempimento coincidono in tutti i 70 casi.
+
+**Prestazioni.** Per ciascuno dei cinque profili abbiamo alternato le due versioni release di `inspect` su `cube.stl`, con un thread, tre lanci di riscaldamento e 30 coppie misurate. Su 150 misure per versione il tempo mediano del comando completo passa da 14,67 a 15,40 ms. Il tempo medio passa da 18,30 a 18,37 ms. Le misure includono caricamento dei preset e generazione del G-code.
+
+#### Gusci inclinati della A1
+
+Il [calcolo del rinforzo](../src/toolpath/internal.rs) confronta le superfici di riempimento di entrambi gli strati con la rispettiva sovrapposizione alle pareti. Con il profilo Extra Draft da 0,42 mm, il rientro di due strati sul modello `fixtures/slope.stl` vale 0,420 mm. Sottraendo la sovrapposizione del solo strato superiore restavano circa 0,341 mm, meno della soglia di 0,362 mm. Con il confronto simmetrico il filtro conserva il pieno accanto al riempimento sparso a 1,56, 1,98 e 2,40 mm. Scompare anche una passata sparsa in eccesso prima del primo ponte interno. Il [test di regressione](../tests/surfaces.rs) verifica il consumo per ciascuno dei due tipi di percorso in ogni strato misto dei due profili Extra Draft.
+
+| Ugello e altezza | Filamento OrcaSlicer | Rust prima | Rust dopo | Scarto prima | Scarto dopo |
+|---|---:|---:|---:|---:|---:|
+| 0,6 e 0,42 mm | 141,645 mm | 137,748 mm | 141,932 mm | 2,751% | 0,203% |
+| 0,8 e 0,56 mm | 149,551 mm | 154,860 mm | 150,406 mm | 3,550% | 0,572% |
+
+Negli altri 114 casi il filamento complessivo resta invariato a sei decimali. Due di questi casi presentano differenze di arrotondamento nelle coordinate. Per gli altri 112 il G-code è identico byte per byte.
+
+La prova parametrica usa tronchi di piramide quadrata alti 4 mm con base di 12 mm. Ogni lato rientra da 1 a 2,5 mm a passi di 0,1 mm. Incrociamo questi 16 modelli con sovrapposizioni di 0%, 10%, 15% e 30% e con tre processi A1, Standard da 0,20 mm su ugello da 0,4 mm e i due Extra Draft della tabella. I modelli sono centrati sul piatto, con disposizione e orientamento automatici disattivati in OrcaSlicer.
+
+| Misura | Prima | Dopo |
+|---|---:|---:|
+| Strati con gli stessi tipi di percorso | 2.208/2.368 | 2.368/2.368 |
+| Modelli entro l’1% sul filamento | 154/192 | 190/192 |
+| Scarto mediano sul filamento | 0,344% | 0,277% |
+| Scarto massimo sul filamento | 6,001% | 1,178% |
+| Scarto massimo sul solo pieno interno | 24,522% | 2,599% |
+
+Nessun caso peggiora sul totale. Sul solo pieno interno cinque casi con ugello da 0,8 mm peggiorano al massimo di 0,034 punti percentuali. I due casi ancora sopra l’1% sul totale hanno rientro di 1,1 mm, ugello da 0,8 mm e sovrapposizione del 10% o del 15%. Entrambi mantengono il G-code precedente, come tutti i 48 casi con sovrapposizione nulla.
+
+Anche le due serie di [vertical_shell_benchmark.py](../scripts/vertical_shell_benchmark.py) superano le soglie in 80 configurazioni di pendenza e 48 prove su altri modelli. Tutte le 2.400 estremità misurate delle righe sparse distano meno di 0,001 mm dal riferimento.
+
+**Prestazioni.** Per ciascuno dei tre profili abbiamo alternato le due versioni release di `inspect` sulla stessa `slope.stl`, con un thread, tre lanci di riscaldamento e 30 coppie misurate. Su 90 tempi per versione la mediana del comando completo passa da 16,02 a 16,22 ms. Questa misura comprende il caricamento dei preset e la generazione del G-code. Non misura il tempo di stampa.
+
+#### Pieno interno sulle staffe a L
+
+Con il [rilevamento dei tratti brevi](../src/toolpath/narrow/elbow.rs) attivo, cinque dei 29 processi cambiano percorso su `fixtures/bracket.stl`. Il G-code degli altri 111 casi della serie A1 resta identico byte per byte. Sulla staffa i cinque profili da 0,6 mm aggiungevano da 1,232 a 1,733 mm di filamento nel pieno interno rispetto a OrcaSlicer. Ora usano da 0,024 a 0,090 mm in meno. Sul pezzo completo lo scarto massimo fra questi cinque processi passa dall’1,822% allo 0,105%.
+
+La seconda prova usa 156 staffe alte 2 mm. Per ciascuno dei processi Fine da 0,18 mm, Standard da 0,30 mm ed Extra Draft da 0,42 mm si varia la larghezza dei due bracci da 4,65 a 5,25 mm con incrementi di 0,05 mm. Gli ingombri prima della rotazione sono 14 × 14 mm a 0° e 33°, 18 × 14 mm a 90° e 165°. Il centro del rettangolo di ingombro dopo la rotazione coincide con il centro del piatto. Le direzioni iniziali di riempimento sono ruotate con il pezzo, a 45° rispetto ai bracci. In OrcaSlicer si disattivano la disposizione e l’orientamento automatici con `--arrange 0 --orient 0`. La direzione del primo tratto di parete esterna lungo oltre 5 mm è stata verificata nei G-code di entrambi i motori con una tolleranza di 0,05°.
+
+| Filamento rispetto a OrcaSlicer 2.5.4 | Mediana prima | Mediana dopo | Massimo prima | Massimo dopo | Entro l’1% dopo |
+|---|---:|---:|---:|---:|---:|
+| Intero modello | 1,558% | 0,084% | 2,559% | 0,915% | 156/156 |
+| Solo pieno interno | 5,441% | 0,299% | 8,124% | 2,848% | 117/156 |
+
+Il numero di segmenti di deposizione nel pieno interno passa da 39.842 a 19.742 contro 19.810 in OrcaSlicer. La lunghezza del segmento più lungo per pezzo dista meno di 0,001 mm dal riferimento in tutti i casi. La distribuzione locale differisce ancora. Il numero di segmenti lunghi oltre 4 mm paralleli ai bracci entro 0,05° coincide in 112 casi su 156. Il test `short_diagonals_turn_into_variable_width_loops_on_a_uniform_elbow` in [surfaces.rs](../tests/surfaces.rs) verifica tre rotazioni e le due direzioni di riempimento, anche disattivando `detect_narrow_internal_solid_infill`. Queste misure descrivono percorsi simulati. La qualità della stampa reale e il tempo macchina restano da verificare.
+
+**Tempo del comando.** Sulla staffa standard abbiamo alternato le due versioni di `inspect` compilate in modalità release, con un thread, due lanci di riscaldamento e 20 coppie di misure per ognuno dei cinque processi interessati. La mediana dei 100 tempi per versione passa da 18,34 a 19,33 ms. La nuova versione risulta più rapida in 45 coppie su 100. Il tempo include avvio, caricamento dei preset e generazione del G-code. Questa prova su modelli piccoli non permette di isolare il costo del calcolo dei percorsi.
 
 ### Catalogo e regressioni
 
@@ -5254,3 +7094,2118 @@ export RAYON_NUM_THREADS=2
 python3 -B scripts/pressure_hook_benchmark.py "$orca" "$profiles" --csv pressure.csv
 python3 -B scripts/bed_load_benchmark.py "$orca" --strict --csv load.csv
 ```
+
+## Condizioni nei commenti e zone del piatto
+
+Il confronto parte da `31668ef`. Su 8.001 dichiarazioni dirette dei profili di OrcaSlicer 2.5.4, il parser ne accettava 6.846. Il commit `abc6b4f` arriva a 6.889 e le modifiche successive a 6.898. Il conteggio considera anche campi vuoti e commenti, senza risolvere l’ereditarietà. Misura l’accettazione della sintassi con estrusione relativa. Un profilo può ancora dipendere da funzioni del firmware o da dati mancanti al momento dell’esportazione.
+
+| Fase | Dichiarazioni recuperate | Sequenze confrontate |
+| --- | ---: | ---: |
+| Avvio filamento | 21 | 27 |
+| Avvio macchina | 14 | 19 |
+| Fine macchina | 11 | 7 |
+| Prima del cambio strato | 4 | 3 |
+| Dopo il cambio strato | 2 | 10 |
+| Totale | 52 | 66 |
+
+Lo [script di confronto](../scripts/conditional_hook_benchmark.py) legge 25 file originali e varia i parametri su una geometria di prova. Per i 183 eventi coincidono tutte le 720 righe, inclusi 171 comandi e 549 commenti. Il confronto ignora righe vuote e spazi ai bordi e conserva l’ordine. Le 24 prove di ventilazione cambiano temperatura e filtrazione. Una riga M106 preceduta da `;` deve rimanere inattiva anche nel ramo vero della condizione.
+
+Per Elegoo OrangeStorm Giga si incrociano tre dimensioni X (400, 810, 1.000 mm) con tre Y (400, 805, 1.000 mm). A 400 × 400 mm si riscalda solo T0. A 810 × 805 mm, dopo M140 S0, il profilo imposta 55 °C sulle zone T0, T1, T3 e T2 in quest’ordine. Le prove LH verificano QUIETMODE a 1 per `Fine Quiet` e a 0 per `Regular`. I casi re3D verificano il preriscaldamento di più ugelli. La simulazione non esegue le macro sul firmware e non pianifica percorsi simultanei.
+
+Dopo l’ereditarietà migliorano 104 preset (54 filamenti e 50 macchine), con 109 campi inattivi in meno. Rimangono importabili 11.660 preset su 12.212 e 389 abbinamenti su 470. I 73 esempi locali conservano lo stesso hash. Le 585 simulazioni su 226 preset producono 5.472 strati e 237.202 movimenti di estrusione. Cambiano solo gli script di avvio filamento in due esportazioni M3D Enabler D8500. Tutti gli 818 movimenti G0–G3 dei due file coincidono con la versione iniziale.
+
+Le prove di regressione confermano 46 sequenze di pressione e temperatura, 24 di cambio strato, 52 di avvio e fine e 90 casi sul carico del piatto. Nei 18 confronti a un estrusore la mediana dei tempi della CLI è di 3,93 ms per RustSlicer e 198,20 ms per OrcaSlicer (tre ripetizioni). Il tempo comprende l’avvio dei programmi. Per le 14 prove di parete, con una sola ripetizione, lo scarto maggiore in lunghezza è sulla pinna, 384,10 contro 384,15 mm ai decimali mostrati. Questi risultati riguardano modelli sintetici e non stimano la velocità relativa su lavori complessi.
+
+Restano 1.103 dichiarazioni inattive. Il filtro sui movimenti ne individua 1.080. Fra le altre 23 ci sono 12 stringhe Creality contenenti uno spazio tra virgolette, due riferimenti al secondo filamento, una ventola della stazione di parcheggio, tre chiamate M98, una sequenza di azzeramento assi, un nome di variabile errato, due espansioni MMU e una macro di spurgo. La classificazione per testo è approssimativa.
+
+Per ripetere la prova usa gli eseguibili release degli esempi di `31668ef` in `$previous_dir`, la CLI in `$orca`, la directory `resources/profiles` in `$profiles` e l’archivio sorgente di OrcaSlicer in `$archive`. Per la simulazione riusa le assegnazioni di partenza in `recheck.csv` e `combinations.csv`.
+
+```sh
+cargo build --release --examples --locked
+export RAYON_NUM_THREADS=2
+python3 -B scripts/hook_backlog.py "$archive" --previous "$previous_dir/preset_check" --csv backlog.csv
+python3 -B scripts/conditional_hook_benchmark.py "$orca" "$profiles" --csv conditional.csv
+python3 -B scripts/preset_assignment_report.py "$profiles" recheck.csv combinations.csv --reslice target/release/examples/inspect --csv assignments.csv --inactive inactive.csv
+python3 -B scripts/single_tool_benchmark.py "$orca" --csv single.csv --repeats 3
+python3 -B scripts/wall_benchmark.py "$orca" --repeats 1
+```
+
+## Parcheggio a fine stampa
+
+La prova parte dalla versione con condizioni nei commenti e zone del piatto. La lettura delle dichiarazioni dirette passa da 6.898 a 7.218 campi accettati su 8.001. Tutti i 320 recuperi sono in `machine_end_gcode`, che passa da 159 a 479 su 614. Il conteggio considera anche commenti e campi vuoti. Verifica la sintassi in isolamento con estrusione relativa. L’espansione effettiva può ancora fallire per valori fuori intervallo o modalità di movimento incompatibili.
+
+La [prova di parcheggio](../scripts/parking_benchmark.py) legge i profili originali di OrcaSlicer 2.5.4. Con `--previous` confronta tutte le 85 nuove dichiarazioni distinte, comprese le liste da una sola voce, e aggiunge 48 casi mirati. Le 133 sequenze tratte da 95 file coincidono su 1.151 righe, di cui 1.095 contengono comandi. Fra questi ci sono 384 movimenti G0/G1 e 15 ritorni all’origine G28. La prova conserva i commenti, ignora solo le righe vuote e gli spazi ai bordi e disattiva M73 in entrambi i programmi per evitare aggiornamenti automatici all’interno del blocco.
+
+- Sovol e Wanhao usano un cubo da 2 mm, sei altezze stampabili (2, 3, 12, 13, 80 e 250 mm) e due velocità di trasferimento. Le prove includono il limite esatto sul sollevamento e il margine di 10 mm.
+- Per Geeetech la condizione può aggiungere solo la coordinata Z alla retrazione. Per Creality e Prusa il commento può restare fuori dal ramo condizionale.
+- Creality K2 in modalità per oggetto produce G91, due movimenti separati da G90 e infine END_PRINT. In modalità per strato produce solo END_PRINT.
+- Le prove TwoTrees, Creality e Anycubic verificano le modalità di estrusione assoluta e relativa. SeeMeCNC combina sollevamento, retrazione, ripristino delle coordinate assolute e G28. DeltaMaker usa il solo ritorno all’origine seguito dallo spegnimento.
+
+Il [calcolo del tempo](../src/job/gcode/estimate.rs) applica G91 a tutti gli assi e conserva la modalità locale di E al ritorno a G90, come [GCodeProcessor.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode/GCodeProcessor.cpp#L5332). La prova confronta la durata registrata da OrcaSlicer con quella calcolata da RustSlicer leggendo lo stesso file completo. Lo scarto percentuale assoluto mediano è 0,121%, il massimo 0,160%. La stima considera G28 un movimento verso lo zero degli assi indicati. Un firmware reale può seguire una procedura diversa.
+
+Nel [controllo separato su 12 modelli](../scripts/export_benchmark.py) la mediana dello scarto assoluto è 0,061% sullo stesso G-code. Con percorsi generati indipendentemente lo scarto mediano sale al 21,8% e il massimo al 48,866%. Escludendo gli script predefiniti di avvio e fine dal riferimento, la mediana scende all’1,671% e il massimo al 25,759%. Il confronto dei blocchi di parcheggio non misura la parità dell’intero lavoro.
+
+Dopo l’ereditarietà 379 macchine hanno un campo inattivo in meno. Rimangono importabili 11.660 preset su 12.212 e 389 abbinamenti su 470. I 73 esempi locali conservano lo stesso hash. Nelle 585 simulazioni su 226 preset restano 5.472 strati e 237.202 movimenti di estrusione. Cambiano 88 esportazioni su 30 preset. I 48.854 movimenti G0–G3 originali di queste esportazioni rimangono identici e sono seguiti da 156 movimenti aggiuntivi di fine stampa.
+
+L’opzione `--sequences` dell’[analisi degli script](../scripts/hook_backlog.py) raggruppa le 783 dichiarazioni inattive secondo il tipo di campo e l’ordine approssimativo dei comandi. Rimuove commenti, argomenti ed espressioni in linea e registra il numero di dichiarazioni per produttore. Le 323 sequenze includono 213 gruppi di avvio macchina. Il filtro `linear_start` seleziona 53 gruppi (173 dichiarazioni) con G1 e un insieme ristretto di comandi. La sequenza da 30 dichiarazioni è condivisa da 11 produttori. I due gruppi successivi ne includono 25 di Geeetech e 14 di Creality. I conteggi servono a stabilire le priorità. Prima dell’attivazione vanno verificati gli argomenti, il passaggio al primo strato e lo stato dell’estrusore.
+
+Per ripetere le misure indica in `$previous_check` il percorso del binario `preset_check` della versione precedente. Usa gli stessi percorsi di OrcaSlicer e delle risorse della prova sulle zone del piatto.
+
+```sh
+cargo build --release --examples --locked
+export RAYON_NUM_THREADS=2
+python3 -B scripts/hook_backlog.py "$archive" --previous "$previous_check" --csv backlog.csv --sequences sequences.csv
+python3 -B scripts/parking_benchmark.py "$orca" "$profiles" --previous "$previous_check" --csv parking.csv
+python3 -B scripts/export_benchmark.py "$orca" --output results
+python3 -B scripts/preset_assignment_report.py "$profiles" recheck.csv combinations.csv --reslice target/release/examples/inspect --csv assignments.csv --inactive inactive.csv
+```
+
+## Spurgo prima del primo strato
+
+Lo [script di confronto](../scripts/startup_hook_benchmark.py) legge `machine_start_gcode` dai profili originali di OrcaSlicer 2.5.4. Il confronto con la versione del parcheggio finale individua 147 dichiarazioni aggiuntive, corrispondenti a 57 testi distinti. Di queste, 141 rientrano nelle 173 candidate della prova precedente. Quattro profili Flashforge aggiungono M191 alla sequenza lineare e due Anycubic usano anche M900. Il conteggio diretto passa da 155 a 302 su 720 campi di avvio macchina, senza perdite nelle altre fasi. Su 8.001 dichiarazioni complessive il parser ne riconosce 7.365. Il conteggio diretto comprende stringhe vuote e commenti e non applica l’ereditarietà.
+
+Le 82 prove confrontano ogni testo recuperato e aggiungono 25 varianti. Coincidono 1.404 righe, di cui 1.358 contengono comandi. Il confronto conserva i commenti e l’ordine e ignora le righe vuote e gli spazi ai bordi. M73 è disattivato per isolare gli script. Si contano 71 comandi G28 e 513 movimenti G0/G1, di cui 213 con parametro E. Questi ultimi comprendono anche retrazioni e ripristini.
+
+| Verifica | Casi | Risultato |
+| --- | ---: | --- |
+| Testi distinti dei profili recuperati | 57 | Stessa sequenza in tutte le prove |
+| Otto profili con estrusione del lavoro assoluta e relativa | 16 | Ripristino della modalità scelta prima del primo strato |
+| Flashforge Creator 5 Pro con limite volumetrico di 2, 12 e 24 mm³/s | 3 | Coincidono le velocità calcolate per le linee di spurgo |
+| Anycubic, CoLiDo e Kingroon a 75 e 120 mm/s | 6 | Coincidono le righe di avvio con M204 e i limiti impostati |
+
+Dopo lo script, il confronto verifica le prime istruzioni effettive su entrambi i file. In 74 casi compaiono G90, G21 e M83, negli altri 8 G90, G21, M82 e G92 E0. La modalità dello script può essere diversa da quella del lavoro. I test Rust verificano che i percorsi a partire dal primo strato e il consumo attribuito al modello restino invariati. Il calcolo della durata sullo stesso G-code completo di OrcaSlicer ha uno scarto assoluto mediano dello 0,128% e massimo dello 0,169%. Questa misura riguarda la lettura del file di riferimento, non il confronto tra due percorsi generati indipendentemente.
+
+Dopo l’ereditarietà migliorano 160 profili macchina. Restano importabili 11.660 preset su 12.212 e 389 abbinamenti su 470. I 73 esempi locali conservano lo stesso hash. Nelle 585 simulazioni su 226 preset cambiano 50 esportazioni appartenenti a 11 preset. I 204 movimenti iniziali aggiunti precedono i 27.176 movimenti G0–G3 originali, che rimangono identici nelle 50 esportazioni. Il conteggio delle estrusioni del modello inizia al primo strato per escludere lo spurgo. Si mantengono 5.472 strati e 237.202 movimenti di estrusione.
+
+Restano 636 dichiarazioni inattive in 289 sequenze approssimative. Fra le 418 di avvio macchina, 32 appartengono ancora alla selezione di 173. Le sequenze con più ritorni all’origine, comandi degli assi non previsti, archi o calibrazione del piatto richiedono ulteriori verifiche. La simulazione non aziona hardware e non controlla il passaggio fisico tra fine dello spurgo e primo punto del modello.
+
+Per ripetere la prova usa gli eseguibili release della versione precedente in `$previous_dir` e i percorsi della prova sul parcheggio.
+
+```sh
+cargo build --release --examples --locked
+export RAYON_NUM_THREADS=2
+python3 -B scripts/hook_backlog.py "$archive" --previous "$previous_dir/preset_check" --csv backlog.csv --sequences sequences.csv
+python3 -B scripts/startup_hook_benchmark.py "$orca" "$profiles" --previous "$previous_dir/preset_check" --csv priming.csv
+python3 -B scripts/preset_assignment_report.py "$profiles" recheck.csv combinations.csv --reslice target/release/examples/inspect --csv assignments.csv --inactive inactive.csv
+```
+
+### Macro di avvio dei produttori
+
+Il parser ora accetta 374 dichiarazioni di avvio macchina su 720 e 7.437 su 8.001 negli otto campi esaminati. Il guadagno deriva da sette script distinti. La prova usa il cubo da dieci strati con un filamento e confronta le righe non vuote dello script dopo la rimozione degli spazi esterni. Include i commenti, le espressioni risolte e i primi comandi effettivi dopo lo script.
+
+| Famiglia | Dichiarazioni aggiunte | Controllo |
+| --- | ---: | --- |
+| Creality K1, K2 e Hi | 36 | L’ugello selezionato e la temperatura corrispondono alla macro. M83 precede lo spurgo. Il reset finale precede il movimento in Z. |
+| Flashforge Guider4 | 12 | Attesa di piatto e ugello, modalità esplicite e linea di spurgo, con o senza selezione finale dell’utensile. |
+| RatRig V-Core 4 IDEX | 24 | Dopo G28, una sola modalità tra copia e specchio. La macro riceve temperature iniziali e successive, utensile iniziale, conteggio degli strati e limiti del primo strato. |
+
+Il [confronto di avvio](../scripts/startup_hook_benchmark.py) con OrcaSlicer 2.5.4 passa in 46 casi su 19 file, con 661 righe e 235 movimenti. In 31 casi il lavoro riprende con G90, G21 e M83, negli altri 15 con G90, G21, M82 e G92 E0. Ripetendo il confronto dalla versione precedente allo spurgo, coincidono 103 sequenze su 64 file, con 1.629 righe e 594 movimenti. Sullo stesso G-code di riferimento lo scarto assoluto mediano di durata è dello 0,140% e il massimo dello 0,183%. Nella prova separata su 12 esportazioni generate indipendentemente lo scarto assoluto mediano è ancora del 21,8%.
+
+Per confrontare l’intestazione della K2, la prova legge l’ora locale dall’output di OrcaSlicer e imposta gli stessi campi tramite `SOURCE_DATE_EPOCH` in UTC nel processo Rust. L’intera riga deve coincidere. Una prova separata su inizio e fine lavoro verifica i secondi Unix 0, 951782400, 1704164645 e 2147483648, inclusi il 29 febbraio 2000 e i campi numerici senza zeri iniziali.
+
+Nel catalogo risolto migliorano 34 macchine Creality e 12 Flashforge. Restano importabili direttamente 11.660 preset su 12.212 e 389 abbinamenti su 470. Le 24 macchine RatRig richiedono ancora la selezione esplicita di un solo estrusore. Le 585 simulazioni su 226 preset conservano 5.472 strati e 237.202 estrusioni. Cambiano 48 file RatRig con la modalità IDEX prevista. Tutti i 23.868 movimenti G0–G3 in questi file sono identici a quelli precedenti. Gli script di avvio inattivi scendono da 393 a 345. Nessuna variazione di hash sui 73 esempi locali. Il firmware e il secondo carrello non sono simulati.
+
+Il rapporto `--features` raggruppa i 564 campi inattivi in 333 testi distinti per campo. Le 282 sequenze approssimative ignorano gli argomenti. La ricerca di segni espliciti, formule di portata, condizioni sugli utensili, G91, archi e livellamento esclude i commenti. I gruppi si sovrappongono. La colonna `compiled_without_plus` indica se togliere il segno positivo dai parametri numerici su una copia basta per superare la sola analisi sintattica. Dei 31 casi con segno positivo, 9 superano la prova e 4 di questi hanno anche G28 in modalità relativa. Il rilevamento dell’ordine dei comandi non risolve le condizioni. Vedi le [priorità](options.md).
+
+Per ripetere la prova servono i percorsi indicati nella sezione precedente e una copia di `preset_check` prima dell’aggiunta delle macro. Per la prova combinata usa la versione precedente allo spurgo.
+
+```sh
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+python3 -B scripts/hook_backlog.py "$archive" --previous "$previous_dir/preset_check" --csv backlog.csv --sequences sequences.csv --features features.csv
+python3 -B scripts/startup_hook_benchmark.py "$orca" "$profiles" --previous "$previous_dir/preset_check" --csv priming.csv
+python3 -B scripts/startup_hook_benchmark.py "$orca" "$profiles" --previous "$before_priming/preset_check" --csv combined.csv
+```
+
+### Sollevamento iniziale e parcheggio con segno positivo
+
+Le 38 dichiarazioni aggiunte portano il totale a 7.475 su 8.001 negli otto campi esaminati. I 9 script Vivedino sollevano Z prima dello strato zero. I 29 di fine stampa comprendono retrazioni, velocità ricavate dai limiti macchina, ripristino delle modalità e ritorno all’origine. Per 28 delle 38 dichiarazioni era presente un segno positivo esplicito, in alcuni casi insieme ad altri comandi prima esclusi. Restano 526 dichiarazioni inattive, distribuite in 316 testi distinti per campo e 267 sequenze approssimative. I 3 casi residui con segno positivo richiedono altre varianti di G28 o movimenti successivi.
+
+Il [confronto dei movimenti](../scripts/signed_move_benchmark.py) usa OrcaSlicer 2.5.4 sul cubo da dieci strati. I 31 casi includono tutti i 17 nuovi testi e 14 varianti di modalità di estrusione, velocità, limiti macchina e firmware. Coincidono 58 eventi e 395 righe non vuote, inclusi i commenti, dopo la rimozione degli spazi esterni e con il progresso M73 disattivato. Per Vivedino il sollevamento compare una sola volta, poi si ripete il solo reset dell’estrusore. Il confronto complessivo del parcheggio passa in 149 casi su 111 file. Quello di avvio passa in 103 casi su 64 file.
+
+**Effetto del segno sulla durata.** Il [lettore di OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCodeReader.cpp#L94) usa `fast_float::from_chars` e salta i parametri che non riesce a leggere. In 22 prove abbinate abbiamo tolto solo il segno positivo iniziale nei parametri su una copia. Il G-code dello script è rimasto identico a meno del segno. La durata stimata da OrcaSlicer è cambiata in tutti i casi. Per Vivedino, ad esempio, è passata da 82,899 a 84,565 s. RustSlicer include il movimento in entrambi i casi e stima 84,674 s sullo stesso file di riferimento. Lo scarto assoluto mediano delle 22 coppie passa dallo 0,179% allo 0,096% e il massimo dal 2,142% allo 0,541%. Sui 31 casi originali la mediana è dello 0,141%. Le stime sono calcolate sul G-code di OrcaSlicer. Rimane uno scarto mediano del 21,8% nella prova separata su 12 esportazioni generate in modo indipendente.
+
+Il [ritorno all’origine](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode/GCodeProcessor.cpp#L6613) mantiene la modalità attiva. In G91 il simulatore interpreta il movimento verso coordinate zero come incremento nullo. La durata fisica dipende dalla macchina. Il parcheggio permette di terminare in modalità relativa solo se G28 precede lo spegnimento dei motori. Sono esclusi movimenti successivi al ritorno all’origine o allo spegnimento.
+
+Nel catalogo risolto 45 macchine hanno un campo inattivo in meno. Su tutte e 45, i 42.692 movimenti G0–G3 originali restano identici. Si aggiungono 9 sollevamenti e 78 movimenti di parcheggio. Per identificare il blocco di salita il controllo esclude gli aggiornamenti di progresso M73. Rimangono importabili direttamente 11.660 preset su 12.212 e 389 abbinamenti su 470. I 73 esempi locali conservano lo stesso hash.
+
+Nella prova separata su 585 assegnazioni di utensile e 226 preset cambiano 52 file relativi a 23 macchine, con 40 esportazioni FELIX e 12 Raise3D. Si aggiungono 144 movimenti finali dopo i 32.316 originali. Restano 5.472 strati e 237.202 estrusioni. Gli script di fine macchina inattivi scendono da 278 a 226.
+
+Per ripetere la prova usa gli eseguibili release precedenti a questa estensione e i percorsi indicati nella sezione sulle macro di avvio.
+
+```sh
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+python3 -B scripts/hook_backlog.py "$archive" --previous "$previous_dir/preset_check" --csv backlog.csv --sequences sequences.csv --features features.csv
+python3 -B scripts/signed_move_benchmark.py "$orca" "$profiles" --previous "$previous_dir/preset_check" --csv signed.csv
+```
+
+### Portata di spurgo e temperature per utensile
+
+Le [prove di portata e temperatura](../scripts/flow_hook_benchmark.py) confrontano le sequenze di avvio e fine con OrcaSlicer 2.5.4. I nove nuovi testi coprono 24 dichiarazioni, 15 di avvio e 9 di fine stampa. Il parser ora accetta 389 avvii macchina su 720 e 517 script di fine macchina su 614. Negli otto campi esaminati passa da 7.475 a 7.499 dichiarazioni su 8.001. Le 502 ancora inattive comprendono 307 testi distinti per campo e 258 sequenze approssimative.
+
+| Gruppo | Dichiarazioni | Verifica |
+| --- | ---: | --- |
+| Sovol | 11 | Portata della parete esterna, espressioni condizionali su X, doppio ritorno all’origine su Zero, conteggio degli strati |
+| FELIX | 4 | Preriscaldamento e attesa dell’ugello logico attivo, G28 e selezione del primo utensile |
+| Snapmaker | 6 | Coordinate del primo strato con suffissi numerici e spegnimento selettivo nelle varianti a due ugelli |
+| Prusa | 2 | Spegnimento condizionale di più riscaldatori, P0 S1 e M77 |
+| Lulzbot | 1 | Arresto del timer con M77 durante il parcheggio |
+
+Coincidono 621 righe in 32 casi, inclusi i commenti, dopo aver rimosso le righe vuote e gli spazi esterni. Il confronto usa un cubo da 8 mm di lato in XY e, per la condizione sulla larghezza, una piastra da 60 × 60 mm. Entrambi hanno dieci strati. Sulla piastra, riducendo la larghezza del piano da 200 a 64 mm, la prima X calcolata per lo spurgo di Sovol Zero passa da 84 a 12 mm. Il caso SV08 MAX su un piano di 12 mm sceglie X = −1,5 mm come nel riferimento. La prova verifica l’espansione dello script. La compatibilità fisica di questi movimenti dipende dalla macchina.
+
+Il [calcolo in GCode.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode.cpp#L760) usa la [sezione del cordone](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Flow.cpp#L226) e il limite volumetrico. RustSlicer riproduce gli arrotondamenti in precisione singola per larghezza, altezza, area, velocità e portata. Le sette prove isolate controllano velocità, percentuali, larghezza generale, diametro del filamento, limite di 1,5 mm³/s e limite zero. Con un solo filamento i campi `is_extruder_used[0]` e `is_extruder_used[1]` restituiscono rispettivamente vero e falso. Sono escluse l’esecuzione di macro del firmware e le transizioni fisiche fra più estrusori.
+
+Sul G-code di riferimento lo scarto assoluto mediano di durata nei 32 casi è dello 0,152% e il massimo dello 0,223%. Le prove cumulative passano su 107 sequenze di avvio e 154 di parcheggio. Nelle 12 prove separate con esportazioni generate indipendentemente lo scarto assoluto mediano resta del 21,8%.
+
+Il confronto dopo l’ereditarietà delle impostazioni trova 48 macchine con un campo inattivo in meno. Tutte le 48 simulazioni conservano i 49.316 movimenti G0–G3 originali e aggiungono 250 movimenti di spurgo e 67 di parcheggio. Restano importabili direttamente 11.660 preset su 12.212 e 389 abbinamenti su 470. I 73 esempi locali conservano lo stesso hash.
+
+Nella prova separata su 585 assegnazioni di utensile e 226 preset cambiano 162 file relativi a 65 macchine. Gli avvii inattivi scendono da 345 a 305, gli script di fine macchina inattivi da 226 a 104. I 40 file FELIX cambiano all’avvio. Gli 80 Snapmaker e i 42 Prusa aggiungono in tutto 244 movimenti di parcheggio. Si mantengono tutti i 121.550 movimenti originali dei file cambiati, 5.472 strati e 237.202 estrusioni nel campione completo.
+
+Il rapporto `--features` riporta in `leveling_lines` le righe autonome G29, M420 S0, M420 S1, M420 S1 Z3 e BED_MESH_CALIBRATE trovate negli avvii inattivi. La colonna `compiled_without_leveling` verifica il parser su una copia senza queste istruzioni, conservando i commenti. La prova non attiva né esegue questi comandi. Passano 6 dichiarazioni su 76 candidate. Per ripetere i confronti usa gli eseguibili release precedenti a questa estensione.
+
+```sh
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+python3 -B scripts/hook_backlog.py "$archive" --previous "$previous_dir/preset_check" --csv backlog.csv --sequences sequences.csv --features features.csv
+python3 -B scripts/flow_hook_benchmark.py "$orca" "$profiles" --previous "$previous_dir/preset_check" --csv flow.csv
+```
+
+### Livellamento prima dello spurgo
+
+Il [confronto degli avvii](../scripts/leveling_benchmark.py) sul cubo da dieci strati usa la CLI di OrcaSlicer 2.5.4. Ogni prova controlla le righe non vuote dello script, inclusi i commenti, dopo la rimozione degli spazi esterni. Controlla poi G90, G21 e il ripristino dell’estrusione relativa o assoluta. Coincidono **757 righe in 46 casi**, con 21 testi appena riconosciuti, 8 prove delle modalità, 14 prove di durata e 3 selezioni del piatto.
+
+Il [parser di avvio](../src/job/gcode/layer_change/lifecycle/priming.rs) verifica l’ordine dei comandi sia prima della scelta dei rami condizionali sia sul risultato. G29 e M420 richiedono il ritorno all’origine e devono precedere lo spurgo. Il gruppo di 32 dichiarazioni con M970 e M974 richiede l’intera sequenza di sollevamento, azzeramento, ritorno all’origine, calibrazione e G29. Nel sollevamento relativo di Wanhao è ammesso un solo movimento positivo in Z con velocità esplicita, seguito da G90 e G28. La prova non avvia il firmware e non misura la durata fisica di queste operazioni.
+
+| Comando inserito dopo G28 | Coppie, incluse le due modalità di E | Differenza OrcaSlicer | Differenza RustSlicer sullo stesso G-code |
+| --- | ---: | ---: | ---: |
+| G29, due G29 o G29 seguito da M420 S1 | 6 | +260 s | +260 s |
+| M420 S0, M420 S1, M420 S1 Z3 o BED_MESH_CALIBRATE | 8 | 0 s | 0 s |
+
+Ogni coppia usa lo stesso percorso con o senza la riga in esame. [GCodeProcessor.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode/GCodeProcessor.cpp#L6504) attribuisce una sola sincronizzazione a G29. Per Bambu Lab il lettore della simulazione tiene conto anche del blocco [M622 J1 e M623](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode/GCodeProcessor.cpp#L7142). Questa eccezione è verificata con prove Rust sui cambi utensile. L’importazione degli script completi Bambu Lab resta parziale. Nelle tre prove Elegoo il nome del piatto coincide e M190 richiede rispettivamente 55 °C per Cool Plate, 67 °C per High Temp Plate e 61 °C per Textured PEI Plate.
+
+Nelle 46 prove lo scarto assoluto mediano della durata ricalcolata sul G-code di riferimento è dello 0,095%, il massimo dello 0,168%. Nel confronto cumulativo coincidono 128 avvii e 154 sequenze di parcheggio. Nelle 12 prove separate con G-code generati indipendentemente lo scarto assoluto mediano resta del 21,8%.
+
+Il parser guadagna 59 dichiarazioni di avvio, comprese 43 con G29 e 2 in cui mancava solo il nome del piatto. Gli avvii riconosciuti passano da 389 a 448 su 720 e il totale negli otto campi esaminati da 7.499 a 7.558 su 8.001. Il conteggio diretto include le dichiarazioni vuote e i commenti. I 443 campi inattivi comprendono 286 testi distinti per campo e 240 sequenze approssimative. Dopo l’ereditarietà si attiva un avvio in più su 80 macchine. Tutte le 80 simulazioni mantengono i 48.931 movimenti G0–G3 originali e aggiungono 500 movimenti di avvio. Rimangono importabili direttamente 11.660 preset su 12.212 e 389 abbinamenti su 470.
+
+**Rettifica del conteggio degli strati.** Nelle prove precedenti sulle 585 assegnazioni di utensile i 5.472 marcatori comprendevano anche i commenti prodotti dagli script. Neptune 2D ripeteva il numero dello strato e con il nuovo avvio ha aggiunto un altro `;LAYER:0`. Lulzbot Taz Pro Dual ripeteva il numero a ogni strato. Ora [inspect](../examples/inspect.rs) comunica il numero di strati del lavoro su stderr e il [controllo del G-code](../scripts/preset_slice_audit.py) verifica la presenza della serie di intestazioni da zero. L’esportatore registra le posizioni delle vere intestazioni prima di calcolare tempi per strato e avanzamento M73. I commenti dei produttori sono conservati.
+
+| Macchina | Assegnazioni | Marcatori per file con il nuovo avvio | Strati per file |
+| --- | ---: | ---: | ---: |
+| Elegoo Neptune 2D | 2 | 21 | 10 |
+| Lulzbot Taz Pro Dual | 2 | 16 | 8 |
+
+Il totale corretto è **5.436 strati** e 237.202 estrusioni. La rettifica dei contatori lascia identici gli hash dei 585 file. Rispetto alla versione precedente al livellamento cambiano solo i due avvii Neptune 2D, con 14 movimenti aggiuntivi e tutti i 1.616 movimenti originali conservati. Le assegnazioni con avvio macchina inattivo scendono da 305 a 303. I 73 esempi locali mantengono lo stesso hash.
+
+La nuova colonna `radius_arcs` del [rapporto sulle dipendenze](../scripts/hook_backlog.py) conta le righe G2/G3 con X, Y, R, E e F numerici in quest’ordine. `compiled_with_chords` prova il parser su una copia dove la corda rettilinea prende il posto di ciascun arco. Tutti i 28 avvii SeeMeCNC così individuati superano la prova sintattica. Gli archi originali rimangono inattivi. La copia serve solo a isolare la causa del rifiuto. Il [lettore di OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode/GCodeProcessor.cpp#L6175) usa il raggio e il verso per ricavare il centro.
+
+Per ripetere la prova con gli esempi compilati in release, usa `preset_check` della versione precedente al livellamento come riferimento. Senza `--previous` il confronto esegue le 25 prove di modalità, durata e selezione del piatto.
+
+```sh
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+python3 -B scripts/leveling_benchmark.py "$orca" "$profiles" --previous "$previous_check" --csv leveling.csv
+python3 -B scripts/hook_backlog.py "$archive" --previous "$previous_check" --csv backlog.csv --sequences sequences.csv --features features.csv
+python3 -B scripts/preset_assignment_report.py "$profiles" recheck.csv combinations.csv --reslice target/release/examples/inspect --csv assignments.csv --inactive inactive.csv
+```
+
+### Spurgo ad arco e acquisizione Creality
+
+Il [confronto degli archi](../scripts/arc_start_benchmark.py) usa la CLI di OrcaSlicer 2.5.4 e il cubo da dieci strati. Coincidono **810 righe in 32 casi**, inclusi i commenti, dopo aver rimosso le righe vuote e gli spazi esterni. Le prove degli avvii verificano anche il ritorno alle modalità richieste dal lavoro. I dieci nuovi testi distinti coprono 54 dichiarazioni.
+
+| Famiglia | Dichiarazioni | Controllo |
+| --- | ---: | --- |
+| SeeMeCNC | 28 | Spurgo G3 con cinque raggi tra 129,6 e 240 mm, estrusione e ritorno al primo strato |
+| Wanhao France D12 | 18 | Sequenza di ripristino, G91/G28/G90, attesa, richiesta di livellamento adattivo e spurgo centrato |
+| Creality Hi e SPARKX i7 | 8 | Sequenze M5001 per l’acquisizione, con posizioni e quote dipendenti dal profilo e dallo strato |
+
+Per gli archi con R, [GCodeProcessor.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode/GCodeProcessor.cpp#L6175) ricava il centro dalla corda, dal raggio con segno e dal verso tramite [ArcWelder.hpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Geometry/ArcWelder.hpp#L22). RustSlicer usa il centro per le tangenti e il percorso circolare per la durata. Il controllo dei volumi di collisione verifica la porzione di circonferenza effettivamente percorsa, compresi i contatti tangenti. Le prove Rust confrontano i tempi della forma R con quelli della forma I/J sia in modalità relativa sia in modalità assoluta. Lo script di avvio accetta soltanto archi piani con X, Y, R, E e F numerici. Raggi insufficienti, estremi coincidenti, assi duplicati e istruzioni concatenate rendono la sequenza non valida.
+
+**Confronto con il segmento retto.** I due controlli usano una corda di 100 mm alla velocità di 10 mm/s. Le 12 varianti combinano G2 e G3, tre raggi e due modalità di estrusione. La tabella riporta il tempo in più per il percorso curvo.
+
+| Raggio | Ampiezza | OrcaSlicer | RustSlicer sullo stesso G-code |
+| ---: | ---: | ---: | ---: |
+| 100 mm | 60° | 0,471 s | 0,472–0,474 s |
+| 50 mm | 180° | 5,707 s | 5,708–5,712 s |
+| −100 mm | 300° | 42,357 s | 42,362 s |
+
+Lo scarto massimo fra le differenze è di 5,45 ms. Nei 32 casi lo scarto assoluto mediano della durata ricalcolata sul G-code di riferimento è dello 0,118%, il massimo dello 0,312%. Il confronto cumulativo copre 136 avvii e 154 parcheggi. Nelle 12 prove con G-code generati indipendentemente lo scarto mediano di durata resta del 21,8%.
+
+Sui piatti larghi 200 e 300 mm i due tratti Wanhao vanno rispettivamente da X80 a X120 e da X130 a X170. La richiesta adattiva è conservata con margine di 5 mm. Gli script Creality producono nove sequenze da sette comandi per il cubo in modalità per strato e zero in modalità per oggetto. La prima quota di sollevamento è 0,8 mm. La verifica riguarda l’espansione secondo [GCode.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode.cpp#L6537). La simulazione non salva variabili del firmware, non effettua misurazioni del piatto e non esegue le istruzioni interne a M5001.
+
+**Profili completi.** Fra i preset importabili direttamente migliorano 24 SeeMeCNC, 18 Wanhao France e 4 Creality Hi. Le 46 simulazioni mantengono i 26.290 movimenti originali, aggiungono 312 movimenti all’avvio e includono 266 comandi M5001. Altri otto preset richiedono correzioni esplicite prima della simulazione.
+
+- Quattro BOSSdelta 500 0521 dichiarano 2.100 mm per `extruder_printable_height`. Il [massimo previsto](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintConfig.cpp#L1165) è 1.000 mm. La prova usa `--resolve-conflict bed-height` per ereditare l’altezza del piatto.
+- Quattro SPARKX i7 dichiarano 28 mm per `retraction_distances_when_cut`. Il [massimo previsto](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintConfig.cpp#L6182) è 18 mm. La prova usa `--resolve-conflict cut-default` per ripristinare il valore predefinito di 18 mm.
+
+Con la stessa correzione prima e dopo l’estensione, gli otto file conservano 5.245 movimenti e aggiungono 28 movimenti di avvio e 266 istruzioni M5001. Restano direttamente importabili 11.660 preset su 12.212 e 389 abbinamenti su 470. I 73 esempi locali e le 585 assegnazioni di utensile mantengono gli stessi hash.
+
+Il parser accetta 494 avvii su 720 e 162 script di acquisizione su 179. Il totale negli otto campi passa da 7.558 a 7.612 dichiarazioni su 8.001. Le 389 dichiarazioni inattive si distribuiscono in 276 testi distinti per campo e 237 sequenze approssimative. Nel [rapporto sulle dipendenze](../scripts/hook_backlog.py), `helical_lifts` individua sollevamenti G2/G3 con centro I/J e Z calcolata. La colonna `compiled_with_vertical_lifts` verifica il resto dello script sostituendo l’elica con un movimento verticale su una copia solo per l’analisi sintattica. Passano due dichiarazioni BenFab su 19 candidate.
+
+Per ripetere il confronto usa gli esempi compilati in release e il binario `preset_check` precedente a questa estensione. Senza `--previous` restano le 22 prove con parametri espliciti.
+
+```sh
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+python3 -B scripts/arc_start_benchmark.py "$orca" "$profiles" --previous "$previous_check" --csv arcstart.csv
+python3 -B scripts/hook_backlog.py "$archive" --previous "$previous_check" --csv backlog.csv --sequences sequences.csv --features features.csv
+```
+
+### Parcheggio elicoidale
+
+Il [confronto con OrcaSlicer 2.5.4](../scripts/helix_benchmark.py) sul cubo di dieci strati verifica 51 sequenze. Coincidono le 314 righe non vuote dei blocchi marcati, inclusi i commenti, dopo la rimozione degli spazi esterni. I risultati riguardano il G-code simulato. Non è stato eseguito alcun comando su una stampante.
+
+| Prova | Sequenze | Verifica |
+|---|---:|---|
+| Preset originali | 11 | Tutti i testi distinti delle 23 dichiarazioni recuperate, con sei eliche effettivamente emesse |
+| SPARKX i7 | 12 | Offset Z di −0,05, 0 e 0,12 mm, sollevamento di 0 o 0,4 mm, stampa per oggetto e per strato |
+| Filamento Creality | 6 | Posizione e quota iniziali, temperature di 215 e 225 °C, nessuna pulizia al primo avvio |
+| Qidi | 8 | Scelta del ramo di parcheggio con altezza macchina da 3 a 251 mm |
+| Sollevamento verticale | 2 | Controllo G1 con dislivelli di 0,5 e 3 mm |
+| Sollevamento elicoidale | 12 | G2 e G3, tre coppie I/J, con e senza P1, sugli stessi due dislivelli |
+
+**Quote e condizioni.** Il [generatore di OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode.cpp#L4063) assegna a `max_print_height` il tipo [ConfigOptionInt](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Config.hpp#L1023). A 5,49 mm il valore arrotondato è 5, quindi la metà intera è 2. A 5,50 mm diventa 6 e la metà vale 3. Sul cubo alto 2 mm il comando Qidi passa da `G1 Z5` a `G1 Z13 F600`. È il comportamento dello script del produttore anche quando la destinazione supera l’altezza impostata. Il simulatore non limita automaticamente la corsa. Con un offset di 0,12 mm, `position[2]` vale 0,12 all’avvio e 2,12 alla fine, mentre `layer_z` vale 0 e 2.
+
+**Durata e geometria.** La stima di RustSlicer sul G-code di riferimento ha uno scarto assoluto mediano dello 0,109% e massimo dello 0,165%. I controlli con M400 prima e dopo il movimento isolano il tempo aggiuntivo di un giro rispetto al movimento verticale. La differenza massima fra i due incrementi è 0,010305 s. Il [controllo delle collisioni](../src/bed/collision.rs) limita l’angolo analizzato alla parte della traiettoria che attraversa le quote del volume. I test includono contatti tangenti, ingresso attraverso una faccia orizzontale, verso opposto e traslazione della testina. Non si simulano le operazioni interne al firmware di G180 S9 o M749.
+
+**Preset completi.** Fra i preset importabili migliorano 36 Elegoo, 16 Qidi, 4 BenFab e 9 filamenti Creality. I 65 lavori conservano i 48.223 movimenti già presenti e aggiungono 208 movimenti di parcheggio. Altri quattro SPARKX i7 richiedono la stessa scelta esplicita `--resolve-conflict cut-default` della prova precedente. Conservano 3.331 movimenti e 266 istruzioni M5001 e aggiungono 12 movimenti finali. I 73 esempi locali e le 585 assegnazioni di utensile mantengono gli stessi hash.
+
+Il parser accetta 531 dichiarazioni di fine macchina su 614 e 3.509 dichiarazioni di avvio filamento su 3.521. BenFab, Elegoo e SPARKX usano un giro completo. Qidi usa la stessa condizione su una sola riga di Elegoo. Le nove dichiarazioni Creality di avvio filamento controllano entrambi i rami della sequenza di pulizia e saltano i movimenti riservati a un cambio successivo. Il cambio fisico di utensile resta fuori dalla prova.
+
+Negli otto campi esaminati si passa da 7.612 a 7.635 dichiarazioni riconosciute su 8.001. Rimangono 366 dichiarazioni in 265 testi distinti per campo e 229 sequenze approssimative. Il [rapporto](../scripts/hook_backlog.py) distingue ora il numero di elementi del campo, gli spazi racchiusi tra virgolette e i movimenti lineari degli script filamento. Le 12 dichiarazioni Creality contenenti `" "` restano inattive. OrcaSlicer conserva le virgolette nel testo generato.
+
+Per ripetere la prova con il binario `preset_check` precedente all’estensione, eseguire i comandi seguenti. Senza `--previous` il confronto include le 40 sequenze con parametri espliciti.
+
+```sh
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+python3 -B scripts/helix_benchmark.py "$orca" "$profiles" --previous "$previous_check" --csv helix.csv
+python3 -B scripts/hook_backlog.py "$archive" --previous "$previous_check" --csv backlog.csv --sequences sequences.csv --features features.csv
+```
+
+### Pulizia del filamento e parcheggio per asse
+
+Il [confronto con OrcaSlicer 2.5.4](../scripts/filament_park_benchmark.py) sul cubo di dieci strati verifica 53 sequenze, per un totale di 462 righe, 179 spostamenti G1 e 51 comandi G28. Le righe non vuote coincidono, inclusi i commenti, dopo la rimozione degli spazi esterni. La stima di RustSlicer sul G-code di riferimento ha uno scarto assoluto mediano dello 0,130% e massimo dello 0,212%. La misura riguarda la durata simulata dell’intero file di riferimento. Non include una prova sui dispositivi.
+
+| Casi | Sequenze | Verifica |
+|---|---:|---|
+| Preset originali | 13 | Tutti i testi distinti per campo delle 29 dichiarazioni recuperate |
+| Estrusione relativa e assoluta | 10 | Avvii re3D e Repetier, spegnimento re3D e righe letterali Creality |
+| Pulizia iQ | 12 | Due dimensioni del piatto, due modalità di estrusione, offset Z di 0,1 mm, due avvii e una chiusura |
+| Retrazione FELIX Food | 18 | Tre modelli in due modalità, retrazione nulla, valori macchina e sostituzione con i valori filamento |
+
+**Filamento.** Le 12 dichiarazioni Creality conservano uno spazio racchiuso fra virgolette. Le 10 TiQ2 usano quattro passaggi di pulizia per l’utensile logico 0 e le coordinate minime della [prima impronta](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode.cpp#L3939). Il comando T1 del ramo alternativo richiede contemporaneamente gli indici 0 e 1. Il simulatore verifica il ramo e non emette il cambio utensile. L’avvio TiQ8 mantiene la coordinata `x` minuscola, la pausa G4 P400 e la doppia pulizia. La seconda voce del profilo è il commento `; Filament gcode`. Il confronto fornisce entrambe le voci ai due programmi.
+
+**Macchina.** Il profilo re3D esegue G28, attende il riscaldamento e imposta la velocità con G1 F18000 senza muovere alcun asse. Alla fine conserva `TURN_OFF_HEATERS`. Il profilo Repetier attende prima di tornare all’origine. Per FELIX il simulatore distingue la lunghezza di retrazione assente, che negli script usa il [valore di 0,8 mm](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintConfig.cpp#L6162), dallo zero esplicito, che produce `E-0`. La scelta del valore predefinito per il testo lascia invariati i percorsi interni. I comandi G28 X e G28 Y devono essere consecutivi, con modalità assoluta e motori attivi.
+
+**Profili completi.** Migliorano 18 preset importabili direttamente, con 7.516 movimenti originali conservati, 48 aggiunti all’avvio e 35 alla fine. In una seconda prova sulle 585 assegnazioni di utensile, cambiano 36 esportazioni per 18 preset e restano identiche le altre 549. Le 36 conservano tutti gli 11.058 movimenti preesistenti. Si aggiungono 40 movimenti di avvio iQ e 12 righe re3D che impostano solo la velocità. Le 50 righe di movimento aggiunte alla fine comprendono 40 FELIX e 10 iQ. Sui TiQ2 la pulizia si inserisce prima delle due righe di parcheggio già presenti. I due gruppi di prova possono sovrapporsi.
+
+Il parser riconosce le 3.521 dichiarazioni di avvio filamento e tutte le 2.041 di fine filamento della libreria. La verifica riguarda i testi pubblicati con la versione 2.5.4 e un solo filamento logico. Rimangono fuori dalla prova le commutazioni reali di utensile. I campi macchina riconosciuti salgono a 496 su 720 all’avvio e 535 su 614 alla fine. Negli otto campi esaminati si passa da 7.635 a 7.664 dichiarazioni su 8.001. Ne restano 337 in 252 testi distinti per campo e 220 sequenze approssimative.
+
+La colonna `park_group` del [rapporto](../scripts/hook_backlog.py) identifica quattro gruppi di comandi di fine stampa. In 18 dichiarazioni il resto dello script passa il controllo sintattico se si rimuove il gruppo da una copia in memoria. Questa prova serve solo a stabilire le priorità. I profili originali restano inattivi finché non è verificata la sequenza completa.
+
+Per ripetere il confronto con gli esempi compilati in release e il binario `preset_check` precedente all’estensione, eseguire i comandi seguenti. Senza `--previous` il primo comando esegue i 40 casi con parametri espliciti.
+
+```sh
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+python3 -B scripts/filament_park_benchmark.py "$orca" "$profiles" --previous "$previous_check" --csv filamentpark.csv
+python3 -B scripts/hook_backlog.py "$archive" --previous "$previous_check" --csv backlog.csv --sequences sequences.csv --features features.csv
+```
+
+### Parcheggio e scarico tramite firmware
+
+Il [confronto della chiusura macchina](../scripts/firmware_park_benchmark.py) usa il cubo da 2 mm in dieci strati e OrcaSlicer 2.5.4 per Linux. Le 70 sequenze coincidono in tutte le 908 righe, compresi commenti e valori numerici. Il confronto ignora lo spazio iniziale e finale di ogni riga e le righe vuote. I 232 movimenti G0 e G1 escludono il solo cambio di velocità della Kobra S1.
+
+| Prova | Sequenze | Verifica |
+| --- | ---: | --- |
+| Testi originali | 33 | Tutte le 45 dichiarazioni recuperate, contando separatamente i profili con lo stesso testo |
+| Estrusione assoluta Flashforge | 2 | Retrazione automatica di 1 e 5 mm seguita da G92 E0 e dalla retrazione nello script |
+| Qidi | 15 | Tre modelli e cinque altezze macchina da 2 a 250 mm, con scarico del filamento 0 |
+| Anycubic | 3 | X e retrazione restano attivi quando Z viene omesso al limite di corsa |
+| Prusa MK3S | 3 | Ripristino della corrente con M907 E538 per DETAIL e QUALITY, assente con Standard |
+| Estrusione assoluta e relativa | 14 | Sette modelli, con G28, G162, scarico M702, attesa esplicita o disattivazione dei motori |
+
+**Tempi.** Rileggendo in Rust i file completi generati da OrcaSlicer, lo scarto percentuale assoluto rispetto alla durata stimata da Orca ha mediana 0,124% e massimo 0,198% negli scenari mirati. In 42 coppie di controllo, togliendo i comandi firmware elencati nel benchmark e mantenendo G28, attese e movimenti, entrambi gli stimatori mantengono ciascuno la propria durata. Orca ripristina gli offset con [M132](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode/GCodeProcessor.cpp#L6888) e aggiunge il tempo di scarico MMU solo con il parametro C di [M702](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode/GCodeProcessor.cpp#L7235). Rust ammette M132 nelle sole sequenze terminali e M702 senza C. Queste prove non misurano il tempo fisico delle macro né il tempo di calcolo dello slicing.
+
+**Limiti di corsa.** I profili possono produrre quote esterne al volume nominale. Per esempio, con un limite artificiale di 6 mm e il cubo da 2 mm, Qidi X-Smart 5 genera in entrambi i programmi un sollevamento finale a 13 mm. Le prove verificano la fedeltà dello script. Il G-code simulato non va inviato alla stampante.
+
+**Profili completi.** Migliorano 79 preset caricati con le rispettive impostazioni e tutti completano la simulazione. Restano invariati i 69.651 comandi G0–G3 preesistenti. Si aggiungono 267 righe, compreso un cambio di velocità senza movimento. Cinque preset Flashforge dipendono dal reset automatico di E dopo la retrazione finale. Il [test di regressione](../tests/lifecycle.rs) verifica che il reset autorizzi una sola retrazione assoluta e che, in sua assenza, la sequenza venga respinta.
+
+La prova separata su 585 assegnazioni di utensile copre 226 preset. Cambiano solo 10 esportazioni di 5 preset, con 6.538 movimenti invariati e 22 righe di parcheggio aggiunte. Il numero di strati e di movimenti di estrusione resta identico. Nessuna variazione sui 73 profili di controllo.
+
+**Copertura.** Le 18 dichiarazioni individuate dal rapporto precedente e altre 27 portano il totale a 580 chiusure macchina su 614. Nel confronto esteso su 200 sequenze di parcheggio, tutte coincidono e lo scarto percentuale assoluto sulla durata arriva all’1,288%. La differenza maggiore riguarda il profilo comune UltiMaker, già incluso nella [prova dei segni espliciti](#sollevamento-iniziale-e-parcheggio-con-segno-positivo).
+
+L’[analisi degli script](../scripts/hook_backlog.py) conta 292 dichiarazioni inattive su 8.001. Le 224 di avvio macchina hanno priorità. Nella colonna `compiled_without_start_group` compaiono 12 dichiarazioni per cui basta rimuovere un gruppo di comandi per superare il controllo sintattico. Con `compiled_with_home` se ne trovano altre 10 per cui basta anteporre G28. Questi tentativi usano copie temporanee senza generare G-code. Non autorizzano il simulatore ad aggiungere un ritorno all’origine.
+
+Per ripetere la prova servono gli esempi compilati in release e il binario `preset_check` precedente all’estensione. Senza `--previous` il primo comando confronta le 37 varianti fisse.
+
+```sh
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+python3 -B scripts/firmware_park_benchmark.py "$orca" "$profiles" --previous "$previous_check" --csv parkfirmware.csv
+python3 -B scripts/hook_backlog.py "$archive" --previous "$previous_check" --csv backlog.csv --sequences sequences.csv --features features.csv
+```
+
+### Pulizia e spurgo all’avvio
+
+Il [confronto degli avvii macchina](../scripts/firmware_start_benchmark.py) usa OrcaSlicer 2.5.4 per Linux e blocchi di dieci strati. Tutte le 62 sequenze coincidono, comprese le 849 righe con commenti e la modalità di posizionamento ed estrusione impostata subito dopo lo script. Il confronto ignora righe vuote e spazi ai bordi. Si contano 320 movimenti G0 e G1, escludendo il cambio di velocità senza movimento di Chiron. La rilettura in Rust dei file di riferimento mostra uno scarto percentuale assoluto sulla durata stimata con mediana 0,123% e massimo 0,408%.
+
+| Prova | Sequenze | Verifica |
+| --- | ---: | --- |
+| Testi dei produttori | 15 | Tutte le 31 dichiarazioni recuperate, comprese quelle condivise tra diversi ugelli |
+| Modalità di estrusione | 24 | Dodici profili in entrambe le modalità, piatto a 66 °C e ugello a 235 °C |
+| Origine di E | 6 | Confronto di −3, −12,5 e −19 mm con uno zero esplicito, alternando la modalità del lavoro |
+| Spazzola | 2 | Coordinata X e velocità modificate su TiQ2 con entrambe le modalità |
+| Portata e materiale | 15 | MK3S con due diametri e due filamenti, più Sidewinder X1. Strati da 0,05, 0,075 e 0,2 mm |
+
+**Modalità e tempi.** La modalità del lavoro entra in vigore dopo il blocco di avvio. In entrambe le configurazioni la sequenza X-CF Pro inizia con E assoluto e usa un’origine negativa seguita da un movimento a E0. La differenza fra i tempi aggiunti nei due stimatori resta sotto 0,003305 s nelle sei coppie. La simulazione non misura l’attesa fisica degli elementi riscaldanti, le verifiche di versione o il tempo interno delle macro.
+
+**Materiale.** Per Prusament PA11, MK3S inizia lo spurgo a Z0,3 ed emette E9 nella seconda passata. Per PLA i valori sono Z0,2 ed E12,5. A 0,075 mm il comando di portata è già M221 S95. La prova verifica sia il testo dell’intero ramo sia il diametro interpolato con M862.1.
+
+**Profili completi.** Migliorano 37 preset ereditati. I 28.809 comandi G0–G3 preesistenti restano identici e si aggiungono 224 righe iniziali, di cui una imposta solo la velocità. Sulle 585 assegnazioni di utensile cambiano 10 esportazioni di 5 preset. Sono conservati i 5.332 movimenti originali e si aggiungono 80 righe di avvio. Non cambiano i 73 profili di controllo.
+
+Il [rapporto sugli script](../scripts/hook_backlog.py) trova altri 9 avvii compatibili dopo aver rimosso un gruppo di comandi e un caso che richiede spazi ordinari. La colonna `relative_purge` individua 11 avvii con G91 e M83, discesa in Z e M400 finale. In 5 di questi il segno negativo precede un’espressione per X. Il rapporto opera su copie temporanee senza modificare i preset.
+
+Per ripetere la verifica, compilare gli esempi in release e conservare il binario `preset_check` precedente all’estensione. Senza `--previous` il primo comando confronta le 47 varianti fisse.
+
+```sh
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+python3 -B scripts/firmware_start_benchmark.py "$orca" "$profiles" --previous "$previous_check" --csv startfirmware.csv
+python3 -B scripts/hook_backlog.py "$archive" --previous "$previous_check" --csv backlog.csv --sequences sequences.csv --features features.csv
+```
+
+### Spurgo relativo Sovol
+
+Il [confronto con OrcaSlicer 2.5.4 per Linux](../scripts/relative_purge_benchmark.py) verifica le righe non vuote degli avvii, i commenti, le coordinate calcolate e i comandi che impostano le modalità del pezzo subito dopo lo script. Si ignorano gli spazi ai bordi. Sui cubi di dieci strati coincidono 54 sequenze, per un totale di 1.413 righe e 602 movimenti. La rilettura in Rust dei G-code di riferimento ha uno scarto percentuale assoluto sulla durata stimata con mediana 0,133% e massimo 0,188%. Questa misura confronta due stimatori sullo stesso input. Non misura il tempo di stampa di un oggetto fisico.
+
+| Prova | Sequenze | Verifica |
+| --- | ---: | --- |
+| Testi dei produttori | 16 | Tutte le 21 dichiarazioni recuperate, incluse quelle condivise fra ugelli |
+| Estremi del piatto | 12 | SV06 ACE e Plus ACE con intervalli Y da 0 a 180, da −20 a 220 e da 0 a 300 mm, in entrambe le modalità di estrusione |
+| Larghezze e diametri | 12 | Sidewinder X2 con larghezze 0, 0,44 mm e 120%, filamenti da 1,75 e 2,85 mm ed entrambe le modalità |
+| Temperature e modalità | 14 | Sette avvii con ugello a 235 °C, piatto a 65 °C ed E assoluto o relativo per il pezzo |
+
+**Sovol.** Le 11 dichiarazioni comprendono quattro SV08, una SV07, una SV06 High Speed e cinque ACE. Le prime sei effettuano un’estrusione iniziale e attendono un secondo con `G4 P1000`. I profili ACE calcolano spostamento e portata usando il massimo di Y. Le due passate in avanti e quella di ritorno sono divise ciascuna in due segmenti. Il [controllo del percorso](../src/job/gcode/layer_change/lifecycle/priming/relative.rs) richiede sei distanze X uguali in valore assoluto, due passi in Y e una discesa in Z compresa nel sollevamento da 5 mm. Le modalità G91 e M83 valgono per lo spurgo. Dopo M400 si passa a G90, G21 e M83 oppure a G90, G21, M82 e G92 E0.
+
+**Altri avvii.** Cinque dichiarazioni MagicMaker effettuano il sollevamento prima di `PRINT_START` e poi azzerano gli assi. Due FlyingBear sincronizzano il livellamento con una pausa di 200 ms e azzerano Z dopo `Z_TILT_ADJUST`. Artillery Genius Pro usa `G29 S12000`. Sidewinder X2 interpola i dati di M900 usando la [serializzazione delle variabili storiche](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PlaceholderParser.cpp#L1067) e conserva il marcatore `@BEDLEVELVISUALIZER` prima di G29. Il simulatore non esegue le macro sul firmware.
+
+**Spazi nel G-code.** Goofoo TurboM separa i parametri di un movimento con spazi non separabili U+00A0. Il simulatore conserva la riga originale e ne controlla le coordinate anche per le collisioni e per il punto iniziale di eventuali archi. Il [lettore di OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCodeReader.hpp#L189) riconosce solo spazio e tabulazione come separatori tra parole. La stima temporale segue questa regola. Nei tre controlli, la versione con spazi non separabili richiede 0,215 s in più per OrcaSlicer e 0,205576 s in più per RustSlicer rispetto alla variante con spazi ordinari. Lo scarto residuo di 0,009424 s supera la tolleranza iniziale di 0,005 s. Il test di regressione usa 0,010 s e richiede lo stesso segno della variazione.
+
+**Regressioni.** Il confronto cumulativo copre 169 avvii su 130 file e 2.978 righe. Nel catalogo completo cambiano 20 preset ereditati. I 19.456 comandi G0–G3 preesistenti restano identici. Si aggiungono 253 righe iniziali, di cui quattro impostano solo la velocità. Le 585 assegnazioni di utensile e i 73 profili di controllo producono gli stessi risultati di prima.
+
+**Priorità.** Il [rapporto sugli script](../scripts/hook_backlog.py) esamina 83 testi di avvio e chiusura con al massimo 40 righe attive. Nelle 1.700 prove il programma omette una riga di comando alla volta da una copia in memoria. Tredici testi, corrispondenti a 14 dichiarazioni, superano così il controllo sintattico. Il campo `compiled_omissions` elenca numero e contenuto delle righe candidate. Nessuna copia modificata viene usata per generare G-code. La riuscita della prova indica dove concentrare i prossimi interventi senza garantire che basti implementare la riga isolata.
+
+Per ripetere la verifica, compilare gli esempi in release e conservare il binario `preset_check` precedente all’estensione. Senza `--previous` il primo comando confronta le 38 varianti fisse.
+
+```sh
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+python3 -B scripts/relative_purge_benchmark.py "$orca" "$profiles" --previous "$previous_check" --csv relprime.csv
+python3 -B scripts/hook_backlog.py "$archive" --previous "$previous_check" --csv backlog.csv --sequences sequences.csv --features features.csv
+```
+
+### Offset di origine e macro RepRap
+
+Il [confronto con OrcaSlicer 2.5.4 per Linux](../scripts/offset_recall_benchmark.py) copre 75 sequenze su cubi di dieci strati. Coincidono le 1.095 righe, compresi i commenti, con 318 movimenti G0 e G1 e 22 richiami degli offset. Il confronto ignora le righe vuote e gli spazi ai bordi e controlla anche la modalità degli assi e dell’estrusore dopo ogni avvio.
+
+| Prova | Sequenze | Verifica |
+| --- | ---: | --- |
+| Testi dei produttori | 17 | Tutte le 19 dichiarazioni recuperate, 16 di avvio e 3 di chiusura |
+| Temperatura e modalità | 18 | Nove profili con ugello a 235 °C, piatto a 65 °C ed E assoluto o relativo |
+| Pressione | 6 | Flashforge Adventurer 3 con valori K pari a 0, 0,042 e 0,12 e suffisso T0 |
+| Griglia adattiva | 12 | CONSTRUCT3D con entrambi i modelli, margini di 0, 1,5 e 5 mm ed entrambe le modalità di estrusione |
+| Ripresa | 6 | FELIX Food con tre coppie di retrazione e quantità aggiuntiva. Lo spurgo iniziale usa 2,1, 3,75 e 4 mm |
+| Argomenti della macro | 4 | Vivedino passa PLA o PETG e i limiti X da 114 a 126 mm e Y da 74 a 86 mm |
+| Sollevamento finale | 8 | Meltingplot limita Z all’altezza utile di 2, 5, 7 o 250 mm. Il cubo termina a 2 mm |
+| Chiusura | 4 | CONSTRUCT3D XL deseleziona l’utensile dopo i movimenti. LulzBot Taz 6 recupera esattamente i 6 mm retratti in due movimenti relativi |
+
+**Offset.** Il [controllo delle sequenze](../src/job/gcode/layer_change/lifecycle/priming/offsets.rs) distingue il richiamo prima dell’avvicinamento da quello dopo l’estrusione iniziale e verifica le attese del modello selezionato. In queste sequenze le origini XYZ sono già nulle quando [OrcaSlicer elabora M132](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode/GCodeProcessor.cpp#L6888). Il simulatore non legge gli offset memorizzati sulla macchina. Le macro M98 conservano il nome del file e gli argomenti nel G-code. Non viene eseguito né stimato il contenuto dei file esterni.
+
+**Tempi.** La prima rilettura usava il firmware predefinito anche sui 26 casi RepRapFirmware. Lo scarto percentuale assoluto massimo arrivava al 25,659% sulla chiusura XL. Il [lettore di riferimento](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode/GCodeProcessor.cpp#L6972) converte i limiti M203 da mm/min a mm/s per RepRapFirmware. L’opzione `--reprapfirmware` seleziona la stessa conversione nel [programma di stima](../examples/estimate.rs). Con `M203 Z600` seguito da `G1 Z400 F6000`, la simulazione impiega 40,02 s per RepRapFirmware e 4,2 s per Marlin. Sui 75 casi le sequenze di entrambi i programmi e le stime originali di OrcaSlicer sono rimaste identiche fra le prove. Rileggendo i file di riferimento con il firmware selezionato, lo scarto percentuale assoluto ha mediana 0,117% e massimo 0,135%. Questa misura confronta due stime sullo stesso G-code.
+
+**Regressioni.** L’audit dei preset trova 59 campi in più attivi in 58 profili ereditati. Tutti i 28.234 movimenti preesistenti restano identici. Si aggiungono 170 movimenti di avvio e 32 di chiusura. Un profilo richiama soltanto la macro di avvio. Su 585 assegnazioni di utensile cambiano quattro file di due preset, con 20 movimenti aggiuntivi e i 2.802 originali invariati. I 73 profili di controllo restano identici. I confronti cumulativi con OrcaSlicer coprono 183 sequenze iniziali e 203 finali.
+
+**Analisi delle priorità.** Il [rapporto sugli script](../scripts/hook_backlog.py) prova 1.457 omissioni singole su 66 testi brevi di avvio o chiusura. Restano due candidati con una sola riga da esaminare, entrambi FLSun. Sui casi senza esito prova 18.288 coppie e identifica altre sette dichiarazioni. Il rapporto salva le righe con i numeri originali. Nessun profilo modificato viene utilizzato per generare percorsi. La ricerca di movimenti analoghi trova sette avvii Qidi con una pausa e la quota del primo strato e sei avvii FLSun con archi di spurgo a centro esplicito. Questi gruppi si sovrappongono alle prove di omissione.
+
+Per ripetere i confronti, conservare come `previous_check` il binario precedente all’estensione. Senza `--previous` il confronto esegue le 58 varianti fisse.
+
+```sh
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+python3 -B scripts/offset_recall_benchmark.py "$orca" "$profiles" --previous "$previous_check" --csv offsets.csv
+python3 -B scripts/hook_backlog.py "$archive" --previous "$previous_check" --csv backlog.csv --sequences sequences.csv --features features.csv
+```
+
+## Spurgo e calibrazione Qidi
+
+Il [confronto con OrcaSlicer 2.5.4](../scripts/qidi_start_benchmark.py) verifica 70 sequenze, con 1.571 righe e 869 movimenti. Coincidono comandi, argomenti e commenti delle sequenze estratte. Per gli avvii verifica anche il ritorno alle coordinate assolute, le unità in millimetri e la modalità E scelta per il modello. La rilettura dello stesso G-code di OrcaSlicer dà uno scarto percentuale assoluto di durata con mediana 0,143% e massimo 0,197%. Questo confronto misura lo stimatore. I tempi di slicing e i percorsi delle pareti sono misurati separatamente.
+
+**Limiti del primo strato.** I profili comuni Q e X3, Q1 Pro e X-Plus 4 calcolano l’avvicinamento dai limiti del piatto e dell’impronta. I test combinano piatti da 100 × 100, 200 × 200 e 240 × 300 mm con altezze iniziali di 0,15, 0,20 e 0,28 mm e ugelli da 0,4 e 0,6 mm. Il solido conserva nove strati regolari sopra il primo. La [verifica delle sequenze](../src/job/gcode/layer_change/lifecycle/priming/qidi.rs) controlla anche che i due comandi di retrazione e recupero dei profili Q e X3 abbiano valori opposti dopo la sostituzione delle variabili.
+
+**Portata e pulizia.** Q2 e Q2C stampano due linee di calibrazione. Ender-3 V4 ne stampa una. Il [calcolo di riferimento](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode.cpp#L760) usa l’altezza normale per la portata della parete esterna e applica il limite del filamento. Le prove usano 2, 12 e 24 mm³/s. Nella prima estrusione Qidi la divisione intera `24/20` vale 1. Un limite di 2 mm³/s produce quindi `F120` quando la portata richiesta supera il limite. Per la sola simulazione le sequenze conservano la pulizia assoluta a Z = −0,1 mm di Q2 e quella relativa di −0,3 mm di Q2C e Ender-3 V4. Una quota iniziale inferiore a 0,3 mm porta anche Q2C sotto lo zero. I test unitari e le 14 varianti rifiutate dal parser coprono passate incomplete, assi scambiati, temperature discordanti, parametri aggiuntivi e movimenti negativi isolati. Nessuna prova fisica è stata eseguita.
+
+**Profilo con errore.** Il vecchio nome `chamber_temperatures` è un [alias in fase di importazione](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintConfig.cpp#L9935). Usato tra parentesi quadre nello script di `fdm_machine_x_common`, provoca l’errore `Variable does not exist` in OrcaSlicer. Il confronto verifica l’errore e il campo inattivo in Rust. Sei delle 70 prove usano una copia con il nome singolare `chamber_temperature`. Il profilo originale resta escluso dal conteggio dei nuovi avvii riconosciuti.
+
+**Altri modelli.** Il confronto include l’avvio Anker con `M4899 T3`, quattro combinazioni di riscaldamento del piatto e dei due comandi ugello per FELIX Food Twin e la chiusura LulzBot Mini 1. Dopo `G92 E5`, il movimento verso E0 e il successivo E5 retraggono e ripristinano 5 mm in modalità assoluta. In modalità relativa solo il secondo movimento estrude 5 mm. La simulazione mantiene un solo utensile logico e non esegue le macro del firmware.
+
+**Regressioni.** Le dieci nuove dichiarazioni attivano un campo in ciascuno di 42 profili ereditati. I 28 Qidi, 12 Anker, un Creality e un LulzBot mantengono i 54.079 movimenti esistenti, con 444 movimenti iniziali e quattro finali in più. Sulle 585 assegnazioni di utensile cambiano dieci file di cinque preset. I 1.122 movimenti originali di questi file restano identici e si aggiungono 40 movimenti di avvio. I 73 profili di controllo restano invariati. I confronti cumulativi coprono 192 avvii e 204 chiusure.
+
+**Prossimi gruppi.** Il [rapporto](../scripts/hook_backlog.py) elenca 211 dichiarazioni ancora inattive in 161 testi distinti per campo. Su 56 testi brevi, 1.251 omissioni singole individuano due dichiarazioni e 15.861 prove su coppie ne individuano altre due. Le copie servono solo a localizzare le incompatibilità. La colonna `active_lines` conta le righe non vuote esclusi i commenti. I cinque avvii brevi di Artillery X3, Meltingplot e LONGER condividono parametri termici o di velocità già disponibili nel profilo. Per ogni arco FLSun misurabile, `purge_radii_mm` registra il numero di riga e le distanze dal centro in partenza e in arrivo. Q5, S1 e T1 hanno raggi uguali. I due archi QQ-S Pro differiscono di meno di 0,001 mm. Super Racer e V400 passano da 150 a 130 mm. Il rapporto non modifica le coordinate.
+
+Per ripetere i confronti, conservare come `previous_check` il binario precedente all’estensione. Senza `--previous` il confronto esegue le 60 varianti fisse.
+
+```sh
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+python3 -B scripts/qidi_start_benchmark.py "$orca" "$profiles" --previous "$previous_check" --csv qidistart.csv
+python3 -B scripts/hook_backlog.py "$archive" --previous "$previous_check" --csv backlog.csv --sequences sequences.csv --features features.csv
+```
+
+## Riscaldamento e pulizia tramite firmware
+
+Il [confronto con OrcaSlicer 2.5.4](../scripts/thermal_start_benchmark.py) verifica 58 sequenze con 403 righe e 25 movimenti. I sei testi originali coprono sette dichiarazioni, perché i due modelli Artillery X3 condividono l’avvio. Le altre 52 prove variano la configurazione sul cubo da dieci strati. Coincidono comandi e commenti delle sequenze estratte. Per gli avvii il confronto include i comandi automatici di riscaldamento precedenti allo script e il ripristino di unità e modalità XYZ ed E al termine.
+
+**Riscaldamento.** Artillery X3 Pro e Plus attendono la [temperatura di rammollimento](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PrintConfig.cpp#L3634) prima di `NOZZLE_WIPE` e quella del primo strato prima di `DRAW_LINE_ONLY`. Le prove impostano 55, 76 e 105 °C per la prima attesa. Il [controllo delle sequenze](../src/job/gcode/layer_change/lifecycle/priming/thermal.rs) verifica anche l’ordine delle cinque macro LONGER e la coerenza dei tre argomenti di velocità, provati a 60, 123,5 e 250 mm/s.
+
+**RepRapFirmware.** Nei due profili Meltingplot la temperatura di standby è la somma del primo obiettivo ugello e di `standby_temperature_delta`. Con l’ugello a 220 °C gli scarti di −221, −220, −12, 0 e 20 °C producono R−1, R0, R208, R220 e R240. Il parametro R conserva il segno. Il valore attivo S resta non negativo. Il comando [G10 con parametri per RepRapFirmware](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode/GCodeProcessor.cpp#L6515) imposta il riscaldamento. Sul profilo CHX il successivo `M568` usa lo stesso obiettivo S e seleziona lo stato attivo con A2. Solo la chiamata al percorso fisso `0:/sys/meltingplot/print_start` chiude queste sequenze. Il simulatore non legge file sulla macchina.
+
+**Movimenti.** L’avvio DeltaMaker ammette `G1 Z-40 F4000` solo tra G91 e G90 dopo il secondo G28. La quota fisica raggiunta dipende dall’origine della macchina. Il test di chiusura Vyper usa altezze massime di 2, 3, 20, 32 e 250 mm e offset Z tra −0,1 e 0,15 mm. Con il pezzo alto 2 mm sul limite di 2 mm, OrcaSlicer lascia `G1` con il solo commento. Rust conserva la riga senza aggiungere uno spostamento. Le prove negative comprendono sequenze troncate, file esterni diversi, utensili inattesi, temperature oltre i limiti e discese isolate. Tutte le prove sono simulazioni.
+
+**Durata.** Rileggendo in Rust i file di OrcaSlicer si misura uno scarto percentuale assoluto con mediana 0,127% e massimo 0,562%. Il massimo riguarda LONGER. In 29 prove di controllo, sostituire le macro LONGER o Meltingplot con un messaggio lascia identiche le durate calcolate da ciascun programma. Lo scarto fra gli stimatori rimane anche senza queste macro. La nuova opzione `estimate --klipper` seleziona il modello di movimento Klipper esistente. Su questi percorsi rettilinei non cambia la durata. Il tempo dei movimenti eseguiti internamente dalle macro resta escluso.
+
+**Regressioni.** Si attiva un campo in ciascuno di 39 profili ereditati, di cui 25 Meltingplot, otto LONGER, tre DeltaMaker, due Artillery e un Anycubic. Nei file simulati i 16.486 movimenti precedenti restano identici. Si aggiungono tre movimenti iniziali e due finali. I 73 profili di controllo e le 585 assegnazioni di utensile mantengono lo stesso hash. I confronti cumulativi con OrcaSlicer coprono 197 avvii e 205 chiusure. Sul profilo Blocks `fdm_machine_common` il nome `nozzle_temperature_inital_layer` genera `Variable does not exist` in OrcaSlicer e resta inattivo in Rust.
+
+**Analisi dei cambi di strato.** L’[audit dei campi inattivi](../scripts/pending_layer_audit.py) raggruppa le 12 dichiarazioni residue in nove testi. Su 20 scenari OrcaSlicer restituisce 170 eventi in 17 casi e rifiuta i tre scenari Prusa INDX per `used_tools` sul cubo a un utensile. I due Raise3D emettono comandi per T1. Il parser accetta una copia di prova con T0 e gli indici corrispondenti a zero. Solo i testi originali sono inviati a OrcaSlicer. I quattro Anycubic condividono 11 istruzioni di movimento o velocità al primo strato. I cinque Qidi producono dieci scatti per modalità. Nella modalità fluida si aggiungono da 70 a 110 istruzioni di movimento per file, inclusi dieci archi.
+
+Per ripetere le prove, conservare come `previous_check` il binario precedente all’estensione. Senza `--previous` restano le 52 varianti fisse. L’audit usa il parser corrente per identificare gli script ancora inattivi.
+
+```sh
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+python3 -B scripts/thermal_start_benchmark.py "$orca" "$profiles" --previous "$previous_check" --csv heatstart.csv
+python3 -B scripts/pending_layer_audit.py "$orca" "$profiles" --csv pending.csv
+```
+
+## Spurgo e temperature prima dello strato
+
+Riferimento OrcaSlicer 2.5.4 per Linux. La [prova dei cambi di strato](../scripts/prelayer_benchmark.py) confronta i blocchi fra due marcatori in dieci strati. Include commenti, temperature, ventole e movimenti. Il confronto delle durate rilegge l’intero G-code del riferimento con due versioni di `estimate`. Il percorso di stampa del simulatore può differire. Nessun comando viene inviato alla stampante.
+
+```sh
+python3 -B scripts/prelayer_benchmark.py "$orca" "$profiles" --previous "$previous_check" --previous-estimate "$previous_estimate" --csv prelayer.csv
+python3 -B scripts/pending_layer_audit.py "$orca" "$profiles" --csv pending.csv
+python3 -B scripts/placed_wall_benchmark.py "$orca" --csv placed.csv --strict
+python3 -B scripts/placed_wall_benchmark.py "$orca" --rectangles --angles $(seq -90 7.5 82.5) -127.5 -40 --csv sweep.csv
+```
+
+Per ripetere il confronto, `previous_check` e `previous_estimate` sono gli esempi `preset_check` ed `estimate` compilati dopo il gruppo [riscaldamento e pulizia](#riscaldamento-e-pulizia-tramite-firmware), prima di questi cambi di strato. Le 61 prove coprono tre testi originali, 16 combinazioni di diametro, firmware e modalità di estrusione, sei modifiche alla geometria o velocità dello spurgo e 36 combinazioni di testa, modalità, temperatura e altezza iniziale. I materiali sono PLA, PETG, ABS e TPU.
+
+Coincidono **610 eventi su 610**, con 1.790 righe, 251 movimenti, 760 istruzioni di riscaldamento e 200 comandi della ventola. Entrambi i motori rifiutano separatamente il Pro3 con estrusione assoluta e azzeramento di E. Sui profili Right il valore richiesto all’indice 1 ricade sull’unico materiale, mantenendo `T1` nel comando di riscaldamento.
+
+Le condizioni di Raise3D confrontano `layer_z` con l’altezza iniziale più due strati. Con un primo strato da 0,28 mm e un modello STL alto 2,08 mm, al terzo strato il valore accumulato supera la soglia di un’unità nell’ultima cifra binaria. La temperatura cambia già su quello strato. La stessa impostazione su un modello alto 2 mm mantiene il valore iniziale per tre strati. La simulazione conserva le quote dei percorsi e calcola separatamente il valore per le condizioni.
+
+| Durate ricalcolate sugli stessi G-code di OrcaSlicer | Casi | Errore assoluto mediano prima e dopo | Errore assoluto massimo prima e dopo |
+|---|---:|---:|---:|
+| Cambi di strato | 61 | 0,125% → 0,125% | 1,180% → 0,349% |
+| Sottoinsieme Klipper esplicito | 14 | 0,1075% → 0,00022% | 0,1382% → 0,00048% |
+| Riscaldamento e pulizia | 58 | 0,127% → 0,117% | 0,562% → 0,150% |
+| Avvii combinati | 197 | 0,140% → 0,140% | 1,047% → 0,218% |
+
+Klipper usa `M204 S` o il minimo fra `P` e `T` quando presenti insieme. Il solo `P500` è inefficace. Il calcolo della velocità in curva tiene conto di entrambi i tratti e della variazione di estrusione per millimetro. Il limite di crociera agisce anche su tratti rettilinei spezzati. Il calcolo usa tutta la coda disponibile. La prova non include le attese termiche reali o le operazioni interne delle macro.
+
+Sul catalogo, il parser riconosce 484 dichiarazioni su 484 prima del cambio strato e 402 su 408 dopo. Rimangono cinque riprese Qidi e un Prusa INDX con `used_tools` rifiutato dal riferimento nelle tre prove a un utensile. La verifica dei profili ereditati Anycubic trova 44 movimenti aggiuntivi e conferma i 2.726 originali. Delle 585 assegnazioni di controllo, quattro attivano lo script Raise3D e 36 cambiano solo nei tempi o in M73. Nei 40 file modificati sono identici i 16.806 movimenti G0–G3.
+
+### Controlli geometrici e priorità successive
+
+Il [confronto dei pezzi ruotati](../scripts/placed_wall_benchmark.py) conserva le coordinate della giunzione rispetto al centro del contorno, sul primo strato con scarto massimo. Passano tutti i 44 casi principali. Il gruppo di 16 rettangoli riproduce i due scarti già osservati. Estendendo la prova a 26 angoli per ciascuna combinazione di proporzioni e generatore passano **100 casi su 104**. Tutti gli scarti di larghezza, lunghezza e consumo sono inferiori allo 0,007%. La tolleranza sulla giunzione è 0,2 mm.
+
+| Rettangolo 4 × 8 mm | Rotazione | Distanza tra le giunzioni |
+|---|---:|---:|
+| Classic | −52,5° | 3,600 mm |
+| Classic | 52,5° e −127,5° | 7,600 mm |
+| Arachne | −40° | 8,410 mm |
+
+Il [confronto successivo](#giunzioni-allineate-sui-prismi-ruotati) verifica l’ordine dei candidati a parità di costo e la sensibilità agli arrotondamenti. Per la durata, il [confronto su 12 modelli](#esportazione-e-durata) trova al massimo lo 0,119% di errore rileggendo lo stesso G-code. Generando percorsi separati senza gli script iniziali e finali del riferimento, lo scarto massimo è del 25,759%. I tre casi con scarto superiore al 25% sono `medium`, `taper` e `rib`. Conviene verificare insieme verso delle pareti aperte, ritorni a vuoto e retrazioni fra strati. Si tratta di tempi di stampa simulati. I tempi di esecuzione dei programmi includono caricamento e scrittura dei file.
+
+## Verso delle pareti aperte e ritorni fra strati
+
+RustSlicer alternava il verso delle nervature per ripartire dall'estremità più vicina. Su `rib` questo eliminava 117,6 mm di viaggi fra strati e otto retrazioni rispetto a OrcaSlicer 2.5.4 per Linux. Ora i due programmi eseguono nove retrazioni complete e depositano entrambi 147 mm di parete. Il tempo stimato è quindi aumentato, avvicinandosi al riferimento.
+
+Per una nervatura quadrangolare isolata con una sola linea Arachne, la scelta iniziale tiene conto della proiezione delle estremità sull'asse X dopo la compensazione della larghezza. Se le proiezioni si sovrappongono ha precedenza l'estremità con Y maggiore. Sulle pareti appoggiate il rilevamento degli sbalzi inverte il verso dopo il primo strato e poi lo mantiene. Se solo un'estremità è appoggiata, la stampa procede da quella verso lo sbalzo. Il comportamento osservato dipende anche dall'ordine in cui `PerimeterGenerator.cpp` di OrcaSlicer visita le estremità. Resta da verificarlo su altre piattaforme.
+
+Il generatore G-code può combinare il cambio di quota con il viaggio XY anche dopo una retrazione senza sollevamento. Il controllo della velocità confronta la componente verticale del movimento con il limite Z. I viaggi che richiedono un sollevamento o una deviazione mantengono i passaggi dedicati.
+
+### Prova su dieci strati
+
+Conservare come `previous` l'esempio `inspect` compilato alla fine del gruppo precedente. Usare la stessa disposizione automatica e le stesse velocità nei due motori. Ripetere la prova separatamente con il bordo di adesione automatico.
+
+```sh
+cargo build --release --examples --locked
+python3 -B scripts/fixtures.py fixtures
+python3 -B scripts/open_wall_benchmark.py "$orca" --previous "$previous" --csv open.csv --strict
+python3 -B scripts/open_wall_benchmark.py "$orca" --previous "$previous" --brim auto_brim --csv auto.csv
+python3 -B scripts/export_benchmark.py "$orca" --output .
+```
+
+Le 174 combinazioni comprendono 112 prove di orientamento, 48 di lunghezza e precisione, 12 di estrusione, velocità Z e cucitura e due sbalzi in direzioni opposte. Ogni caso richiede uno scarto massimo di 0,002 mm sia per gli estremi ordinati della parete sia per la distanza percorsa a vuoto in XY su ciascuno strato. Devono coincidere anche il tipo di percorso iniziale e la sequenza degli strati con retrazioni complete. La durata è misurata separatamente.
+
+| Bordo | Casi superati prima → dopo | Strati con estremi coincidenti | Errore assoluto mediano di durata | Errore assoluto massimo |
+|---|---:|---:|---:|---:|
+| Assente | 0 → 174 su 174 | 893 → 1.740 su 1.740 | 25,767% → 0,006% | 28,756% → 0,055% |
+| Automatico | 0 → 146 su 174 | 893 → 1.740 su 1.740 | 25,733% → 0,007% | 28,756% → 2,340% |
+
+Senza bordo gli scarti massimi sono inferiori a 0,00069 mm sugli estremi e a 0,00135 mm sui viaggi. Prima della [correzione del brim](#brim-e-ritorno-alla-parete) rimanevano differenze nell'avvicinamento del primo strato su pezzi lunghi 1, 2 e 5 mm. In sette di questi 28 casi RustSlicer completa due retrazioni sul primo strato e OrcaSlicer una.
+
+### Effetto sui dodici modelli di controllo
+
+Le stime di riferimento sono identiche nelle due esecuzioni. Escludendo gli script iniziali e finali, l'errore assoluto mediano scende da 1,671% a 0,505%. Includendo anche i movimenti iniziali e finali predefiniti di OrcaSlicer la mediana resta al 21,8%. Questi dati riguardano il tempo di stampa simulato.
+
+| Modello senza script | Scarto prima | Scarto dopo | RustSlicer (s) | OrcaSlicer (s) |
+|---|---:|---:|---:|---:|
+| `rib` | −25,178% | −0,002% | 8,912806 | 8,913 |
+| `medium` | −25,759% | −0,004% | 8,660623 | 8,661 |
+| `taper` | −25,725% | −0,006% | 8,699497 | 8,700 |
+| `hole` | −12,447% | −12,784% | 60,624131 | 69,510 |
+
+Il caso peggiore rimasto è `hole`. L'avvicinamento più rapido accentua lo scarto. Nel confronto dei percorsi con Marlin 2 il riempimento solido di RustSlicer conserva 96 segmenti per 575,04 mm contro 664 per 611,13 mm nel riferimento. I viaggi XY dopo il primo posizionamento misurano 232,58 mm contro 335,19 mm e le retrazioni complete sono 31 contro 40. Il [confronto successivo](#riempimento-a-tre-linee-intorno-ai-fori) misura il contributo delle diramazioni a larghezza variabile intorno al foro.
+
+Superati 1.096 test Rust, i controlli di formattazione e Clippy per entrambi i manifesti. Passano le 41 prove rastremate sia con sia senza cucitura dipinta, le 44 prove di posizionamento e i 61 cambi di strato. In questa versione rimanevano le quattro differenze di cucitura su 104 rettangoli ruotati descritte sopra. Nelle 14 prove di parete la mediana dei tempi di esecuzione è 3,31 ms per RustSlicer e 203,78 ms per OrcaSlicer. I valori includono avvio della CLI e operazioni sui file.
+
+## Riempimento a tre linee intorno ai fori
+
+Su `hole.stl` con un solo perimetro, il riempimento interno occupa una fascia di circa 1,243 mm. Le due linee vicine alle pareti mantengono la larghezza di 0,4 mm. La linea centrale misura circa 0,572 mm sui lati. Dove il disco inscritto nell'angolo ammette quattro passate, la linea centrale si biforca e si richiude. Con un foro più raccordato può restare spazio per un quinto cordone. In quel caso il diametro utile residuo determina il raggio della passata breve, secondo [SkeletalTrapezoidation.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp#L2077).
+
+Una seconda modifica riguarda il primo strato. Le righe monotone collegate procedono in ordine di scansione anche se la cucitura della parete è più vicina all'ultima riga. Quando una riga incontra il foro, il motore completa la striscia più vicina e poi l'altra prima di tornare alle righe intere. La direzione rimane configurabile. I motivi Hilbert, a spirale e a ottagramma conservano la curva quando rimane un nucleo dopo l'erosione di un passo.
+
+### Modello con foro e dodici modelli di controllo
+
+Il riferimento è OrcaSlicer 2.5.4 per Linux. La versione precedente di RustSlicer include le modifiche al verso delle pareti aperte. Le misure usano Marlin 2 e dieci strati da 0,2 mm. I viaggi escludono il posizionamento iniziale e le retrazioni contano solo i cicli completati.
+
+| Grandezza su `hole.stl` | Prima | Dopo | OrcaSlicer |
+|---|---:|---:|---:|
+| Segmenti di riempimento solido interno | 96 | 672 | 664 |
+| Percorso del solido interno (mm) | 575,040 | 611,253 | 611,134 |
+| Filamento del solido interno (mm) | 19,810 | 20,993 | 20,958 |
+| Viaggi XY (mm) | 232,578 | 334,554 | 335,195 |
+| Retrazioni complete | 31 | 40 | 40 |
+| Stima di stampa senza script di avvio e fine (s) | 60,624 | 69,419 | 69,510 |
+
+Su questo pezzo lo scarto di durata passa da −12,784% a −0,131%. Rimangono un segmento in più per strato interno e circa 0,62 mm di differenza nei viaggi dell'ultimo strato. La nuova sequenza impiega più tempo nella simulazione perché percorre quasi 102 mm in più a vuoto e completa altre nove retrazioni.
+
+Sui dodici modelli senza script iniziali e finali, l'errore assoluto mediano scende da 0,505% a 0,254%. Lo scarto massimo scende da 12,784% a 2,629% su `transition.stl`. Includendo i movimenti iniziali e finali del riferimento la mediana resta al 21,8%. Il ricalcolo sugli stessi G-code del riferimento mantiene una mediana dello 0,061%. Queste stime escludono una verifica fisica in stampa.
+
+### Prove sulle cornici
+
+```sh
+cargo build --release --examples --locked
+python3 -B scripts/fixtures.py fixtures
+python3 -B scripts/corner_benchmark.py "$orca" --baseline "$previous" --strict
+python3 -B scripts/corner_benchmark.py "$orca" --baseline "$previous" --middle
+python3 -B scripts/corner_clearance.py
+python3 -B scripts/corner_clearance.py --middle
+python3 -B scripts/export_benchmark.py "$orca" --output .
+```
+
+La serie `--middle` usa 14 spessori da 1,775 a 2,100 mm a passi di 0,025 mm con un perimetro. Per ogni perimetro aggiuntivo aumenta lo spessore di 0,71416 mm. Le 42 prove includono anche spessori vicini alle transizioni. Per il confronto prima e dopo, `previous` è il percorso dell'eseguibile `inspect` precedente. I due programmi usano [flow.json](../examples/flow.json) sia con sia senza compensazione del flusso sulle piccole superfici. Le tolleranze preesistenti sono 5% sul percorso e sul filamento grezzo, 6% sul filamento compensato, 3 punti percentuali sull'effetto della compensazione, 0,02 mm sulle larghezze a metà lato e 2% sul filamento delle facce.
+
+| Confronto su 42 cornici | Prima | Dopo |
+|---|---:|---:|
+| Casi entro tutte le tolleranze geometriche e di flusso | 5 | 41 |
+| Scarto mediano sul percorso interno | 6,202% | 0,489% |
+| Scarto mediano sul filamento grezzo | 5,501% | 0,405% |
+| Scarto mediano sul filamento compensato | 3,746% | 0,999% |
+| Scarto mediano di larghezza a metà lato | 0,05042 mm | 0,00039 mm |
+| Sequenze di pressure advance identiche | 2 | 10 |
+
+Il pressure advance viene confrontato separatamente. La sequenza cambia con il raggruppamento dei tratti di portata simile. La cornice da 2,10 mm con una parete supera le tolleranze sul filamento grezzo (5,473%), sulla compensazione (4,321 punti) e sulla larghezza (0,0342 mm). In questo caso il riferimento divide la faccia tra righe rettilinee e regioni concentriche. RustSlicer usa ancora anelli completi.
+
+Passano anche le 39 cornici della serie originale. Le prove di distanza dal foro usano cornici rettangolari con sei orientamenti per spessore. Sulle 126 originali e sulle 252 nuove, nessuno dei 379.188 segmenti estrusi attraversa il foro. La verifica riguarda gli assi dei percorsi nel G-code. Non misura l'espansione reale del materiale.
+
+Sui motivi piani, la prova `plane_benchmark.py --shapes --strict` rimane fuori tolleranza su due casi. I risultati delle 72 configurazioni coincidono con quelli della versione precedente. Restano le differenze del riempimento sparso Hilbert e a ottagramma su `terrace.stl`. Passano le 30 verifiche dei viaggi e le 14 delle pareti. I due casi diagnostici di viaggio con attraversamenti mantengono 100 retrazioni contro 102 e 60 contro 62. Passano i 1.099 test Rust e i controlli di formattazione e Clippy per la libreria e l'app.
+
+Su `hole.stl` la mediana del tempo di esecuzione della CLI passa da 6,45 a 7,46 ms per RustSlicer. OrcaSlicer misura 203,52 ms. Il confronto usa un avvio preliminare e 21 misure per eseguibile in ordine alternato. Include l'avvio dei programmi e l'esportazione del G-code. RustSlicer scrive sullo standard output, OrcaSlicer su disco con le statistiche. Le misure dipendono dal carico del sistema e non isolano il tempo del solo algoritmo geometrico.
+
+## Giunzioni allineate sui prismi ruotati
+
+Sui quattro casi discordanti, OrcaSlicer 2.5.4 per Linux seleziona lo stesso spigolo su tutti e dieci gli strati. Anche ripetendo l’esportazione con più cifre decimali lo scarto persiste. Un arrotondamento sulla griglia interna di 0,000001 mm può spostare la penalità di una sola unità nell’ultima cifra binaria del punteggio. Per questo la scelta basata soltanto sull’ordine di visita perdeva anche spigoli distanti 8,41 mm.
+
+Il confronto usa un perimetro da 0,4 mm, strati da 0,2 mm, nessuna superficie piena, nessun riempimento e nessuna interruzione alla giunzione. Il modello 3MF applica la rotazione all’istanza. RustSlicer riceve l’angolo effettivo della matrice a singola precisione. La misura è la distanza fra i punti iniziali della parete esterna rispetto al centro dei rispettivi ingombri XY.
+
+```sh
+cargo build --release --example inspect --locked
+python3 -B scripts/fixtures.py fixtures
+python3 -B scripts/placed_wall_benchmark.py "$orca" --rectangles \
+  --angles $(seq -90 7.5 82.5) -127.5 -40 --csv sweep.csv --strict
+python3 -B scripts/placed_wall_benchmark.py "$orca" --strict
+python3 -B scripts/placed_wall_benchmark.py "$orca" --rust-export --strict
+python3 -B scripts/seam_benchmark.py "$orca" --centered --baseline "$previous" --strict
+python3 -B scripts/wall_benchmark.py "$orca" --repeats 3
+```
+
+La serie originale passa da 100 a **104 casi su 104**, con distanza massima di 0,000612 mm. Le differenze massime rispetto a OrcaSlicer per larghezza, lunghezza del percorso e filamento restano rispettivamente 0,00026%, 0,00621% e 0,00079% o inferiori. Passano anche le 44 prove di posizionamento e le stesse 44 con esportazione e rilettura 3MF. Sulle forme centrate rimangono entro 0,4 mm tutte le 984 misure per generatore. Superate le 14 prove di parete, comprese nervature, transizioni e interstizi.
+
+La prova estesa riduce la tolleranza a 0,001 mm e richiede il rispetto della soglia su tutti e dieci gli strati. Le prime quattro basi misurano 4 × 8, 16 × 8, 6 × 10 e 2 × 10 mm. Gli angoli vanno rispettivamente da −89° a 90° a passo 1°, da −87° a 87° a passo 3° e da −88° a 88° a passo 4° per entrambe le ultime due. Per ciascuna base si aggiungono gli angoli −52,5°, 52,5°, −127,5°, −40°, 30°, 51°, 53°, 52° e 54°, eliminando le ripetizioni. Dopo la correzione sono state provate anche due basi nuove di 5,5 × 14,5 e 11 × 4,5 mm, con 33 angoli da −173° a 179° a passo 11°.
+
+| Basi | Generatore | Prima | Dopo | Distanza massima dopo |
+|---|---|---:|---:|---:|
+| Prime quattro | Classic | 323/352 | 352/352 | < 0,000661 mm |
+| Prime quattro | Arachne | 281/352 | 352/352 | < 0,000661 mm |
+| Due aggiuntive | Classic | 66/66 | 66/66 | < 0,000612 mm |
+| Due aggiuntive | Arachne | 62/66 | 66/66 | < 0,000615 mm |
+
+Il campione misura l’accordo fra coordinate del G-code. Non dimostra la qualità della superficie stampata o la stessa precisione per sezioni non rettangolari, pareti a larghezza variabile o profili con compensazioni diverse. Sono stati superati 1.100 test Rust e i controlli di formattazione e Clippy per la libreria e l’app.
+
+Sulla base da 4 × 8 mm le mediane di 21 esecuzioni CLI, dopo un avvio preliminare e alternando l’ordine dei programmi, sono espresse in millisecondi.
+
+| Generatore e angolo | RustSlicer prima | RustSlicer dopo | OrcaSlicer 2.5.4 |
+|---|---:|---:|---:|
+| Classic a 52,5° | 2,403 | 2,410 | 181,325 |
+| Arachne a −40° | 2,238 | 2,494 | 189,195 |
+
+I tempi comprendono caricamento e scrittura del G-code. RustSlicer legge un STL con rotazione passata alla CLI e scrive sullo standard output, OrcaSlicer legge un 3MF e salva su disco anche le statistiche. Su Arachne la mediana aumenta di 0,256 ms. Gli intervalli fra primo e terzo quartile si sovrappongono ampiamente (2,065–2,663 e 2,001–2,745 ms). Queste misure non isolano il costo della scelta del vertice.
+
+## Dischi manuali sul primo strato
+
+Il confronto usa la CLI di OrcaSlicer 2.5.4 per Linux e `inspect` in release. La misura del filamento è la somma delle estrusioni per il solo ruolo Brim. I limiti XY dei percorsi sono relativi al centro del modello. I dati sono simulazioni, senza prove fisiche sulla A1.
+
+| Serie | Casi | Scarto massimo di filamento |
+|---|---:|---:|
+| Cubo e cornice da 8 × 8 × 2 mm, Classic e Arachne | 44 | 0,247% |
+| Rotazioni dell’oggetto e dell’istanza, Classic e Arachne | 24 | 0,273% |
+| 29 processi A1 con Bambu PLA Basic e quattro disposizioni dei dischi | 116 | 0,283% |
+
+Nei primi 68 casi coincidono la presenza del brim e il numero di anelli. Dove il brim è presente, lo scarto massimo sugli estremi XY è 0,0005 mm. Le prove includono punti sollevati, dischi sovrapposti, foro, larghezza zero, flusso ridotto, skirt e compensazione del piede d’elefante. Nei primi 44 casi il salvataggio e la riapertura del 3MF con lo stesso profilo conservano il G-code Rust.
+
+Per la A1 sono stati usati i quattro ugelli da 0,2 a 0,8 mm, piatto PEI testurizzato, distanza di 0,1 mm e larghezza di 3 mm. Le configurazioni includono due angoli opposti, due dischi sovrapposti, un disco esterno con uno nel foro e quattro angoli. Lo scarto mediano sul filamento del brim è 0,165%. I 116 confronti separati sui profili standard senza intervento manuale conservano byte per byte il G-code Rust della versione precedente.
+
+```sh
+cargo test --locked --test adhesion painted
+cargo test --locked --test threemf manual_brim
+cargo test --locked --manifest-path app/Cargo.toml editing_manual_ears
+```
+
+## Brim e ritorno alla parete
+
+Su una nervatura da 2 × 0,3 mm ruotata di 89°, l’ultimo anello del bordo automatico terminava abbastanza lontano dalla parete da superare la soglia di retrazione di 2 mm. La differenza nasceva dal verso di percorrenza del bordo interno e dalla suddivisione degli archi agli angoli. Dopo la correzione l’ultimo spostamento misura circa 1,965 mm. La soglia di retrazione è invariata.
+
+Il calcolo usa il passo del primo strato riportato sulla griglia da 0,000001 mm. I raccordi usano passi angolari costanti e terminano sulla normale del lato successivo. Il primo arretramento vale mezzo passo. A ogni iterazione successiva la fascia si restringe di 1,3 passi per lato e si riallarga di 0,3. La semplificazione Douglas-Peucker impiega una tolleranza di 0,0125 mm. Gli anelli interni vengono invertiti solo dopo il calcolo, così il verso di stampa non cambia il lato su cui cade l’ultimo segmento di ciascun arco.
+
+### Confronto delle nervature
+
+Per ripetere le prove con OrcaSlicer 2.5.4 per Linux, conservare come `previous` l’eseguibile `inspect` precedente alla modifica del bordo. Il [confronto dei percorsi aperti](../scripts/open_wall_benchmark.py) continua a misurare gli estremi delle pareti, le retrazioni e la distanza a vuoto su ciascuno dei dieci strati. Le opzioni di precisione controllano anche il numero di viaggi sul primo strato ed entrambi gli estremi di ciascun viaggio, con la stessa tolleranza di 0,002 mm.
+
+```sh
+cargo build --release --example inspect --locked
+python3 -B scripts/fixtures.py fixtures
+python3 -B scripts/open_wall_benchmark.py "$orca" --previous "$previous" --csv open.csv --strict
+python3 -B scripts/open_wall_benchmark.py "$orca" --previous "$previous" --brim auto_brim --csv auto.csv
+python3 -B scripts/open_wall_benchmark.py "$orca" --previous "$previous" --brim auto_brim --high-precision --csv precise.csv --strict
+python3 -B scripts/open_wall_benchmark.py "$orca" --previous "$previous" --brim auto_brim --match-precision --csv equal.csv --strict
+python3 -B scripts/adhesion_benchmark.py "$orca"
+```
+
+| Brim | Decimali XY Rust / Orca | Casi superati prima → dopo | Scarto massimo sulla distanza a vuoto per strato dopo | Errore massimo sul tempo di stampa dopo |
+|---|---|---:|---:|---:|
+| Assente | 6 / 3 | 174 → 174 su 174 | 0,001344 mm | 0,055% |
+| Automatico | 6 / 3 | 146 → 168 su 174 | 0,003018 mm | 0,131% |
+| Automatico | 6 / 4 | 142 → 174 su 174 | 0,000350 mm | 0,135% |
+| Automatico | 3 / 3 | 142 → 174 su 174 | 0,000668 mm | 0,151% |
+
+Il confronto originale con sei e tre decimali mantiene i criteri di accettazione precedenti. Le sei differenze residue riguardano il totale delle distanze con 14 anelli a 87°, 89° e 90° sulla nervatura da 5 mm. Ciascun estremo dei viaggi differisce di meno di 0,00070 mm. L’accumulo degli arrotondamenti nella somma supera la soglia anche se i singoli estremi concordano. A tre decimali per entrambi l’errore massimo sui singoli estremi è 0,001 mm. In tutte le varianti con bordo automatico le sequenze di retrazione passano da 167 a 174 coincidenze. Nei 1.740 strati della serie restano entro tolleranza gli estremi delle pareti.
+
+### Brim esterno a larghezza impostata
+
+Una seconda serie varia la lunghezza della nervatura (1,5, 4 e 8 mm), l’angolo (0°, 17°, 45°, 79° e 90°), la larghezza richiesta del bordo (0,8, 2,2 e 5,1 mm) e la distanza dal pezzo (0, 0,1 e 0,3 mm). Con la stessa larghezza del cordone e lo stesso passo del primo strato, i due programmi producono 2, 6 o 14 anelli. Confrontando i punti iniziali e finali di ogni anello con l’esportazione a quattro decimali di OrcaSlicer si ottengono 135 casi su 135 entro 0,002 mm. Lo scarto massimo è 0,000187 mm. Il verso è antiorario in tutti i casi. Gli errori massimi su lunghezza del percorso e filamento sono inferiori allo 0,00143% e allo 0,00011%. La prova di adesione generale supera i 34 controlli e riporta separatamente tre casi diagnostici. Superati 1.102 test Rust, formattazione e Clippy per la libreria e l’app.
+
+### Tempi di esecuzione sui pezzi corti
+
+Con il brim automatico e tre decimali XY, la mediana delle durate della CLI su 21 esecuzioni dopo un avvio preliminare, alternando l’ordine dei programmi, è riportata in millisecondi.
+
+| Nervatura | RustSlicer prima | RustSlicer dopo | OrcaSlicer 2.5.4 |
+|---|---:|---:|---:|
+| 2 mm a 89°, quattro anelli | 4,493 | 3,351 | 186,722 |
+| 5 mm a 90°, quattordici anelli | 16,761 | 4,731 | 171,974 |
+
+Il calcolo sugli anelli convessi evita di ripetere operazioni booleane sulla fascia a ogni passaggio. I tempi comprendono avvio, caricamento e produzione del G-code. RustSlicer usa lo standard output e OrcaSlicer scrive su disco anche le statistiche. Queste misure riguardano due modelli piccoli. Il confronto non verifica la tenuta fisica del bordo né la selezione della larghezza automatica per materiali diversi.
+
+## Nervature rastremate con più pareti
+
+Il confronto usa OrcaSlicer 2.5.4 per Linux e due eseguibili RustSlicer in modalità release, prima e dopo l'estensione del [calcolo delle pareti](../src/walls/taper.rs). Il profilo di partenza è [material.json](../examples/material.json) con compensazione di ritiro neutra, primo strato largo 0,4 mm e raffreddamento senza rallentamento nel riferimento. La [prova esistente](../scripts/taper_benchmark.py) con `--wide` genera 158 configurazioni su pezzi lunghi 20 mm e alti 2 mm. Le famiglie sono indicate dal prefisso del nome.
+
+| Serie | Casi | Variabili |
+|---|---:|---|
+| `n` | 88 | Da due a sei giri, estremità stretta da 0,28 a 1,65 mm, estremità larga da 1,9 a 4,5 mm |
+| `d` | 49 | Sette geometrie con `wall_distribution_count` pari a 1, 2, 3, 4, 5, 8 e 10 |
+| `r` | 21 | Tre geometrie a 15°, 37°, 90°, 125°, 180°, 239° e 307° |
+
+Ogni configurazione deve rispettare tutti i limiti. In ciascuna delle 19 sezioni trasversali di ognuno dei 10 strati devono coincidere il numero e il ruolo dei cordoni, con larghezze entro 0,01 mm. Lo scarto del filamento totale deve restare entro l'1%. La somma degli scarti assoluti per ruolo divisa per il consumo del riferimento deve restare entro il 2%. Si confrontano i percorsi di estrusione simulati. Il test non misura l'aderenza fisica, la resistenza, la posizione esatta delle giunzioni o l'ordine di visita. Un campione vicino a un'estremità può cambiare per un piccolo spostamento della traiettoria.
+
+```sh
+cargo build --locked --release --example inspect
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+orca=/percorso/OrcaSlicer
+prima=/percorso/precedente/inspect
+python3 -B scripts/taper_benchmark.py "$orca" --baseline "$prima" --wide --repeats 3
+python3 -B scripts/taper_benchmark.py "$orca" --baseline "$prima" --strict
+python3 -B scripts/taper_benchmark.py "$orca" --baseline "$prima" --paint --strict
+python3 -B scripts/wall_benchmark.py "$orca" --repeats 3
+```
+
+| Misura rispetto a OrcaSlicer 2.5.4 | Prima | Dopo |
+|---|---:|---:|
+| Sezioni con numero e ruoli uguali | 18.948 / 30.020 | 29.973 / 30.020 |
+| Sezioni anche entro 0,01 mm in larghezza | 5.314 / 30.020 | 29.873 / 30.020 |
+| Scarto mediano del filamento totale | 2,9568% | 0,0003% |
+| Scarto mediano per ruolo, somma dei valori assoluti | 6,0306% | 0,0004% |
+| Configurazioni entro tutte le soglie | 0 / 158 | 144 / 158 |
+| Serie `n` | 0 / 88 | 86 / 88 |
+| Serie `d` | 0 / 49 | 43 / 49 |
+| Serie `r` | 0 / 21 | 15 / 21 |
+
+La selezione privilegia i cunei larghi su cui la versione precedente abbandonava il calcolo diretto. Questi risultati descrivono quella famiglia di pezzi. Il tempo mediano per avvio da riga di comando, caricamento e generazione del G-code passa da 3,79 a 3,46 ms in RustSlicer. OrcaSlicer impiega 194,63 ms sulla stessa macchina. Sono mediane delle mediane di tre esecuzioni per configurazione. Il carico di avvio e di esportazione è diverso fra i programmi. RustSlicer usa lo standard output, OrcaSlicer scrive su disco anche le statistiche. Le tre esecuzioni di ciascun eseguibile Rust hanno prodotto G-code identico fra le ripetizioni.
+
+La serie `n` comprende sette cunei oltre l’angolo di transizione predefinito. In sei casi coincidono tutte le sezioni, nel settimo (`n4-0.28-4.0`) varia una sezione della superficie inferiore. In `n3-0.75-1.9` cambia la larghezza di una parete interna all’estremità larga. Nella serie `d` la differenza maggiore riguarda la linea centrale. RustSlicer la conserva in `d4-0.28-3.15`, `d5-0.28-3.15` e `d8-1.2-3.8` dove il riferimento la omette. Sono i tre casi con scarto totale superiore all’1%.
+
+Una prova separata su quattro geometrie (tre giri con estremità larga 2,4 mm, quattro con 3,15 mm e sei con 4 o 4,5 mm, sempre con punta da 0,28 mm) imposta `wall_transition_angle` a 6°, 8°, 12° e 15°. Quindici combinazioni rispettano le soglie. Per tre giri a 6° entrambi i programmi iniziano il deposito a 1,1374 mm dalla punta. La sezione a 1 mm è vuota e la prova standard la rifiuta. In questo caso si è verificata separatamente la posizione di inizio su tutti e dieci gli strati, entro 0,001 mm.
+
+Nella serie ruotata le sei configurazioni fuori tolleranza sono `r3-15`, `r3-239`, `r2-15`, `r2-37`, `r2-239` e `r2-307`. In questa serie lo scarto massimo del filamento è 0,0112%. I controlli precedenti conservano 41 configurazioni conformi su 41 sia con il modello STL sia con la giunzione dipinta nel 3MF, con 7.790 sezioni valide in ciascuna prova. Passano anche i 14 confronti di `wall_benchmark.py` per Classic e Arachne.
+
+## Raccordi e posizionamento delle nervature
+
+La prova ripete le [158 configurazioni precedenti](#nervature-rastremate-con-più-pareti) con le stesse soglie e OrcaSlicer 2.5.4. Qui “prima” indica il motore con il calcolo diretto già esteso a più pareti. La nuova versione semplifica le biforcazioni prima di calcolare le variazioni di flusso e collega le due passate monotone sul lato largo di una cavità rastremata.
+
+Il confronto originale centra la scatola di ingombro del modello in RustSlicer e usa la disposizione automatica in OrcaSlicer. Come mostra [Arrange.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arrange.cpp#L168), il secondo programma considera il contorno allargato con raccordi squadrati. Il centro può spostarsi su un pezzo asimmetrico ruotato. Se una sezione cade vicino al cambio di larghezza, lo spostamento può cambiare il valore campionato. Con `--arrange` entrambi dispongono il pezzo automaticamente su un piatto da 200 × 200 mm e le sezioni sono riferite a (100, 100). Le due prove misurano gli stessi modelli e si leggono separatamente.
+
+```sh
+cargo build --locked --release --example inspect
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+orca=/percorso/OrcaSlicer
+prima=/percorso/precedente/inspect
+python3 -B scripts/taper_benchmark.py "$orca" --baseline "$prima" --wide
+python3 -B scripts/taper_benchmark.py "$orca" --baseline "$prima" --wide --arrange --repeats 3
+python3 -B scripts/taper_benchmark.py "$orca" --baseline "$prima" --precision --strict
+python3 -B scripts/taper_benchmark.py "$orca" --baseline "$prima" --thickness
+```
+
+| Confronto | Prima | Dopo |
+|---|---:|---:|
+| Test originale | 144 / 158 | 149 / 158 |
+| Sezioni entro 0,01 mm nel test originale | 29.873 / 30.020 | 29.914 / 30.020 |
+| Disposizione automatica comune | 150 / 158 | 155 / 158 |
+| Sezioni entro 0,01 mm con disposizione comune | 29.939 / 30.020 | 29.980 / 30.020 |
+| Risoluzione e deviazione | 39 / 49 | 49 / 49 |
+| Variazione dello spessore | 22 / 44 | 42 / 44 |
+
+Il motore recupera cinque casi in entrambi i confronti. In `n3-0.75-1.9`, `d3-0.28-3.15`, `d8-0.28-3.15` e `d10-0.28-3.15` cambia il calcolo della larghezza nel raccordo. In `n4-0.28-4.0` le due passate del fondo si collegano all’estremità larga a 8,4395 mm dal centro. Nel verso opposto il test Rust verifica che il ritorno cambi lato. Le sei differenze sulle rotazioni scompaiono con la disposizione comune anche nell’eseguibile precedente.
+
+La prova `--precision` usa il cuneo da 0,28 a 3,15 mm, quattro pareti e distribuzione su tre linee. Le sette risoluzioni da 0,005 a 0,5 mm e le sette deviazioni da 0,005 a 0,05 mm producono 9.310 sezioni conformi su 9.310. Con deviazioni elevate, fondere tratti già suddivisi per regolare il flusso poteva alterare la larghezza locale lasciando quasi invariato il consumo complessivo.
+
+La prova `--thickness` varia l’estremità da 3,15 mm di ±0,001, ±0,005, ±0,01, ±0,05 e ±0,1 mm, includendo il valore originale, per distribuzioni su 3, 4, 5 e 8 linee. I due scarti rimasti corrispondono alle distribuzioni su 4 e 5 linee a 3,15 mm esatti. Basta una variazione di 0,001 mm in entrambe le direzioni perché il riferimento ripristini il cordone centrale.
+
+| Casi fuori soglia con disposizione comune | Filamento in più prima | Filamento in più dopo | Spazio centrale stimato in OrcaSlicer a 7 mm dal centro |
+|---|---:|---:|---:|
+| `d4-0.28-3.15` | 1,9156% | 2,0069% | 0,3224 mm |
+| `d5-0.28-3.15` | 1,8698% | 1,9779% | 0,3201 mm |
+| `d8-1.2-3.8` | 1,7043% | 1,7043% | 0,3054 mm |
+
+Il confronto geometrico usa l’unione dei tratti estrusi con estremità tonde e diametro uguale alla larghezza riportata nel G-code. Si misura lo spazio scoperto che attraversa l’asse della nervatura, verso il lato largo, su tutti e dieci gli strati. Nell’ultimo caso resta anche uno spazio di 0,3453 mm alla sezione a 8 mm. Entrambe le versioni Rust mantengono il cordone centrale e coprono l’asse in queste sezioni. La stima non considera lo schiacciamento, la diffusione del materiale o la tenuta effettiva.
+
+Con disposizione comune, le mediane delle tre misure per caso danno tempi mediani di 3,49 ms prima, 3,60 ms dopo e 219,81 ms in OrcaSlicer. Le tre esecuzioni di ciascun programma Rust producono lo stesso G-code. Le misure includono avvio e operazioni sui file. Parte della prova si è svolta insieme ad altri test. La differenza fra i tempi Rust è piccola rispetto alla variabilità osservata. I due programmi esportano il G-code in modo diverso, quindi i tempi non isolano la velocità del calcolo geometrico.
+
+## Interstizi Classic nelle nervature rastremate
+
+La [prova sulle nervature](../scripts/taper_benchmark.py) con `--gaps` confronta il G-code di OrcaSlicer 2.5.4 con due versioni release di RustSlicer, prima e dopo l’aggiunta del [calcolo diretto Classic](../src/walls/taper/classic.rs). Usa il profilo [material.json](../examples/material.json) con ritiro neutro, larghezza nominale e iniziale di 0,4 mm, dieci strati da 0,2 mm e rilevamento delle pareti sottili disattivato. Tutti i modelli sono cunei allungati a sezione quadrilatera, con lunghezze da 10 a 20 mm. La selezione è mirata ai casi in cui lo spazio residuo varia lungo il pezzo.
+
+```sh
+cargo build --locked --release --example inspect
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+orca=/percorso/OrcaSlicer
+prima=/percorso/precedente/inspect
+python3 -B scripts/taper_benchmark.py "$orca" --baseline "$prima" --gaps --repeats 3
+```
+
+Per ogni strato si allineano i centri dei rettangoli di ingombro della parete esterna. Il controllo degli interstizi richiede lo stesso numero di tratti `Gap infill` e, a meno di inversione e ordine, entrambi gli estremi e la larghezza di ciascun tratto entro 0,001 mm. Il filamento destinato agli interstizi deve coincidere entro l’1%. Se il riferimento non estrude, anche il percorso Rust deve essere vuoto. Il controllo sul pezzo completo richiede inoltre uno scarto sul filamento totale entro l’1% e la somma degli scarti assoluti per ruolo entro il 2% del consumo del riferimento.
+
+| Serie | Configurazioni | Interstizi prima | Interstizi dopo | Pezzo completo dopo |
+|---|---:|---:|---:|---:|
+| `n` · Da uno a tre giri e diverse larghezze ai due estremi | 33 | 1 | 33 | 21 |
+| `p` · Parete esterna precisa attiva o disattiva | 6 | 0 | 6 | 6 |
+| `s` · Lunghezza e apertura della punta | 30 | 0 | 30 | 30 |
+| `r` · Rotazione e inversione del cuneo | 52 | 0 | 52 | 52 |
+| `k` · Estremità sfalsate | 5 | 0 | 5 | 5 |
+| `f` · Soglia di lunghezza | 5 | 2 | 5 | 5 |
+| Totale | 131 | 3 | 131 | 119 |
+
+Le tre configurazioni conformi in precedenza erano quelle senza estrusione negli interstizi, `n1-1.6-2.4`, `f3-4.1` e `f1-14.21`. Con le nuove regole coincidono anche le 128 configurazioni che prevedono almeno una linea. Gli strati che superano il controllo geometrico passano da 30 a 1.310 su 1.310. Lo scarto massimo del filamento negli interstizi scende dal 100% allo 0,0050%. A 14,19 mm di soglia la linea di 14,2 mm resta intera prima della divisione in tre tratti. A 14,21 mm viene esclusa. Su un cuneo da 0,95 a 2,8 mm con tre giri il filtro può eliminare uno alla volta tre interstizi distinti.
+
+Per il pezzo completo si passa da 1 a 119 configurazioni entro tutte le soglie. Lo scarto mediano del filamento totale scende dal 3,4526% allo 0,0001%. Dei dodici casi rimasti, undici mostrano lo scarto maggiore nel riempimento solido interno. In `n1-0.85-2.0` si usano 2,7474 mm di filamento per il solido interno contro 2,2371 mm in OrcaSlicer, con uno scarto totale sul pezzo del 3,3652%, il massimo della serie. Nel dodicesimo caso, `n1-1.6-2.4`, la differenza maggiore riguarda il fondo.
+
+Le mediane dei tempi da riga di comando, calcolate sulle mediane di tre esecuzioni per configurazione, sono 2,33 ms prima, 2,45 ms dopo e 218,83 ms in OrcaSlicer. In ciascuna versione Rust il G-code rimane identico fra le tre ripetizioni. I tempi comprendono avvio e operazioni sui file, con carico concorrente variabile e modalità di esportazione diverse. La prova misura la geometria nominale e il filamento simulato. Non verifica la continuità del materiale stampato, l’adesione o la posizione della giunzione.
+
+## Solido interno nelle nervature rastremate
+
+La stessa prova `--gaps --repeats 3` confronta il nuovo pianificatore con la versione che aveva già recuperato gli interstizi Classic. Le soglie restano quelle della sezione precedente. Sul pezzo completo si passa da 119 a 131 configurazioni conformi su 131. Lo scarto massimo del filamento totale scende dal 3,3652% allo 0,1533%. La somma degli scarti assoluti per ruolo, in percentuale sul filamento totale di OrcaSlicer 2.5.4, scende nel caso peggiore dal 3,3653% allo 0,1534%. Il controllo geometrico dei soli interstizi continua a passare su tutti i 1.310 strati.
+
+| Configurazione e ruolo | Prima (mm di filamento) | Dopo (mm) | OrcaSlicer (mm) |
+|---|---:|---:|---:|
+| `n1-0.85-2.0` · Solido interno | 2,74743 | 2,23713 | 2,23712 |
+| `n1-0.95-2.5` · Solido interno | 4,51890 | 4,08337 | 4,11166 |
+| `n1-0.95-2.8` · Solido interno | 5,38101 | 5,15618 | 5,14865 |
+| `n1-1.6-2.4` · Solido interno | 6,34631 | 6,48569 | 6,49921 |
+| `n1-1.6-2.4` · Fondo | 1,70303 | 1,29845 | 1,29795 |
+
+Sul cuneo da 0,85 a 2 mm il solido forma un anello e una linea centrale. Invertendo il cuneo cambia l’ordine in cui si raggruppano le larghezze. I [test delle pareti](../tests/walls.rs) confrontano le tre larghezze della linea centrale in entrambi i versi e verificano che disattivare il rilevamento delle zone strette conservi l’interstizio. Sui cunei più larghi controllano la posizione e la larghezza delle passate parallele a Z = 0,6 mm in sei geometrie. Sul fondo e sulla faccia superiore la linea deve raggiungere il contorno interno anche quando la punta del trapezio è piatta.
+
+Rimangono differenze nelle lunghezze e nei raccordi delle linee laterali fra il bordo inclinato e le passate parallele. I controlli sul filamento possono compensare differenze locali all’interno dello stesso ruolo. La verifica geometrica su tutti gli strati riguarda solo gli interstizi. La prova non misura la qualità su pezzi stampati.
+
+Una seconda serie controlla 44 configurazioni su nervature lunghe 15 mm con una sola parete. Usa lo stesso profilo e le stesse soglie di `--gaps`. Per le quattro geometrie della tabella aggiunge le rotazioni di 90°, 180° e 270°. Per le otto coppie di larghezze seguenti usa anche 0°.
+
+| Punta (mm) | 0,93 | 0,86 | 0,90 | 1,34 | 0,82 | 0,92 | 0,78 | 1,46 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Estremità larga (mm) | 1,94 | 2,25 | 2,48 | 2,44 | 2,56 | 2,69 | 2,77 | 2,39 |
+
+Si passa da 8 a 44 configurazioni conformi su 44. Lo scarto massimo del filamento totale finale è dello 0,3830%. Tre di queste geometrie hanno guidato la correzione del passo e della fine delle linee. La serie costituisce quindi una prova di regressione.
+
+Con lo stesso eseguibile, le prove Arachne `--wide --arrange` e `--precision --strict` restano a 155 su 158 e 49 su 49. Le tre differenze sul cordone centrale sono descritte nella prova precedente sulle transizioni.
+
+Le mediane dei tempi sui 131 casi Classic sono 2,28 ms prima, 2,42 ms dopo e 226,23 ms in OrcaSlicer. Ogni configurazione usa la mediana di tre esecuzioni. Le misure includono avvio ed esportazione, con altri processi concorrenti e modalità di esportazione diverse fra i due programmi. Per isolare i dodici casi prima fuori soglia, una seconda misura esegue le due versioni di `inspect` in successione, invertendo l’ordine per ogni caso e ripetizione. Dopo un giro di riscaldamento, la mediana della somma dei dodici tempi su 20 giri sale da 29,34 a 36,78 ms. La versione nuova è più lenta in 18 giri su 20. A parità di versione e modello il G-code è identico fra le ripetizioni.
+
+Per separare le due fasi ho ripetuto la misura in memoria, con lo schema di [bench.rs](../examples/bench.rs) e lo stesso profilo per entrambe le versioni. Per ogni modello si misura la media di 100 chiamate a `Job::prepare_profile` oppure a `Job::simulation_gcode` su un lavoro già preparato. La tabella riporta la mediana delle somme sui dodici modelli in sette giri, alternando l’ordine dei programmi.
+
+| Operazione sui dodici modelli | Prima | Dopo |
+|---|---:|---:|
+| Preparazione del lavoro | 2,223 ms | 1,611 ms |
+| Generazione del G-code in memoria | 3,286 ms | 3,462 ms |
+| Dimensione totale del G-code | 191.889 byte | 218.453 byte |
+| Comandi G0 e G1 | 3.972 | 4.234 |
+
+In tutti e sette i giri la preparazione è più veloce e la generazione del G-code è più lenta. Il maggior costo della generazione spiega solo parte del tempo osservato da riga di comando. Le prove in memoria escludono l’avvio del processo, la lettura del modello e del profilo e la scrittura su standard output. Il risultato riguarda i dodici piccoli cunei selezionati.
+
+## Tempo di esportazione del G-code
+
+Il [formattatore dei movimenti](../src/job/gcode/fixed.rs) scrive i campi numerici frequenti nel buffer di uscita. I test confrontano il testo con la formattazione standard di Rust per lo zero con segno, le potenze di dieci, i valori estremi e i punti a metà fra due unità dell’ultima cifra. Per ciascun punto si controllano anche i due valori rappresentabili adiacenti, in entrambi i versi. Un controllo separato in modalità ottimizzata su un milione di valori a 3–7 decimali ha riprodotto il testo di riferimento in tutti i casi.
+
+Il confronto fra i due eseguibili `inspect` usa lo stesso orologio e lo stesso numero di thread. Le 505 coppie di file coincidono byte per byte, per 21.115.128 byte e 656.039 righe nella nuova versione. Le cinque serie di [nervature rastremate](../scripts/taper_benchmark.py) forniscono 423 casi. Altri 22 usano i profili di esempio, fra cui archi, retrazioni, velocità, ventole e giunti a sciarpa. Le ultime 60 prove combinano dieci modelli con le tre impostazioni di precisione, estrusione assoluta senza commenti ed estrusione relativa con commenti.
+
+Il confronto con OrcaSlicer 2.5.4 conferma 131 configurazioni Classic su 131 entro le soglie della prova `--gaps` e 1.310 strati su 1.310 per la geometria degli interstizi. Questa verifica riguarda i percorsi e il filamento. Il confronto byte per byte riguarda le due versioni di RustSlicer.
+
+```sh
+export RAYON_NUM_THREADS=2 SOURCE_DATE_EPOCH=1704164645
+cargo build --locked --release --example bench --example inspect
+target/release/examples/bench fixtures/cylinder.stl export 15 examples/arcs.json
+python3 -B scripts/taper_benchmark.py "$orca" --baseline "$prima" --gaps --strict
+```
+
+Per misurare la sola esportazione, `bench` carica la mesh e il profilo e prepara il lavoro prima di avviare il cronometro. Il confronto usa sette giri e alterna l’ordine delle due versioni per modello e giro. Ogni misura comprende 100 chiamate a `Job::simulation_gcode` per ciascuna delle dodici nervature della sezione precedente oppure 15 chiamate per ciascuno dei dieci altri esempi. Per le nervature si sommano le dodici medie nello stesso giro prima di calcolare la mediana. Eventuali dati calcolati una sola volta per lavoro vengono riutilizzati nelle chiamate successive.
+
+| Generazione in memoria | Prima (µs) | Dopo (µs) | Riduzione del tempo |
+|---|---:|---:|---:|
+| Dodici nervature insieme | 3.679,56 | 771,94 | 79,0% |
+| `bracket` con `material` | 551,82 | 118,96 | 78,4% |
+| `cube` con `scarf` | 299,41 | 111,34 | 62,8% |
+| `hole` con `frame_wipe` | 310,83 | 116,28 | 62,6% |
+| `cylinder` con `arcs` | 89,51 | 55,84 | 37,6% |
+| `cube` con `rates` | 416,44 | 126,46 | 69,6% |
+| `cube` con `retraction` | 411,40 | 80,93 | 80,3% |
+| `cube` con `dynamics` | 194,76 | 78,88 | 59,5% |
+| `bracket` con `flow` | 585,82 | 194,58 | 66,8% |
+| `bracket` con `cooling` | 683,93 | 193,36 | 71,7% |
+| `cube` con `vase` | 73,57 | 24,79 | 66,3% |
+
+La durata complessiva di `inspect` include l’avvio del processo, il caricamento, lo slicing e la lettura del G-code da standard output. Dopo un giro di riscaldamento, le dodici nervature passano da 26,39 a 26,53 ms per giro (+0,55%). Il nuovo programma impiega meno tempo in 12 giri su 20. Su pezzi così piccoli la prova non mostra un vantaggio complessivo stabile.
+
+Due modelli più grandi usano il profilo `examples/material.json` e dodici ripetizioni dopo il riscaldamento, sempre alternando l’ordine dei programmi. Il cubo ha lato 50 mm. La colonna ha 64 lati, diametro 16 mm e altezza 100 mm. Le dimensioni descrivono gli STL prima della compensazione per il ritiro. Anche qui i G-code coincidono byte per byte.
+
+| Modello | G-code (byte) | Mediana prima | Mediana dopo | Giri più veloci |
+|---|---:|---:|---:|---:|
+| Cubo | 842.985 | 22,78 ms | 12,52 ms | 10 su 12 |
+| Colonna | 3.871.590 | 242,35 ms | 155,12 ms | 12 su 12 |
+
+Il confronto fra le due versioni Rust è stato eseguito dopo le compilazioni e le prove con OrcaSlicer. I tempi dipendono dal carico della macchina, dalla geometria e dal profilo. L’ottimizzazione riguarda la generazione del file e lascia invariata la durata di stampa simulata.
+
+## Incroci sottili con Arachne
+
+Il confronto usa il G-code di OrcaSlicer 2.5.4 per Linux e quello di `inspect` in modalità release, prima e dopo l’introduzione di [junction.rs](../src/walls/junction.rs). Ogni STL è alto 2 mm. Al centro di una traversa lunga 14 mm si innesta uno stelo lungo 7 mm per la T e 14 mm per la croce. Lo spostamento, quando presente, è lungo la traversa prima della rotazione. Il profilo di partenza è `examples/material.json`, con compensazioni di ritiro al 100%, larghezza iniziale di 0,4 mm, Arachne e una parete.
+
+Per superare il confronto servono dieci strati da 0,2 mm con lo stesso numero di segmenti estrusi e lo stesso ruolo per ogni segmento. Dopo aver centrato le estensioni dei percorsi di ogni strato, si abbinano i segmenti uno a uno. La distanza tra gli estremi corrispondenti e la differenza di larghezza devono essere al massimo 0,001 mm. Lo scarto assoluto di filamento estruso sul pezzo deve restare entro l’1%. Il confronto ammette ordine e verso diversi ed esclude spostamenti, velocità e posizione assoluta sul piatto.
+
+| Gruppo | Pezzi | Corrispondenze prima | Corrispondenze dopo |
+|---|---:|---:|---:|
+| Spessori da 0,20 a 0,65 mm per la T e fino a 0,58 mm per la croce | 59 | 0 | 59 |
+| Undici rotazioni per spessori di 0,40, 0,50 e 0,55 mm | 66 | 0 | 65 |
+| Stelo spostato di ±1 o ±3 mm | 24 | 0 | 24 |
+| Tre pareti, parete precisa disattivata o larghezza minima al 95% | 30 | 0 | 29 |
+| Spessori diversi fra traversa e stelo della T | 15 | 0 | 15 |
+| Rotazioni e spostamenti combinati | 60 | 0 | 52 |
+| **Totale** | **254** | **0** | **244** |
+
+La prova combinata, aggiunta dopo la prima serie, ha guidato la correzione della scelta del braccio iniziale. Comprende gli spessori 0,29, 0,365, 0,41, 0,475, 0,52 e 0,545 mm e le coppie angolo/spostamento 12°/+1,25 mm, 62°/−2,5 mm, 133°/+0,75 mm, 244°/−1,5 mm e 301°/+2,25 mm. In 52 casi su 60 coincidono tutti i segmenti. In 54 il filamento rientra nell’1%.
+
+Nella versione precedente il lettore di G-code ha rifiutato 19 risultati per un’estrusione senza ruolo o a lunghezza zero. Sono conteggiati fra i casi falliti. La nuova versione produce 254 risultati analizzabili. Sui 235 pezzi confrontabili in entrambe le versioni lo scarto percentuale assoluto medio di filamento passa dal 2,067% allo 0,133%. In quattro casi lo scarto peggiora di oltre 0,1 punti percentuali.
+
+| Forma | Spessore | Angolo | Spostamento | Scarto prima | Scarto dopo |
+|---|---:|---:|---:|---:|---:|
+| T | 0,500 mm | 315° | 0 mm | 4,93% | 5,38% |
+| T | 0,365 mm | 133° | +0,75 mm | 0,72% | 0,85% |
+| Croce | 0,410 mm | 133° | +0,75 mm | 5,38% | 6,18% |
+| Croce | 0,520 mm | 12° | +1,25 mm | 4,11% | 5,20% |
+
+Sulla croce centrata da 0,50 mm i movimenti di estrusione per strato passano da 24 a 4 e il picco di larghezza scende da 0,664 a 0,457 mm. Restano differenze nella semplificazione delle rampe, in particolare sulla T da 0,50 mm ruotata di 315°. Lo scarto massimo di filamento è 7,28% sulla croce da 0,475 mm ruotata di 12° e spostata di 1,25 mm. Sulla croce da 0,55 mm con parete precisa disattivata manca l’anello centrale di OrcaSlicer. Le misure riguardano il G-code. Non sono state eseguite stampe fisiche.
+
+Per ripetere i controlli nel motore si possono usare `cargo test --locked --test walls cross`, `cargo test --locked --test walls tee_ramps` e `cargo test --locked --lib walls::junction`. I test generano le mesh in memoria e controllano le mosse su tutti gli strati, le larghezze e il ritorno al metodo generale per le geometrie escluse.
+
+Con due thread Rayon, dopo un giro di riscaldamento e alternando l’ordine dei due eseguibili Rust, 762 misure per versione sui 254 pezzi danno una mediana di 1,90 ms prima e 1,75 ms dopo. La media passa da 2,14 a 2,17 ms. In una prova separata su dieci incroci centrati da 0,30, 0,40, 0,45, 0,50 e 0,55 mm, tre ripetizioni per pezzo danno mediane di 2,64 ms per RustSlicer e 207,34 ms per OrcaSlicer 2.5.4. Sono tempi dei comandi completi, molto sensibili all’avvio. RustSlicer scrive su standard output, OrcaSlicer salva il file e le statistiche su disco. Queste durate non permettono di stimare il rapporto tra le velocità dei soli algoritmi.
+
+I controlli su geometrie già coperte mantengono gli stessi esiti nelle due versioni Rust. Passano 155 nervature rastremate Arachne su 158 (`--wide --arrange`), 131 casi Classic su 131 (`--gaps --strict`) e 52 casi con bracci spessi su 52 (`shoulder_benchmark.py --arms`).
+
+## Anello al centro di una croce Arachne
+
+La serie usa lo stesso profilo e il [criterio di confronto degli incroci sottili](#incroci-sottili-con-arachne). Il riferimento è il G-code prodotto da OrcaSlicer 2.5.4 per Linux. La versione precedente di RustSlicer gestiva già gli incroci a cordone singolo. Ogni caso richiede l’abbinamento dei segmenti in tutti e dieci gli strati, con tolleranza di 0,001 mm sugli estremi e sulla larghezza e scarto massimo dell’1% sul filamento.
+
+| Prova | Casi | Corrispondenze prima | Corrispondenze dopo |
+|---|---:|---:|---:|
+| Parete precisa, da 0,585 a 0,638 mm a passi di 0,001 mm | 54 | 1 | 54 |
+| Parete precisa disattivata, da 0,542 a 0,595 mm con lo stesso passo | 54 | 1 | 54 |
+| Rotazione | 72 | 0 | 70 |
+| Spostamento dell’incrocio lungo la traversa | 24 | 0 | 24 |
+| Profili con tre giri, spazio di cucitura, angolo o deviazione modificati | 30 | 0 | 25 |
+| Lunghezza delle transizioni al 75% o 125% | 16 | 0 | 15 |
+| Filtro delle transizioni al 20% o 30% | 16 | 1 | 16 |
+| Angolo di transizione a 6° o 14° | 16 | 0 | 16 |
+| Deviazione massima di 0,015 o 0,030 mm | 16 | 0 | 16 |
+| Risoluzione massima di 0,20 mm | 8 | 0 | 6 |
+| **Totale** | **306** | **3** | **296** |
+
+Per le rotazioni, gli spostamenti e i profili si usano croci da 0,59, 0,60 e 0,62 mm con parete precisa e da 0,55, 0,56 e 0,58 mm con l’opzione disattivata. Le ultime cinque righe di prove aggiungono 0,635 e 0,592 mm rispettivamente. Nella serie precedente di 254 incroci, il caso della croce da 0,55 mm senza parete precisa passa da 24 a 9 estrusioni per strato. Le corrispondenze di quella serie salgono da 244 a 245. I due gruppi condividono questo caso.
+
+Sui 297 pezzi analizzabili in entrambe le versioni lo scarto percentuale assoluto medio di filamento passa dall’1,1095% allo 0,00135%. Nove risultati precedenti rifiutati dal lettore sono conteggiati tra i fallimenti. Tutti i 306 nuovi risultati rientrano nell’1%, con un massimo dello 0,118%. Le misure descrivono i comandi di estrusione. La resa fisica richiede ancora prove di stampa.
+
+Dei dieci casi con segmenti diversi, cinque hanno un’apertura di cucitura del 10% dell’ugello, pari a 0,04 mm. Lo spazio è sulla stessa parete ma in una posizione diversa. Altri due riguardano il raccordo dei bracci da 0,55 mm a 110° e 133°. Una croce da 0,55 mm ha una transizione al 75% con un abbinamento diverso dei bracci. Su quelle da 0,62 e 0,635 mm con risoluzione di 0,20 mm RustSlicer conserva un segmento aggiuntivo per strato.
+
+I test in `tests/walls.rs` generano le mesh ed esercitano il percorso completo fino ai movimenti di stampa. Per eseguirli usare `cargo test --locked --test walls`. Controllano i quattro vertici dell’anello, la larghezza dei tratti, il filtro, la suddivisione delle rampe, la rotazione e la lunghezza rimossa dalla cucitura.
+
+### Costo dell’anello e della cucitura
+
+Con due thread Rayon, dopo un giro di riscaldamento e alternando l’ordine dei comandi, le 918 misure per versione sui 306 casi danno una mediana di 2,03 ms prima e 2,59 ms dopo. La media passa da 2,34 a 3,41 ms. L’anello introduce un percorso chiuso che richiede anche il posizionamento di una cucitura.
+
+La prova successiva ripete la misura su dieci croci centrate, con 12 ripetizioni per pezzo e configurazione e alternando quattro combinazioni di versione e posizione della cucitura. Con `aligned` la mediana sale da 2,06 a 2,65 ms. Con `back` passa da 1,98 a 1,91 ms. La differenza suggerisce di esaminare per primo il calcolo della visibilità, che la modalità posteriore salta. La prova cambia la strategia di posizionamento nel suo insieme e non isola il tempo del singolo calcolo.
+
+Una sessione separata sugli stessi dieci modelli, con tre ripetizioni per pezzo, dà mediane di 3,83 ms per RustSlicer e 230,52 ms per OrcaSlicer 2.5.4. I tempi includono l’avvio dei programmi. RustSlicer emette il G-code su standard output e OrcaSlicer salva il file e le statistiche su disco. Questi tempi non misurano la sola generazione delle pareti.
+
+Le serie di controllo mantengono gli stessi esiti nelle due versioni Rust. Passano 155 nervature rastremate Arachne su 158, 131 casi Classic su 131 e 52 casi con bracci spessi su 52.
+
+### Visibilità delle cuciture sui prismi
+
+Il [calcolo per gruppi](../src/toolpath/seams/visibility/prism.rs) conserva le 25 direzioni su ciascun fianco. Due test Rust confrontano i punteggi per quote intercalate, anche con preferenza posteriore, e l’esito di 297.000 singoli raggi con la ricerca gerarchica. La seconda prova copre 72 orientamenti, cinque coordinate laterali e 33 quote, inclusi gli spigoli degli ostacoli.
+
+Il riferimento per le prestazioni è la versione Rust con anello centrale descritta sopra. Il confronto dei byte, con data di esportazione fissata, copre 560 prove di incroci a T e a croce (559 combinazioni distinte), 60 esportazioni della serie generale delle cuciture, 36 cornici e 56 ponti. L’esportazione precedente con un thread coincide con entrambe le nuove esportazioni, a uno e a quattro thread.
+
+La serie di [cuciture centrate](../scripts/seam_benchmark.py) rieseguita con OrcaSlicer 2.5.4 su otto modelli trova 984 posizioni su 984 entro 0,4 mm per ciascun generatore. La media dello scarto arrotondata al micrometro resta di 0,017 mm per Arachne e 0,000 mm per Classic. Per gli incroci il confronto con i G-code di riferimento già generati da OrcaSlicer 2.5.4 conserva 296 esiti positivi su 306 per la serie degli anelli e 245 su 254 per le giunzioni precedenti. Il criterio sui segmenti può rilevare anche una diversa posizione del tratto accorciato per la cucitura. Cinque dei dieci scarti degli anelli riguardano il parametro `seam_gap` al 10%.
+
+Con due thread Rayon, su dieci croci centrate di dieci strati, [bench](../examples/bench.rs) esegue `Job::prepare_profile` con mesh e impostazioni già caricate. Dopo un giro di riscaldamento, ogni modello riceve dodici lotti da trenta preparazioni per versione, alternando l’ordine. La mediana dei 120 tempi medi per lavoro passa da 625,28 a 261,49 µs (−58,2%). Sui singoli modelli la riduzione delle mediane varia dal 32,8% al 71,1%. La prova copre larghezze da 0,55 a 0,59 mm con parete precisa disattivata e da 0,59 a 0,63 mm con parete precisa attiva.
+
+Nel confronto da riga di comando, avvio, caricamento ed esportazione incidono sul totale. Su tutti i 306 casi, tre ripetizioni dopo il riscaldamento danno una mediana di 2,668 ms prima e 2,530 ms dopo (−5,2%). La media passa da 3,676 a 3,525 ms. Sulle dieci croci, dodici ripetizioni per modello danno mediane di 2,277 e 2,202 ms con `aligned`. Con `back`, che salta la visibilità, si osservano 1,688 e 1,803 ms. Queste variazioni limitano la precisione delle stime sui lavori brevi.
+
+Una misura separata delle due CLI sulle stesse dieci croci, tre ripetizioni per pezzo, dà mediane di 3,06 ms in RustSlicer e 191,03 ms in OrcaSlicer 2.5.4. RustSlicer scrive il G-code simulato sullo standard output, OrcaSlicer salva anche file e statistiche su disco. Questi tempi descrivono i comandi completi. Il confronto in memoria riguarda esclusivamente le due versioni Rust. Le prove non includono stampe fisiche.
+
+### Apertura sugli anelli piccoli
+
+Per isolare l’effetto dell’apertura, si ripetono le 108 larghezze della serie centrata con `seam_gap` al 10% e ugello da 0,4 mm. In entrambi i programmi due modelli restano senza anello. Sui 106 modelli con anello si confrontano le posizioni iniziali sui dieci strati, riferite al centro della croce. Per separare l’anello da un braccio che lo tocca si cerca, nel raggio di 1 mm dal centro, la sequenza continua più lunga con almeno tre tratti, sviluppo superiore a 1 mm ed estremi a meno di 0,15 mm. La regola vale per queste croci isolate.
+
+Su 1.060 coppie di anelli la distanza fra gli estremi di ciascun percorso è compresa fra 0,03988 e 0,04010 mm. Il punto iniziale coincide entro 0,001 mm in 260 coppie ed entro 0,4 mm in 888. Lo scarto mediano è 0,359 mm e il massimo 0,594 mm. Il confronto dei segmenti passa su 25 modelli su 108 in entrambe le versioni Rust, con scarto sul consumo di filamento al massimo dello 0,033%. La serie evidenzia un limite nella scelta del punto iniziale che il confronto con apertura zero può nascondere. Comprende sei configurazioni già presenti nella serie degli anelli e va conteggiata separatamente.
+
+### Cuciture sulle giunzioni Arachne
+
+La versione di confronto è quella con visibilità per gruppi sui prismi. Le misure usano lo stesso ugello da 0,4 mm, dieci strati da 0,2 mm e le stesse sezioni a croce delle prove precedenti. Gli anelli piccoli ora combinano il campo di visibilità sulla superficie originale, l’angolo di chiusura e il confronto tra strati adiacenti. Per evitare il campionamento superfluo accanto a un vertice acuto, il filtro controlla la distanza dal vertice se la proiezione della sonda è dietro entrambi i lati incidenti.
+
+Il riferimento è il G-code di OrcaSlicer 2.5.4 per Linux. Le serie precedenti riutilizzano i riferimenti già generati. Per le varianti nuove si esegue la stessa CLI. Si confrontano i segmenti centrando ogni strato rispetto all’ingombro delle estrusioni. Ogni segmento deve avere lo stesso ruolo e corrispondere in entrambi gli estremi e nella larghezza entro 0,001 mm. Sono ammessi il verso opposto e un ordine diverso. Per superare la prova devono coincidere tutti e dieci gli strati e lo scarto assoluto sul consumo di filamento deve restare entro l’1%.
+
+| Serie | Prima | Ora | Casi prima corretti usciti dalla tolleranza |
+|---|---:|---:|---:|
+| 108 larghezze e configurazioni con apertura al 10% | 25 | 102 | 0 |
+| 190 variazioni di geometria e profilo con apertura al 10% | 31 | 115 | 0 |
+| 192 prove indipendenti con aperture al 5% e al 15% | 20 | 88 | 4 |
+| 306 prove precedenti sugli anelli | 296 | 300 | 1 |
+| 254 giunzioni a T e a croce | 245 | 245 | 0 |
+
+Sui 106 modelli della prima serie che formano un anello, 1.052 partenze su 1.060 coincidono entro 0,001 mm, contro 260 in precedenza. Le otto differenze interessano sei modelli. Lo scarto medio scende da 0,264 a 0,00049 mm e il massimo da 0,594 a 0,111 mm. Per individuare l’anello si usa la regola della sezione precedente. Un tratto lungo escluso dalla finestra centrale interrompe la sequenza anche se l’estrusione successiva torna allo stesso punto. L’apertura effettiva nei due programmi resta fra 0,03989 e 0,04010 mm.
+
+Nella seconda serie passano 36 rotazioni su 80, 11 spostamenti su 20 e 52 variazioni delle transizioni e della deviazione su 60. Passano 8 casi `aligned_back` su 10, 1 `nearest` su 10 e 6 `back` su 10. Gli ultimi due modi mantengono il comportamento preesistente. La prova indipendente combina dodici coppie di spessore e parete precisa con otto posizioni e orientamenti e due aperture. Passano 24 casi centrati su 24, 18 traslati su 24, 32 ruotati su 96 e 14 con rotazione e traslazione su 48. Le quattro regressioni riguardano i bracci da 0,545 mm con parete precisa disattivata, ruotati di 12° o ruotati di 115° con spostamento di −1,3 mm, per entrambe le aperture. Lo scarto massimo sul filamento nell’intera serie è 0,00952%.
+
+Nella serie storica degli anelli rientrano i cinque casi con apertura al 10%. Sui bracci da 0,592 mm con `wall_transition_length` al 125% e parete precisa disattivata, due strati hanno ora un segmento in più. Alcuni profili compaiono anche in altre serie. I risultati vanno letti separatamente. Sono verifiche sulle traiettorie simulate, senza prove di stampa fisica.
+
+Il confronto diretto con OrcaSlicer sulle otto geometrie centrate conserva 984 posizioni su 984 entro 0,4 mm per ciascun generatore. Le prove sulle nervature rastremate Arachne restano a 155 su 158, quelle sui riempimenti Classic a 131 su 131 e quelle con bracci spessi a 52 su 52. Per le giunzioni sono state verificate 1.050 esportazioni, corrispondenti a 1.043 combinazioni distinte. Ogni G-code simulato con data fissata coincide byte per byte fra uno e quattro thread. L’esclusione anticipata dei vertici fuori portata mantiene gli stessi byte nei 1.050 confronti con il calcolo completo.
+
+### Costo della scelta della cucitura sulle giunzioni
+
+Con le dieci croci centrate e lo stesso protocollo in memoria della prova sui prismi (due thread, dodici lotti da trenta preparazioni per pezzo dopo il riscaldamento), la mediana dei 120 lotti passa da 201,11 a 110,41 µs. La media invece cresce da 389,29 a 599,73 µs. Sei modelli migliorano dal 44% al 63% grazie all’esclusione anticipata delle superfici fuori portata. Sugli altri quattro, dove servono i campioni vicino agli angoli, la mediana per modello passa da 0,40–0,77 ms a 1,03–1,33 ms. Sono le due croci da 0,59 mm e quelle da 0,60 e 0,61 mm con parete precisa attiva.
+
+Sui 306 casi con tre esecuzioni per pezzo dopo il riscaldamento e ordine alternato, il tempo mediano del comando completo passa da 2,268 a 2,205 ms e la media da 3,077 a 3,878 ms. Per la prova separata dei programmi sulle dieci croci, con tre ripetizioni per pezzo, si misurano mediane di 3,99 ms per RustSlicer e 184,52 ms per OrcaSlicer 2.5.4. Il confronto include l’avvio e le diverse operazioni di esportazione. RustSlicer produce G-code simulato sullo standard output, OrcaSlicer scrive su disco il G-code e le statistiche. Le durate delle due CLI non isolano la velocità dei motori.
+
+### Visibilità delle cuciture e costo del campionamento locale
+
+La prova confronta due versioni con la stessa regola di scelta della cucitura. La seconda incorpora nell’eseguibile la sequenza casuale e scarta prima i punti esterni al [volume di ricerca](parity.md#come-leggere-i-risultati). I test del [campo di visibilità](../src/toolpath/seams/visibility.rs) verificano tutti i 90.000 numeri rispetto al generatore eseguito a runtime, i punti al limite della proiezione sui tre assi e i punteggi di 85 sonde rispetto al campionamento completo, con e senza preferenza posteriore. L’eseguibile Linux x86_64 di `inspect` in release cresce da 10.763.128 a 11.416.352 byte (+6,1%).
+
+Il confronto usa due build per Linux x86_64 con Rust 1.91.1 nella stessa sessione. Le durate assolute possono variare tra sessioni.
+
+| Prova | Prima | Dopo | Riduzione |
+|---|---:|---:|---:|
+| Preparazione in memoria, media | 539,72 µs | 331,72 µs | 38,5% |
+| Preparazione in memoria, mediana | 100,27 µs | 82,76 µs | 17,5% |
+| Comando completo, media | 3,942 ms | 3,223 ms | 18,2% |
+| Comando completo, mediana | 2,342 ms | 2,315 ms | 1,2% |
+
+Con `bench profile` su due thread, dopo il riscaldamento, si alternano dodici lotti da trenta preparazioni per versione e per modello. La tabella riassume i tempi per preparazione dei 120 lotti sulle dieci croci centrate. Nei quattro casi che richiedono il campionamento vicino agli angoli, la mediana per modello scende del 41,9–49,5%. Le altre sei croci cambiano di meno di 6 µs ciascuna. Con `inspect` si usano i 306 casi della prova sulle giunzioni centrali, con un giro di riscaldamento e tre giri misurati in ordine alternato. Le 918 durate per versione includono avvio, caricamento ed esportazione su standard output.
+
+Le 1.050 prove sulle giunzioni comprendono 1.043 coppie distinte di mesh e profilo. Con uno e quattro thread, il G-code simulato coincide byte per byte con quello della versione precedente a un thread. Restano invariati i conteggi rispetto ai G-code di riferimento di OrcaSlicer 2.5.4 delle cinque serie precedenti (300/306, 245/254, 102/108, 115/190 e 88/192). Il filtro conserva anche le cinque regressioni già descritte. Le 152 esportazioni aggiuntive di [seam_timing.py](../scripts/seam_timing.py) su modelli, cornici e ponti coincidono anch’esse. La nuova esecuzione del confronto con OrcaSlicer sulle otto geometrie centrate trova ancora 984 posizioni su 984 entro 0,4 mm sia con Classic sia con Arachne.
+
+Sulle dieci croci sono stati eseguiti anche i due programmi da terminale, con tre ripetizioni misurate per pezzo. Le mediane sono 3,38 ms per RustSlicer e 192,95 ms per OrcaSlicer 2.5.4. Il confronto include l’avvio e due esportazioni diverse, con simulazione su standard output per RustSlicer e scrittura del G-code e delle statistiche su disco per OrcaSlicer. Questi tempi non misurano il solo slicing. Le verifiche riguardano il software e non includono stampe fisiche.
+
+Per i controlli aggiuntivi si è ripetuto `seam_timing.py` a compilazione conclusa, con sette lotti per modello e versione su un thread. La mediana delle riduzioni percentuali per modello è del 13,52% sui dieci modelli standard, del −0,21% sulle dodici cornici e dello 0,16% sui 56 casi di ponti. Migliorano rispettivamente 9, 6 e 28 casi. Sui singoli ponti le differenze vanno da un rallentamento del 18,17% a una riduzione del 17,55%. Per il foro cieco (`blind`) il rallentamento del 17,89% osservato sui primi sette lotti non si è ripresentato in una seconda misura con 25 lotti da sei preparazioni dopo il riscaldamento. La mediana passa da 14,79 a 14,61 ms. Questi controlli non indicano un vantaggio sistematico sulle geometrie diverse dalle croci sottili.
+
+### Allineamento delle cuciture sulle croci sottili
+
+La versione di partenza include già il filtro di visibilità locale. Il [nuovo allineamento](../src/toolpath/seams/alignment.rs) controlla prima il vertice corrispondente e poi il migliore disponibile sullo strato adiacente degli anelli ripetuti con più di quattro vertici. Nelle croci con due coppie di bracci unite il [calcolo del taglio](../src/toolpath/seams.rs) usa anche la distanza dal centro dei quattro angoli rientranti. I [test sui percorsi](../tests/walls.rs) coprono entrambe le modifiche.
+
+Le cinque regressioni della precedente prova sulle giunzioni rientrano nella tolleranza. Sulla croce da 0,592 mm con `wall_transition_length=125%` e parete precisa disattivata, il raccordo della cucitura divideva un segmento sui primi due strati. Adesso ci sono 26 estrusioni per strato e 260 in totale, come in OrcaSlicer. Sulle croci da 0,545 mm con apertura al 5% e al 15% dell’ugello, la partenza torna al contatto superiore sia a 12° sia a 115° con spostamento di −1,3 mm. Dopo la centratura degli ingombri, sui cinque pezzi le posizioni iniziali dell’anello corrispondono entro 0,001 mm su 50 strati su 50, contro 5 su 50 prima. Lo scarto massimo scende da 0,340 mm a zero alla precisione del G-code esportato.
+
+Si ripete il [confronto dei segmenti](#cuciture-sulle-giunzioni-arachne) con OrcaSlicer 2.5.4 per Linux. Le prime cinque serie utilizzano i riferimenti già esportati. Le ultime due usano la stessa CLI su geometrie nuove. Il controllo richiede dieci strati corrispondenti, con ruolo uguale, estremi e larghezza entro 0,001 mm e scarto sul filamento entro l’1%. Non richiede lo stesso ordine di visita né lo stesso verso di estrusione. La colonna finale conta i casi prima conformi che escono dalla tolleranza.
+
+| Prova | Prima | Dopo | Persi |
+|---|---:|---:|---:|
+| Giunzioni a T e a croce | 245/254 | 245/254 | 0 |
+| Anelli centrali e impostazioni delle transizioni | 300/306 | 301/306 | 0 |
+| Apertura al 10% su croci centrate | 102/108 | 105/108 | 0 |
+| Rotazioni, traslazioni e profili | 115/190 | 131/190 | 0 |
+| Aperture al 5% e al 15% | 88/192 | 120/192 | 0 |
+| Nuove croci con apertura al 10% | 128/210 | 155/210 | 3 |
+| Verifica separata con apertura all’8% | 103/144 | 115/144 | 1 |
+
+Delle 1.404 prove, 1.389 hanno una combinazione distinta di mesh e profilo. Escludendo i duplicati, si passa da 1.067 a 1.158 casi conformi. Entrano in tolleranza 95 casi e ne escono quattro. Sulle 108 croci centrate si misurano 1.055 partenze su 1.060 entro 0,001 mm. Lo scarto massimo resta 0,111 mm. Per tutte le 1.404 prove il G-code simulato della nuova versione coincide byte per byte con uno e quattro thread.
+
+La serie da 210 casi usa cinque spessori fra 0,545 e 0,549 mm, trenta rotazioni da 0° a 87° e dodici combinazioni di rotazione e spostamento per spessore. La serie separata da 144 casi varia lo spessore fra 0,5445 e 0,5495 mm a passi di 0,001 mm, con dodici rotazioni e dodici combinazioni per spessore. Le quattro nuove regressioni riguardano le croci centrate da 0,547 mm a 24° e 27°, da 0,549 mm a 12° e da 0,5475 mm a 14°. In questi casi quasi simmetrici il taglio si sposta al contatto adiacente, di circa 0,34 mm. Il numero di segmenti resta uguale e lo scarto sul filamento non supera lo 0,0011%. La scelta fra due bracci quasi uguali rimane un’approssimazione. Una nuova esecuzione della CLI di OrcaSlicer sui cinque casi recuperati e sulle quattro nuove regressioni restituisce le stesse coordinate e gli stessi dati di estrusione dei riferimenti su tutti i 90 strati.
+
+Con lo stesso protocollo in memoria della prova di visibilità, sui 120 lotti la mediana varia da 75,18 a 68,81 µs e la media da 303,00 a 263,04 µs. Sulle 918 esecuzioni del comando completo la mediana varia da 2,822 a 2,805 ms e la media da 4,045 a 3,957 ms. Alcune mediane per pezzo peggiorano fino all’11,2%. Le misure non indicano un miglioramento uniforme. Sulle dieci croci di controllo le mediane delle CLI sono 3,24 ms per RustSlicer e 208,58 ms per OrcaSlicer, includendo avvio ed esportazioni diverse come nella prova precedente. Questi confronti riguardano il software, senza stampe fisiche.
+
+Sulle altre geometrie si mantengono 984 posizioni su 984 entro 0,4 mm per ciascuno dei due generatori. Le 152 esportazioni di modelli, cornici e ponti restano identiche alla versione precedente. Si confermano 155 prove su 158 sulle nervature rastremate Arachne, 131 su 131 sul riempimento degli spazi stretti Classic e 52 su 52 sui raccordi dei bracci.
+
+### Scelta della cucitura fra bracci quasi uguali
+
+La prova confronta la versione della sezione precedente con quella che [ricostruisce i punti di contatto](../src/toolpath/seams/stitched.rs) per scegliere la cucitura allineata. La [griglia per il calcolo degli angoli](../src/toolpath/seams/grid.rs) è condivisa con le pareti rettangolari. Per ricostruire il comportamento di OrcaSlicer 2.5.4 per Linux sono state esaminate anche le coordinate intere dei percorsi esportati con `--export-slicedata`. Il motore Rust ricava i punti dal modello e dalle impostazioni, senza leggere quei file. Il [test sulle pareti](../tests/walls.rs) copre undici combinazioni di spessore e rotazione in due posizioni sul piatto, con dieci strati per modello.
+
+Nelle quattro regressioni della prova precedente la distanza fra i punti iniziali dell’anello in RustSlicer e OrcaSlicer era compresa fra 0,341 e 0,343 mm. Sui 40 strati le coordinate adesso coincidono alla precisione del G-code. L’apertura vale il 10% del diametro dell’ugello sulle croci da 0,547 mm a 24° e 27° e da 0,549 mm a 12°. Vale l’8% sulla croce da 0,5475 mm a 14°.
+
+Il [confronto dei segmenti](#cuciture-sulle-giunzioni-arachne) richiede ruolo uguale, estremi e larghezza entro 0,001 mm dopo la centratura degli ingombri di ciascuno dei dieci strati, e scarto sul consumo complessivo di filamento entro l’1%. Sono ammessi ordine e verso diversi. Le prime sette serie usano gli stessi riferimenti della prova precedente. Le ultime due sono state generate con la CLI di OrcaSlicer per questa verifica.
+
+| Serie | Prima | Dopo | Casi persi |
+|---|---:|---:|---:|
+| Giunzioni a T e a croce | 245/254 | 245/254 | 0 |
+| Anelli centrali e impostazioni delle transizioni | 301/306 | 301/306 | 0 |
+| Apertura al 10% su croci centrate | 105/108 | 105/108 | 0 |
+| Rotazioni, traslazioni e profili | 131/190 | 132/190 | 0 |
+| Aperture al 5% e al 15% | 120/192 | 120/192 | 0 |
+| Bracci uniti con apertura al 10% | 155/210 | 180/210 | 0 |
+| Bracci uniti con apertura all’8% | 115/144 | 131/144 | 0 |
+| Nuove rotazioni con apertura al 12% | 96/120 | 117/120 | 0 |
+| Verifica separata con apertura al 7% | 52/72 | 72/72 | 0 |
+
+Tolti i duplicati, le prime sette serie passano da 1.158 a 1.199 casi conformi su 1.389. Nelle due serie con bracci uniti all’8% e al 10% rientrano tutte le 222 croci centrate. Rimangono fuori tolleranza 43 delle 132 croci con uno dei due assi spostato.
+
+La serie al 12% usa sei spessori da 0,54475 a 0,54975 mm a passi di 0,001 mm e venti orientamenti. È servita anche a verificare il caso in cui l’estremità di un braccio attraversa l’asse della scansione. Restano tre differenze. A 312° con spessore di 0,54775 mm cambia la partenza dell’anello. A 29° e 121° con spessore di 0,54975 mm cambia la transizione di larghezza su un braccio. La serie finale al 7% usa sei altri spessori fra 0,54425 e 0,54925 mm e dodici orientamenti, scelti dopo l’ultima modifica al motore.
+
+In totale passano 1.388 configurazioni distinte su 1.581, contro 1.306 prima. Tutte le 1.596 esportazioni, comprese le ripetizioni, sono identiche byte per byte con uno e quattro thread. Fra le 193 configurazioni ancora fuori tolleranza, 94 hanno otto estrusioni per strato in entrambi i programmi. Su queste 94, riportando virtualmente l’ultimo estremo dell’anello al punto di partenza e lasciando inalterate le larghezze e il consumo misurato, tutti gli strati rientrano nella tolleranza. In 52 casi le partenze coincidevano solo sul primo strato. Questo controllo isola l’effetto della posizione della cucitura e non modifica il risultato della prova.
+
+Sui modelli di controllo si confermano 984 posizioni su 984 entro 0,4 mm sia per Arachne sia per Classic. Le 152 esportazioni di modelli, cornici e ponti con uno e quattro thread coincidono con la versione precedente. Restano conformi 155 prove su 158 sulle nervature rastremate Arachne, 131 su 131 sugli spazi stretti Classic e 52 su 52 sui raccordi dei bracci.
+
+Per misurare il costo della nuova scelta si usano le undici croci del test Rust, con due thread, un giro di riscaldamento e dodici lotti da trenta preparazioni per pezzo e versione, alternando l’ordine. Sui 132 lotti la mediana del tempo di preparazione per pezzo aumenta da 60,41 a 65,11 µs (+7,8%). Sui 120 lotti delle dieci croci di controllo varia da 78,49 a 78,89 µs (+0,5%).
+
+Nelle 918 esecuzioni complete dei 306 casi di controllo la mediana varia da 1,924 a 2,034 ms. Sulle dieci croci confrontate anche con il comando di OrcaSlicer le mediane sono 3,16 ms per RustSlicer e 183,07 ms per OrcaSlicer. I comandi comprendono avvio ed esportazione, con scrittura su disco e statistiche aggiuntive per OrcaSlicer. Questi tempi non isolano la velocità dei due motori. Le prove sono simulazioni, senza stampe fisiche.
+
+### Cuciture fra strati sulle croci con quattro bracci separati
+
+La [selezione del punto condiviso](../src/toolpath/seams/spokes.rs) distingue il primo strato dai successivi quando la cucitura è allineata. Il [test di integrazione](../tests/walls.rs) verifica la partenza e la distanza fra gli estremi dell’anello centrale su nove geometrie, ciascuna in due posizioni sul piatto, per dieci strati. Il calcolo riutilizza le partenze solo per sezioni ripetute con i [vincoli geometrici previsti](parity.md).
+
+Dei 94 casi isolati nella prova precedente, 80 ora superano il confronto dei percorsi con OrcaSlicer 2.5.4 per Linux. Sui 940 strati le partenze dell’anello entro 0,001 mm dal riferimento salgono da 232 a 864. La distanza è calcolata sui punti iniziali del G-code dopo avere centrato gli ingombri delle estrusioni dello strato. Dei 14 casi residui, nove usano modalità diverse da `aligned`, quattro hanno assi decentrati e uno modifica l’angolo di transizione.
+
+Per superare il confronto dei percorsi tutti e dieci gli strati devono avere uguali conteggi e ruoli delle estrusioni, con entrambi gli estremi e la larghezza di ciascun segmento entro 0,001 mm dopo la centratura. Sono ammessi versi e ordini diversi. Lo scarto sul consumo complessivo di filamento deve rientrare nell’1%. L’ugello misura 0,4 mm e gli strati 0,2 mm. Le aperture sono espresse in percentuale del diametro dell’ugello.
+
+| Serie | Prima | Dopo | Casi persi |
+|---|---:|---:|---:|
+| Rotazioni, traslazioni e profili | 132/190 | 162/190 | 0 |
+| Aperture al 5% e al 15% | 120/192 | 170/192 | 0 |
+| Tutte le serie precedenti senza duplicati | 1.388/1.581 | 1.468/1.581 | 0 |
+| Croci centrate al 9% | 59/240 | 235/240 | 0 |
+| Croci decentrate all’11% | 11/60 | 45/60 | 0 |
+| Verifica separata al 13% | 26/72 | 70/72 | 0 |
+| Totale senza duplicati | 1.484/1.953 | 1.818/1.953 | 0 |
+
+La prova al 9% incrocia venti spessori e dodici orientamenti. Quella all’11% usa dieci spessori e sei orientamenti con spostamenti di +1,4 o −1,2 mm. L’ultima serie usa nove nuovi spessori e otto orientamenti scelti dopo l’ultima modifica. Nelle tre serie la parete esterna precisa è attiva per spessori superiori a 0,6 mm. Le 1.968 esportazioni Rust, incluse le ripetizioni, sono identiche byte per byte con uno e quattro thread.
+
+Fra le 135 configurazioni ancora fuori tolleranza, 35 hanno otto estrusioni per strato in entrambi i programmi. Chiudendo virtualmente le cuciture si recuperano 26 di questi casi. I nove rimanenti sono tutti ruotati di 41° con spostamento di +1,4 mm. Per esempio, con bracci da 0,6125 mm, su OrcaSlicer un vertice dell’anello è a circa 0,025 mm dall’estremo del braccio. RustSlicer li fa coincidere. Questa differenza geometrica rimane anche spostando la cucitura.
+
+Con due thread e le mesh già in memoria, il tempo mediano per preparare un pezzo sulle undici croci con quattro bracci separati scende da 63,87 a 38,26 µs (−40,1%). Il confronto alterna le due versioni per dodici lotti da trenta preparazioni su ogni geometria dopo un giro di riscaldamento. Sui 120 lotti delle dieci croci di controllo la mediana scende da 81,15 a 69,34 µs. Tre dei dieci modelli hanno una mediana individuale più alta, fino al 6,9% in più.
+
+Sulle 918 esecuzioni complete dei 306 casi di controllo, la mediana passa da 2,194 a 2,156 ms e la media da 2,866 a 2,925 ms. Su dieci croci centrate eseguite tre volte, le mediane dei comandi sono 3,25 ms per RustSlicer e 192,51 ms per OrcaSlicer. Queste durate includono avvio ed esportazione, con statistiche aggiuntive e scrittura su disco per OrcaSlicer. Il confronto fra comandi non misura il solo slicing.
+
+Le prove di controllo confermano 984 posizioni su 984 entro 0,4 mm per ciascun generatore, 155 prove su 158 sulle nervature rastremate Arachne, 131 su 131 sugli spazi stretti Classic e 52 su 52 sui raccordi dei bracci. Le 152 esportazioni di modelli, cornici e ponti coincidono con la versione precedente. I 1.141 test Rust del motore e dell’applicazione passano. Le prove sul G-code sono simulazioni, senza stampe fisiche.
+
+### Transizioni e cuciture sulle croci decentrate
+
+Il confronto usa OrcaSlicer 2.5.4 per Linux e la versione Rust della sezione precedente. Lo spessore dei quattro bracci è uniforme. Si sposta l’asse di una delle due nervature prima di ruotare il pezzo, così due bracci opposti hanno lunghezze diverse. La variazione dell’ordine di scansione influenza sia i contatti dell’anello sia il collegamento dei bracci adiacenti.
+
+Con spessore di 0,6125 mm, parete esterna precisa e spostamento di +1,4 mm, i percorsi esportati da OrcaSlicer con `--export-slicedata` cambiano il braccio iniziale fra 38,87° e 38,88°. Con spostamento di −1,4 mm il cambio avviene fra 50,05° e 50,06°. Il [test sulle pareti](../tests/walls.rs) controlla il contatto su entrambi i lati delle due soglie. Il [calcolo dell’anello](../src/walls/junction/hub.rs) usa il contorno arretrato del modello, senza dati di riferimento esterni.
+
+A 41° con spostamento di +1,4 mm passano dieci spessori su dieci, contro zero in precedenza. Dei dieci casi, nove avevano otto estrusioni per strato in entrambi i programmi e uno, da 0,5795 mm, aveva un segmento in più in RustSlicer. I 100 strati ora rispettano le tolleranze. Lo scarto massimo sul filamento scende dallo 0,15548% allo 0,00042%. Nel caso da 0,6125 mm il motore conserva la distanza di circa 0,025 mm fra il vertice dell’anello e il braccio.
+
+A 68° con bracci da 0,545 mm e parete esterna precisa disattivata, il raccordo allarga uno dei tratti da 0,545 a circa 0,54692 mm. Spostando l’asse da +1,3 a −1,6 mm il tratto più largo passa dall’uscita all’ingresso della curva. Con bracci da 0,548 mm si unisce una sola coppia. Il test copre le partenze del primo strato e dei successivi in due posizioni sul piatto, con assi centrati e tre diversi spostamenti.
+
+L’ugello misura 0,4 mm e ogni strato 0,2 mm. Per superare il confronto occorrono dieci strati con lo stesso numero di estrusioni e gli stessi ruoli, larghezze ed estremi entro 0,001 mm dopo aver centrato gli ingombri di ciascuno strato. Si ammettono ordine e verso diversi dei segmenti. Lo scarto sul consumo complessivo di filamento deve rientrare nell’1%. Le percentuali di apertura si riferiscono al diametro dell’ugello.
+
+| Serie | Prima | Dopo | Casi persi |
+|---|---:|---:|---:|
+| Bracci uniti con apertura al 10% | 180/210 | 210/210 | 0 |
+| Bracci uniti con apertura all’8% | 131/144 | 135/144 | 0 |
+| Croci decentrate con apertura all’11% | 45/60 | 55/60 | 0 |
+| Totale delle serie precedenti senza duplicati | 1.818/1.953 | 1.862/1.953 | 0 |
+| Rotazioni da 35° a 55° | 142/210 | 200/210 | 0 |
+| Rotazioni vicine al cambio di braccio | 6/20 | 14/20 | 0 |
+| Spostamenti di +1,85 e −2,1 mm | 58/120 | 103/120 | 0 |
+| Raccordi con apertura al 14% | 68/144 | 140/144 | 0 |
+| Spostamenti con apertura al 6% | 83/144 | 136/144 | 0 |
+| Verifica finale con apertura all’8% | 36/72 | 66/72 | 0 |
+
+Le altre serie precedenti restano invariate. Nella serie al 14% si usano due spessori, quattro spostamenti e diciotto angoli. La prova al 6% ha evidenziato una regressione a 270° con spessore di 0,54575 mm. Un secondo caso è emerso su una croce centrata a 0° con spessore di 0,556 mm e lunghezza di transizione al 90%. Per queste geometrie con contatti parziali, i candidati alla cucitura hanno coordinate coincidenti su un asse. Il criterio geometrico recupera entrambi i casi. La verifica finale, separata dalle prove usate per la correzione, comprende quattro spessori (0,5454, 0,5484, 0,5644 e 0,6184 mm), due spostamenti (−1,35 e +1,75 mm) e nove orientamenti, inclusi tutti e quattro i multipli di 90°.
+
+Tolte le ripetizioni, le configurazioni conformi passano da 2.211 a 2.515 su 2.656. Tutte le 304 configurazioni recuperate sono croci decentrate, che passano da 664 a 968 su 1.053. Nessun caso prima conforme scende sotto la soglia. Le 2.678 esportazioni Rust, comprese le ripetizioni, producono lo stesso G-code byte per byte con uno e quattro thread.
+
+Rimangono 141 differenze. In 65 casi entrambi i programmi generano otto estrusioni per strato e tutti gli strati coincidono se si chiudono virtualmente le cuciture. Questa prova diagnostica non modifica il risultato del confronto. In altri 65 casi il conteggio coincide ma i percorsi divergono. Negli ultimi undici casi varia anche il numero di estrusioni. Sette di questi, due giunzioni a T e cinque croci, superano l’1% di scarto sul consumo di filamento. Lo scarto massimo rimane del 7,28% sulla croce da 0,475 mm a 12° con asse spostato di +1,25 mm. Nessuno dei sette scarti è cambiato rispetto alla versione precedente.
+
+Su undici croci decentrate, cinque a 41° e sei a 68°, la mediana dei tempi di preparazione in memoria scende da 55,015 a 36,78 µs per pezzo (−33,15%). Con due thread, dopo il riscaldamento, si alternano le versioni per dodici lotti da trenta preparazioni su ogni modello. Dieci mediane individuali diminuiscono. Quella della croce da 0,545 mm a 68° con spostamento di +1,3 mm aumenta dell’8,81%. Sulle dieci croci di controllo la mediana sui 120 lotti passa da 89,26 a 67,275 µs, con quattro mediane individuali in aumento. I risultati dipendono dalla geometria e dal carico di sistema.
+
+Nelle 918 esecuzioni complete dei 306 casi di controllo, la mediana passa da 2,345 a 2,341 ms e la media da 3,225 a 3,252 ms. Per dieci croci centrate eseguite tre volte, la mediana dei comandi è 3,39 ms per RustSlicer e 199,57 ms per OrcaSlicer. Il confronto include avvio ed esportazione, con scrittura su disco e statistiche aggiuntive per OrcaSlicer. Non isola il tempo del motore.
+
+Restano conformi 984 posizioni su 984 entro 0,4 mm per ciascun generatore, 155 prove su 158 sulle nervature rastremate Arachne, 131 su 131 sugli spazi stretti Classic e 52 su 52 sui raccordi dei bracci. Le 152 esportazioni di modelli, cornici e ponti coincidono con la versione precedente. Passano i 1.145 test Rust di motore e applicazione. Le verifiche sul G-code sono simulazioni, senza stampe fisiche.
+
+### Flusso nelle giunzioni a cordone singolo
+
+Il confronto usa OrcaSlicer 2.5.4 per Linux e due build Rust in modalità release, prima e dopo la modifica ai [punti di contatto](../src/walls/junction.rs). Il riferimento è il G-code prodotto dalla CLI di OrcaSlicer. Ogni pezzo è alto 2 mm, con dieci strati da 0,2 mm e ugello da 0,4 mm. Si confrontano i segmenti centrando il riquadro di ogni strato, ammettendo ordine e verso diversi. Devono coincidere il ruolo e il numero di estrusioni. La tolleranza su estremi e larghezza è 0,001 mm. Per superare la prova devono corrispondere tutti gli strati e lo scarto assoluto relativo sul filamento estruso deve essere al massimo dell’1% per pezzo.
+
+| Serie | Configurazioni distinte | Prima | Dopo | Scarto sul filamento oltre l’1% prima → dopo |
+|---|---:|---:|---:|---:|
+| Serie precedente | 2.656 | 2.515 | 2.522 | 7 → 1 |
+| Altri angoli e spessori | 312 | 240 | 281 | 58 → 29 |
+| Altri dieci spessori | 160 | 129 | 141 | 28 → 18 |
+| Totale | 3.128 | 2.884 | 2.944 | 93 → 48 |
+
+Le prime due serie aggiunte comprendono 324 prove con nervature a T e a X, nove spessori da 0,405 a 0,555 mm e diciotto coppie di angolo e spostamento. Dodici casi erano già presenti. L’ultima serie usa dieci spessori diversi fra 0,374 e 0,539 mm con otto coppie di angolo e spostamento. Le ripetizioni dello stesso modello con lo stesso profilo contano una volta sola.
+
+Sulla croce da 0,475 mm a 12°, decentrata di 1,25 mm, il percorso precedente aveva quattro estrusioni uniformi per strato. RustSlicer e OrcaSlicer ora ne producono undici, con larghezze da 0,432 a 0,593 mm. Lo scarto sul consumo scende dal 7,2818% allo 0,00068%. Sulla croce da 0,52 mm a 244° con spostamento di −1,5 mm restano 17 estrusioni per strato contro 10 e uno scarto del 5,99%.
+
+La modifica recupera 66 configurazioni e ne perde sei, tutte nelle nuove serie. Si tratta delle T da 0,374 mm a 38° e 82°, da 0,447 mm a 45° e da 0,555 mm a 43°, oltre alle croci da 0,495 mm a 114° e da 0,539 mm a 139°. Rimangono 184 configurazioni fuori tolleranza. Il confronto non misura la qualità su pezzi stampati.
+
+Lo scarto medio assoluto sul filamento delle 3.128 configurazioni scende da 0,2267% a 0,1013%. Il valore massimo passa da 19,58% a 16,98%. Il nuovo massimo si osserva sulla croce da 0,535 mm a 43°, decentrata di 0,85 mm. Le 3.162 esportazioni Rust, ripetizioni incluse, sono identiche byte per byte a uno e quattro thread.
+
+Su undici giunzioni a un cordone, fra cui le sette con lo scarto maggiore nella serie precedente, la mediana della preparazione in memoria passa da 24,195 a 27,455 µs per pezzo (+13,47%). Le estrusioni complessive passano da 860 a 1.320 contro 1.250 di OrcaSlicer. Su dieci croci di controllo con anello centrale passa da 70,335 a 73,045 µs. Sono mediane delle durate medie per lotto misurate da [bench](../examples/bench.rs), con due thread, dodici lotti da trenta preparazioni per pezzo e versione dopo un lotto di riscaldamento. Le versioni si alternano e il caricamento del modello è escluso.
+
+Sugli stessi undici modelli a un cordone la durata mediana dei comandi completi è 2,263 ms per RustSlicer e 233,985 ms per OrcaSlicer, su 33 coppie di esecuzioni dopo il riscaldamento. I tempi includono l’avvio. RustSlicer emette il G-code su standard output, OrcaSlicer salva anche file e statistiche su disco. Queste durate non permettono di stimare il rapporto di velocità fra i soli motori.
+
+Le prove di controllo mantengono 984 strati conformi su 984 per le cuciture sia con Classic sia con Arachne, 155 casi su 158 per le nervature rastremate Arachne, 131 su 131 per gli interstizi Classic e 52 su 52 per i raccordi. Su altri 152 confronti di modelli, cornici e ponti le due versioni Rust producono G-code identico a uno e quattro thread.
+
+## Pittura locale della superficie ruvida
+
+Il confronto usa un blocco di 8 × 8 × 2 mm, dieci strati da 0,2 mm, due pareti da 0,4 mm, ampiezza 0,08 mm, passo 0,14 mm, senza riempimento né superfici piene. Classic e Arachne elaborano lo stesso 3MF in RustSlicer e OrcaSlicer 2.5.4 per Linux. Si conta un campione sul fronte se dista meno di 3,7 mm dal centro lungo X e oltre 3,5 mm lungo Y verso il fronte. La fascia esclusa evita di contare gli angoli. Per il lato opposto e i fianchi si controllano allo stesso modo i punti lontani dagli angoli. Il consumo è la somma degli incrementi di E in estrusione sull’intero modello.
+
+| Pittura e profilo | Strati ruvidi su 10 per motore e generatore | Scarto di filamento Classic | Scarto di filamento Arachne |
+| --- | ---: | ---: | ---: |
+| Fronte, `disabled_fuzzy` | 0 | <0,001% | <0,001% |
+| Nessuna, `none` | 0 | <0,001% | <0,001% |
+| Fronte, `none` | 9 | 0,143% | 0,014% |
+| Triangolo inferiore, `none` | 9 | 0,051% | 0,022% |
+| Fronte, `none` dal primo strato | 10 | 0,034% | 0,003% |
+| Triangolo superiore, `none` dal primo strato | 10 | 0,150% | 0,125% |
+
+La selezione concorda su 120 strati, di cui 76 ruvidi. I tre lati restanti sono lisci e il giro interno ha quattro segmenti per strato. Le stesse misure in Rust coincidono usando lo STL con la pittura JSON separata. Sui 38 strati con un solo triangolo attivo, la distanza lungo X tra i campioni più vicini alla diagonale ha mediana zero e massimo 0,0595 mm. I campioni casuali e il consumo di OrcaSlicer variano tra esecuzioni. Le altre 50 configurazioni di [controllo](../scripts/fuzzy_benchmark.py) superano le soglie esistenti.
+
+Una seconda prova usa un 3MF scritto da RustSlicer. Due pennellate verticali con raggio di 0,65 mm, centrate a ±2 mm, attraversano la diagonale del fronte. Riletto il 3MF, le annotazioni sono identiche. Nei nove strati attivi sia OrcaSlicer sia RustSlicer con Arachne conservano le due strisce fra −2,625 e −1,375 mm e fra 1,375 e 2,625 mm. La fascia centrale resta liscia. Il [test di regressione](../tests/fuzzy.rs) verifica anche Classic e il caso del foro. Restano da confrontare pareti ravvicinate, spigoli acuti e sbalzi dipinti.
+
+## Riuso degli strati e giunzioni a T inclinate
+
+Il motore percorre direttamente le pareti aperte prive di texture, anche quando deve leggere i segmenti in senso inverso. Se la sezione è occupata soltanto dalle pareti, può riutilizzare i movimenti di due strati prima anche con riempimento inferiore al 100%. Restano attivi i controlli sulla geometria degli strati vicini, il punto di ingresso, la cucitura, le opzioni e il limite di movimenti. Il [test delle pareti](../tests/walls.rs) confronta i percorsi a densità 0%, 20% e 75%.
+
+A parità di profilo e geometria, 3.126 dei 3.128 G-code distinti sono identici alla versione precedente. Cambiano le due T in cui la quantizzazione della rampa di larghezza all’ingresso della giunzione modifica la semplificazione. Sulla T da 0,555 mm a 43°, decentrata di 0,85 mm, lo scarto di filamento passa dal 5,07348% allo 0,00029%. Sulla T da 0,539 mm a 38°, decentrata di 1,9 mm, passa dal 5,07987% allo 0,00004%. Entrambe ora producono le undici estrusioni per strato di OrcaSlicer.
+
+Con la stessa tolleranza di 0,001 mm per segmenti e larghezze e dell’1% per E, le configurazioni conformi passano da 2.944 a 2.946 su 3.128. Le 182 rimanenti comprendono 46 casi oltre l’1% sul filamento. Il massimo resta 16,98%. Le 3.162 esportazioni, comprese le ripetizioni, sono identiche con uno e quattro thread.
+
+Su undici giunzioni a un cordone il tempo mediano di preparazione in memoria scende da 25,97 a 21,18 µs per pezzo (−18,44%). Migliorano tutte e undici le mediane per modello. Su dieci croci di controllo il tempo passa da 67,71 a 64,01 µs (−5,46%). Ogni gruppo usa due thread, con un lotto di riscaldamento e dodici lotti misurati da trenta preparazioni per modello, alternando l’ordine delle versioni.
+
+La durata del comando completo, misurata su 918 coppie di esecuzioni, ha invece una mediana di 1,905 ms prima e 2,026 ms dopo (+6,37%). Sulle undici giunzioni a un cordone, con tre ripetizioni per pezzo dopo il riscaldamento, le mediane delle CLI sono 2,501 ms per RustSlicer e 240,935 ms per OrcaSlicer. I comandi comprendono l’avvio del processo. RustSlicer scrive la simulazione su standard output e OrcaSlicer esporta anche file e statistiche su disco. Questi tempi non isolano la velocità dei due algoritmi.
+
+Le cuciture mantengono 984 strati conformi su 984 per generatore. Le nervature rastremate Arachne mantengono 155 casi conformi su 158, gli interstizi Classic 131 su 131 e i raccordi 52 su 52. Le 152 esportazioni di controllo su modelli, cornici e ponti coincidono con la versione precedente.
+
+Sulla croce da 0,59 mm con `precise_outer_wall=0` il primo confronto in memoria indicava un rallentamento del 13,64%. Una ripetizione dedicata con quaranta lotti da ottanta preparazioni per versione, dopo due lotti di riscaldamento, misura 611,13 → 618,04 µs (+1,13%). La versione nuova è più veloce in 20 coppie su 40. Sulla variante con il profilo base le mediane sono 557,86 → 575,315 µs (+3,13%), con 16 coppie su 40 più veloci. Il miglioramento sulle giunzioni a cordone singolo non si estende quindi a tutti i profili.
+
+## Contatti sulle croci a cordone singolo
+
+Il confronto con OrcaSlicer 2.5.4 usa modelli alti 2 mm, dieci strati da 0,2 mm e un ugello da 0,4 mm. Una configurazione passa quando tutti gli strati hanno lo stesso numero di estrusioni, con ruolo, estremi e larghezza corrispondenti entro 0,001 mm dopo aver centrato le due sezioni, e lo scarto di filamento complessivo resta entro l’1%. L’ordine e il verso dei segmenti possono variare. Per i casi già misurati si riutilizza il G-code di riferimento. Le nuove serie sono state generate con la CLI Linux di OrcaSlicer.
+
+Sulla croce da 0,46 mm a 267°, decentrata di −2,25 mm, il profilo con angolo di transizione a 19° generava quattro segmenti per strato. Il motore aggiornato produce sedici segmenti come OrcaSlicer. Le larghezze vanno da 0,4558 a 0,5721 mm e il consumo di filamento simulato sui dieci strati passa da 8,463972 a 10,605992 mm. OrcaSlicer usa 10,605970 mm. A 6° i due motori generano invece diciassette segmenti per strato. I [test](../tests/walls.rs) coprono entrambe le regolazioni, i contatti a metà di un’unità della griglia e tre posizioni sul piatto.
+
+Le nuove serie usano dodici spessori da 0,367 a 0,538 mm con dieci coppie di rotazione e decentramento, poi sei spessori con sei coppie e quattro varianti del profilo. Le varianti impostano l’angolo a 6° o 19°, la larghezza minima al 90% oppure disattivano la parete esterna precisa. L’ultima serie di verifica usa otto spessori da 0,381 a 0,541 mm e sei rotazioni non intere. Per ciascuna combinazione confronta l’angolo a 14° con quello a 22° associato alla larghezza minima dell’87%.
+
+| Serie | Configurazioni distinte | Conformi prima | Conformi dopo |
+| --- | ---: | ---: | ---: |
+| Serie precedenti | 3.128 | 2.946 | 2.978 |
+| Spessori e rotazioni | 120 | 98 | 120 |
+| Varianti del profilo | 144 | 118 | 144 |
+| Verifica su angoli frazionari | 96 | 79 | 94 |
+| Totale | 3.488 | 3.241 | 3.336 |
+
+I risultati recuperano 95 casi e conservano tutti i precedenti successi. Il confronto con un solo thread e con quattro thread produce file identici per tutte le 3.522 esportazioni, comprese le ripetizioni. Rispetto alla versione precedente cambiano 207 file delle 3.128 configurazioni originarie, tutti su croci.
+
+Nelle serie precedenti le configurazioni oltre l’1% di scarto sul filamento scendono da 46 a 17. Sulle 3.488 prove lo scarto assoluto medio scende da 0,2113% a 0,0312% e i casi oltre l’1% passano da 96 a 19, di cui 16 T e tre croci. Il valore massimo passa da 21,17% a 11,80%. Sulla croce da 0,541 mm a 213,5°, decentrata di 0,67 mm, entrambi i nuovi profili rimangono fuori tolleranza. Qui lo scarto peggiora da circa 5,4% a 11,8%. Sulla croce da 0,535 mm a 43° lo scarto passa da 16,98% a 4,52%. Per le altre 133 configurazioni fuori tolleranza il filamento complessivo concorda entro l’1%, ma differiscono i segmenti o le larghezze. Queste percentuali descrivono i modelli selezionati e non stimano la qualità delle stampe fisiche.
+
+Con due thread e dodici lotti misurati da trenta preparazioni per pezzo dopo il riscaldamento, la mediana in memoria sulle undici giunzioni a un cordone passa da 20,86 a 20,83 µs per pezzo. Sulle dieci croci di controllo passa da 60,51 a 60,665 µs. Su 918 coppie di comandi completi le mediane sono 2,0703 e 2,0705 ms, con medie di 2,418 e 2,527 ms. Sulle undici giunzioni le mediane delle CLI sono 2,675 ms per RustSlicer e 246,336 ms per OrcaSlicer su 33 coppie. I due programmi hanno costi di avvio e operazioni di esportazione diversi. Il confronto non misura il solo algoritmo di slicing.
+
+Le prove di controllo mantengono 984 strati conformi su 984 per generatore nelle cuciture, 155 casi su 158 nelle rastremazioni Arachne, 131 su 131 negli interstizi Classic e 52 su 52 nei raccordi. Le 152 esportazioni di modelli, cornici e ponti coincidono con la versione precedente.
+
+## Contatti sulle giunzioni a T
+
+Il confronto con la CLI Linux di OrcaSlicer 2.5.4 usa nervature ortogonali isolate alte 2 mm, dieci strati da 0,2 mm, generatore Arachne e ugello da 0,4 mm. Le otto nuove serie aggiungono 762 combinazioni di geometria e profilo. La verifica confronta i segmenti estrusi dopo aver centrato il rettangolo di ingombro di ogni strato. Devono coincidere il numero di tratti, il ruolo, le due estremità e la larghezza su tutti e dieci gli strati. Si ammettono ordine e verso diversi, una distanza massima di 0,001 mm e uno scarto assoluto relativo di filamento fino all’1% sull’intero modello. Il conteggio non verifica l’ordine di stampa, gli spostamenti a vuoto o la resistenza meccanica del pezzo.
+
+| Serie | Configurazioni distinte | Conformi prima | Conformi dopo |
+| --- | ---: | ---: | ---: |
+| Serie precedenti | 3.488 | 3.336 | 3.354 |
+| Spessori uniformi e rotazioni | 150 | 144 | 150 |
+| Angolo di transizione, larghezza minima e parete precisa | 144 | 136 | 144 |
+| Spessori diversi fra stelo e traversa | 96 | 91 | 96 |
+| Differenza di larghezza di 0,05 mm | 96 | 72 | 96 |
+| Stelo in uscita e traversa decentrata | 96 | 61 | 96 |
+| Ulteriori rotazioni e rapporti fra gli spessori | 96 | 69 | 96 |
+| Raggio di chiusura a 0, 0,025 e 0,049 mm | 12 | 4 | 12 |
+| Verifica indipendente | 72 | 56 | 72 |
+| Totale | 4.250 | 3.969 | 4.116 |
+
+Passano 1.135 delle 1.136 T e 2.981 delle 3.114 croci. La modifica recupera 147 configurazioni e conserva tutti i risultati già conformi. Il numero di casi con oltre l’1% di scarto sul filamento passa da 62 a uno. Lo scarto assoluto medio scende da 0,0856% a 0,0016%. Le 4.284 esportazioni, comprese le ripetizioni, sono identiche byte per byte con uno e quattro thread.
+
+La T da 0,495 mm a 244°, con decentramento di −1,5 mm, passa da sette tratti per strato e 6,89079 mm di filamento a undici tratti e 7,28272 mm. OrcaSlicer genera undici tratti e 7,28270 mm. Con traversa da 0,54 mm e stelo da 0,49 mm il salto nominale è di 0,05 mm. A 235° la griglia richiede un valore intermedio vicino a 0,47208 mm, mentre a 279° e 311,5° la transizione rimane in un solo tratto.
+
+Sulla T da 0,531 e 0,481 mm a 327,5°, con decentramento di 1,72 mm, entrambi i programmi generano dieci estrusioni per strato con raggio di chiusura nullo o di 0,025 mm e nove con 0,049 mm. La stessa ricostruzione delle coordinate recupera la croce da 0,541 mm a 213,5° con angoli di transizione di 14° e 22°. In entrambi i casi i segmenti passano da quattro a diciotto per strato.
+
+Resta una differenza sulla T da 0,29 mm a 133°, dove RustSlicer genera cinque segmenti anziché due e lo scarto sul filamento è dello 0,031%. Sulla croce da 0,535 mm a 43° rimane uno scarto del 4,52% con sedici tratti anziché diciassette per strato. Per isolare il contributo della cucitura abbiamo cercato nei due percorsi di ogni strato una catena continua di almeno quattro estrusioni lunga fra 1 e 4 mm, con estremi distanti al massimo 0,15 mm. Portando l’ultimo estremo sul primo, a parità di larghezze e consumo, 114 delle 134 configurazioni fuori tolleranza coincidono su tutti e dieci gli strati. Tutte e 114 sono croci. Il confronto diagnostico lascia invariati i G-code e i conteggi della tabella.
+
+Sulle undici T a cordone singolo la mediana in memoria sale da 18,00 a 19,01 µs per pezzo (+5,6%). Per ogni versione e geometria, dopo il riscaldamento, sono stati misurati dodici lotti da trenta preparazioni con due thread, alternando l’ordine dei programmi. Sulle dieci croci di controllo la mediana sale da 57,84 a 62,08 µs. Queste durate includono anche la preparazione dei percorsi aggiuntivi. Nelle 33 coppie di esecuzioni CLI sulle T le mediane sono 2,26 ms per RustSlicer e 223,89 ms per OrcaSlicer. I comandi comprendono l’avvio e operazioni di uscita diverse. OrcaSlicer salva anche le statistiche su disco. Questi tempi non permettono di stimare il rapporto di velocità dei soli motori.
+
+Le prove di controllo conservano 984 strati conformi su 984 per generatore nelle cuciture, 155 modelli su 158 nelle rastremazioni Arachne, 131 su 131 negli interstizi Classic e 52 su 52 nelle transizioni delle spalle. I 152 file di controllo su modelli, cornici e ponti rimangono identici alle esportazioni precedenti. Le misure riguardano il G-code simulato e non includono stampe fisiche.
+
+## Ordine dei bracci e cucitura sulle croci oblique
+
+La scelta del vertice iniziale dipende dall’ordine in cui il motore esamina i bracci che condividono un punto con l’anello. Il [calcolo sulle croci oblique](../src/walls/junction/contacts.rs) misura le distanze dalla fine della transizione precedente. Il [test sulle pareti](../tests/walls.rs) controlla la posizione della cucitura su tutti gli strati, con la parete precisa attiva e disattiva e con decentramenti positivi e negativi.
+
+Il riferimento è OrcaSlicer 2.5.4 per Linux. Le 160 nuove configurazioni combinano dieci spessori fra 0,554 e 0,626 mm con sedici coppie di rotazione e decentramento. L’apertura è il 10% del diametro dell’ugello da 0,4 mm. Al confronto delle giunzioni si applicano le stesse tolleranze delle serie precedenti. Dopo aver centrato il rettangolo delle estrusioni di ogni strato, il controllo associa i tratti per ruolo, estremi e larghezza entro 0,001 mm, indipendentemente da ordine e verso. Devono corrispondere tutti e dieci gli strati da 0,2 mm e lo scarto complessivo sul filamento deve rimanere entro l’1%.
+
+| Gruppo | Configurazioni distinte | Conformi prima | Conformi dopo |
+| --- | ---: | ---: | ---: |
+| Serie precedenti | 4.250 | 4.116 | 4.158 |
+| Nuove croci oblique | 160 | 145 | 158 |
+| Totale | 4.410 | 4.261 | 4.316 |
+
+I 55 recuperi comprendono 47 croci decentrate e otto centrate. Tutti i casi già conformi restano entro le tolleranze. Gli strati corrispondenti passano da 42.925 a 43.411 su 44.100. Le 4.444 esportazioni, incluse le ripetizioni, producono lo stesso G-code a uno e quattro thread. Fra le 4.250 configurazioni precedenti cambiano 44 file, inclusi due casi senza apertura che restano conformi.
+
+Sulla croce da 0,6125 mm a 41°, con decentramento di −1,4 mm e apertura dell’11%, il primo strato era già conforme. Nei nove successivi il punto di partenza si sposta di 0,55 mm sul vertice opposto, mantenendo l’apertura di 0,044 mm. Il confronto passa da uno a dieci strati conformi con le stesse 80 estrusioni e lo stesso scarto dello 0,00018% sul filamento.
+
+Restano 93 croci e una T fuori tolleranza. Su 74 croci la chiusura virtuale della cucitura rende conformi i segmenti. Questa verifica diagnostica lascia invariati i file e il punteggio. I due nuovi casi fuori tolleranza hanno spessore di 0,62 mm, uno a 7,5° centrato e l’altro a 212° con decentramento di 1,65 mm. Solo la croce da 0,535 mm a 43° con decentramento di 0,85 mm supera l’1% di scarto sul filamento. La rampa in ingresso si estende per circa 5,88 mm contro 0,225 mm del riferimento, con uno scarto totale del 4,52%.
+
+Sulle undici croci oblique selezionate fra quelle recuperate il tempo mediano in memoria passa da 30,41 a 32,13 µs per pezzo (+5,66%). Per ciascun modello e versione la prova alterna dodici lotti da trenta preparazioni con due thread dopo il riscaldamento. Sui dieci controlli centrati la mediana varia da 60,90 a 63,90 µs. Sulle 918 esecuzioni CLI di RustSlicer passa da 2,38 a 2,36 ms. Per le 33 esecuzioni delle undici croci oblique le mediane CLI sono 2,52 ms per RustSlicer e 232,68 ms per OrcaSlicer. I tempi comprendono l’avvio e l’esportazione. OrcaSlicer salva anche le statistiche su disco. Questi valori non isolano la velocità del motore.
+
+Le prove di controllo mantengono 984 strati conformi su 984 per generatore nelle cuciture, 155 modelli su 158 nelle rastremazioni Arachne, 131 su 131 negli interstizi Classic e 52 su 52 nelle transizioni delle spalle. Restano identiche le 152 esportazioni di controllo su modelli, cornici e ponti. Le prove riguardano il G-code simulato.
+
+## Transizioni di larghezza al centro delle croci
+
+Il [calcolo del centro](../src/walls/junction/contacts.rs) tiene conto dell’ordine dei vertici di Voronoi quando entrambe le coordinate cadono a metà fra due unità della griglia. Un’unità corrisponde a 0,000001 mm. La differenza incide sul confronto fra l’area di due segmenti e quella del segmento diretto. Se il motore elimina il punto intermedio, la variazione di larghezza può estendersi a tutto il braccio.
+
+Il [test sul braccio in ingresso](../tests/walls.rs) controlla posizione e larghezza delle cinque estrusioni per ciascuno dei dieci strati. Sulla croce da 0,535 mm a 43°, decentrata di 0,85 mm, il tratto iniziale misura 5,658 mm e mantiene la larghezza di 0,492 mm. Quattro tratti di circa 0,056 mm portano la larghezza a 0,678 mm al centro. La versione precedente distribuiva la variazione in quattro tratti da circa 1,47 mm. Sul modello intero le estrusioni passano da 160 a 170, come in OrcaSlicer.
+
+| Spessore dei bracci | Rotazione | Decentramento | Filamento prima | Filamento dopo | OrcaSlicer 2.5.4 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0,4205 mm | 37,9° | 0,825 mm | 8,25200 mm | 8,62045 mm | 8,62045 mm |
+| 0,425 mm | 41° | 0,85 mm | 8,75267 mm | 8,14835 mm | 8,14835 mm |
+| 0,425 mm | 315° | −1,56 mm | 7,67561 mm | 8,09340 mm | 8,09339 mm |
+| 0,529 mm | 43,5° | 0,85 mm | 11,14240 mm | 10,60211 mm | 10,60208 mm |
+| 0,535 mm | 43° | 0,85 mm | 12,66148 mm | 12,11447 mm | 12,11445 mm |
+| 0,5365 mm | 43° | 0,875 mm | 11,45566 mm | 12,00199 mm | 12,00198 mm |
+
+La prima serie aggiunge 192 croci con dodici spessori da 0,391 a 0,545 mm e sedici coppie di rotazione e decentramento. Una seconda serie di 240 casi comprende sedici spessori da 0,376 a 0,57 mm e quindici coppie diverse. Per quattro spessori il profilo imposta `wall_transition_angle` a 13°. Come nella serie precedente, il confronto richiede dieci strati da 0,2 mm, con ugello da 0,4 mm. Dopo la centratura di ogni strato devono coincidere il ruolo dei segmenti, gli estremi e la larghezza entro 0,001 mm. Sono ammessi ordini e versi diversi. La tolleranza sul consumo complessivo è dell’1%.
+
+| Gruppo | Configurazioni distinte | Conformi prima | Conformi dopo |
+| --- | ---: | ---: | ---: |
+| Serie precedenti | 4.410 | 4.316 | 4.320 |
+| Variazione della larghezza | 192 | 190 | 192 |
+| Seconda serie | 240 | 237 | 240 |
+| Totale | 4.842 | 4.743 | 4.752 |
+
+Sulle 4.842 configurazioni lo scarto massimo sul filamento scende dal 7,41643% allo 0,11874%. Prima sei casi superavano l’1%. Ora tutti rispettano la tolleranza sul consumo. Gli altri tre recuperi riguardano il punto di partenza della cucitura allineata sulle croci da 0,6125 mm a 38,86° e 50,04° e da 0,62 mm a 212°. Il numero di strati conformi sale da 47.681 a 47.760 su 48.420. Nessuna configurazione perde strati conformi.
+
+Fra le serie precedenti cambiano 16 file, tutti relativi a croci. Le 4.876 esportazioni, incluse le ripetizioni, sono identiche byte per byte a uno e quattro thread. Restano 89 croci e una T con differenze nei percorsi. In 71 casi i segmenti coincidono dopo la chiusura virtuale della cucitura. Questa prova diagnostica non modifica il G-code o il punteggio. Il campione riguarda giunzioni rettilinee isolate ed è insufficiente per dedurre la parità generale di Arachne.
+
+Sulle undici croci oblique di esempio il tempo mediano in memoria passa da 22,96 a 23,29 µs per pezzo (+1,44%). La prova confronta le nove configurazioni recuperate e due controlli, con due thread e dodici lotti da trenta preparazioni dopo il riscaldamento. Sui dieci controlli centrati la mediana varia da 54,19 a 51,12 µs. Sulle 918 esecuzioni CLI la mediana di RustSlicer passa da 1,93 a 1,86 ms. Per le 33 esecuzioni delle undici croci le mediane CLI sono 2,31 ms per RustSlicer e 223,85 ms per OrcaSlicer. I tempi includono l’avvio e l’esportazione. OrcaSlicer scrive anche le statistiche su disco. Le differenze di durata fra le CLI non misurano il solo slicing.
+
+I controlli confermano 984 strati su 984 per generatore nelle cuciture, 155 modelli su 158 nelle rastremazioni Arachne, 131 su 131 negli interstizi Classic e 52 su 52 nelle transizioni delle spalle. Si conservano le 152 esportazioni su modelli, cornici e ponti. Le prove riguardano il G-code simulato.
+
+## Partenza della cucitura sugli anelli centrali
+
+Per confrontare il [calcolo delle partenze](../src/toolpath/seams/spokes.rs) con OrcaSlicer 2.5.4 si usano croci con un solo perimetro Arachne e cucitura allineata. La [prova automatica](../tests/walls.rs) controlla la partenza di ogni anello su dieci strati. Sulle croci con quattro bracci separati verifica anche l’apertura con `seam_gap` al 5% e al 15%. La seconda prova copre due passate a gomito che condividono tre vertici con l’anello.
+
+Sulla croce centrata da 0,636 mm a 12° l’anello ha otto lati. Il primo strato parte ancora da (−0,06787, 0,31929) mm rispetto al centro. Dal secondo al decimo strato il punto passa a (0,31928, 0,06787) mm come in OrcaSlicer. Con l’ugello da 0,4 mm l’apertura al 5% misura 0,020 mm. A 45° e con bracci da 0,633 mm resta invece lo stesso punto su tutti gli strati.
+
+Sono state ripetute le 4.842 configurazioni di giunzioni precedenti e aggiunte quattro serie. La prima varia lo spessore da 0,629 a 0,652 mm con apertura al 9%. La seconda combina angolo di transizione a 14° con apertura al 7% oppure lunghezza al 105% con apertura al 12%. La terza usa bracci da 0,54475 a 0,5485 mm e apertura al 13% con parete precisa disattivata. La quarta usa quattordici spessori e quattordici coppie di rotazione e decentramento tenuti per la verifica, con apertura all’8%.
+
+| Gruppo | Configurazioni distinte | Conformi prima | Conformi dopo |
+| --- | ---: | ---: | ---: |
+| Serie precedenti | 4.842 | 4.752 | 4.781 |
+| Variazione dei lati dell’anello | 252 | 119 | 250 |
+| Profili di transizione | 192 | 124 | 177 |
+| Contatti parziali | 192 | 134 | 187 |
+| Verifica indipendente | 196 | 80 | 191 |
+| Totale | 5.674 | 5.209 | 5.586 |
+
+Dopo la centratura di ogni strato, il controllo ammette ordine e verso diversi dei tratti. Richiede lo stesso ruolo, estremi e larghezza entro 0,001 mm su tutti e dieci gli strati e consumo complessivo di filamento entro l’1%. Gli strati conformi passano da 52.768 a 56.152 su 56.740. Lo scarto massimo sul filamento resta allo 0,11874%. Cambiano 29 esportazioni della serie precedente, tutte recuperate. Nessun caso prima conforme esce dalla tolleranza. Le 5.708 esportazioni, comprese le ripetizioni, sono identiche a uno e quattro thread.
+
+Restano 87 croci e una T con differenze. In 63 casi i tratti coincidono se si chiude virtualmente la cucitura nei due G-code. Questa verifica diagnostica lascia inalterati i risultati della tabella. I confronti riguardano simulazioni, senza misure su pezzi stampati.
+
+Sulle undici croci di esempio la mediana in memoria passa da 59,76 a 37,395 µs per pezzo (−37,42%). Sette hanno da cinque a otto lati e beneficiano del riuso delle partenze. Sulle quattro con due passate a gomito le variazioni per pezzo vanno da −5,40% a +4,92%. Sui dieci controlli centrati la mediana passa da 52,305 a 49,88 µs. Ogni versione usa due thread, un giro di riscaldamento e dodici lotti da trenta preparazioni per esempio, alternando l’ordine delle versioni.
+
+Su 918 esecuzioni CLI delle 306 configurazioni di controllo, la mediana di RustSlicer passa da 1,982 a 1,963 ms, la media da 2,411 a 2,500 ms. Per le undici croci la mediana di 33 misurazioni è 2,93 ms per RustSlicer e 228,10 ms per OrcaSlicer. Le CLI includono l’avvio e l’esportazione. OrcaSlicer scrive anche le statistiche su disco. Questi tempi non isolano la velocità dei due motori.
+
+Confermati 984 strati su 984 per generatore nelle cuciture, 155 modelli su 158 nelle rastremazioni Arachne, 131 su 131 negli interstizi Classic e 52 su 52 nelle transizioni delle spalle. Le 152 esportazioni su modelli, cornici e ponti restano identiche.
+
+## Altezza variabile degli strati
+
+Il [generatore adattivo](../src/slice/adaptive.rs) è confrontato con le funzioni del tag OrcaSlicer 2.5.4 per [lo spessore successivo](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/SlicingAdaptive.cpp#L109), [il profilo e la levigatura](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Slicing.cpp#L319). Il controllo C++ isolato usa intervalli verticali e normali ricavati dagli STL. Le sei geometrie sono `cube`, `slope`, `cylinder`, `bracket`, `hole` e `arch-30`. Per ognuna si confrontano i fattori 0, 0,5 e 1, con e senza levigatura di raggio 3. Con fattore 0 e levigatura si conservano i minimi. Il numero di punti coincide su tutte le 36 curve. Su 466 coppie di quota e spessore lo scarto massimo per coordinata è inferiore a 0,000001 mm.
+
+Una seconda prova confronta la CLI completa di OrcaSlicer 2.5.4 per Linux e le due versioni di RustSlicer sugli stessi 3MF esportati da RustSlicer. Alle 36 configurazioni adattive si aggiungono quattro curve manuali con salti e rampe, con e senza `precise_z_height`, per due valori di `filament_shrinkage_compensation_z` (100% e 96%). Le prove usano Arachne con una parete, ugello da 0,4 mm, spessore nominale e iniziale da 0,2 mm, minimo 0,07 mm e massimo 0,3 mm, senza fondi, tetti o riempimento.
+
+| Gruppo | Configurazioni conformi prima | Conformi dopo | Strati in OrcaSlicer e RustSlicer dopo | Scarto massimo Z |
+| --- | ---: | ---: | ---: | ---: |
+| Profili adattivi | 0/36 | 36/36 | 420 | 0,000005 mm |
+| Curve manuali | 0/16 | 16/16 | 226 | 0,000005 mm |
+| Totale | 0/52 | 52/52 | 646 | 0,000005 mm |
+
+Il criterio richiede lo stesso numero di strati e tutte le quote Z entro 0,001 mm. La versione precedente ignorava la curva incorporata. Lo scarto mediano sul filamento estruso passa dal 3,409315% allo 0,000171% circa. Il massimo attuale è 0,011602%. Il confronto non copre ogni movimento XY né la qualità di una stampa fisica. Le 52 simulazioni sono identiche byte per byte a uno e quattro thread. Le 152 esportazioni precedenti di modelli, cornici e ponti rimangono invariate.
+
+Il [test sul 3MF](../tests/threemf.rs) verifica anche l’indice dell’oggetto dopo istanze escluse, la rilettura di un profilo a gradini e il rifiuto di coppie incomplete o non finite. I [test sulle quote](../tests/adhesion.rs) verificano l’interpolazione, il ritiro lungo Z, la quota finale precisa, i limiti e l’avviso quando il modello o il primo strato non corrispondono più al profilo. La [prova della sessione desktop](../app/tests/session.rs) controlla che una modifica invalidi l’anteprima e aggiorni sia la mesh sorgente sia la copia orientata.
+
+Dopo un giro di riscaldamento, tre ripetizioni dei 52 lavori con ordine alternato danno tempi mediani di 4,05 ms per RustSlicer e 185,72 ms per OrcaSlicer. I 156 confronti includono l’avvio dei processi e la lettura del 3MF. RustSlicer scrive su standard output, OrcaSlicer salva il G-code e le statistiche su disco. Questi tempi non isolano la fase di slicing.
+
+### Intervalli Z e pennello
+
+Il riferimento è OrcaSlicer 2.5.4 per Linux. Le due CLI ricevono lo stesso cubo alto 2 mm in formato 3MF, con ugello da 0,4 mm, spessore nominale da 0,2 mm, una parete di base, nessun riempimento o guscio orizzontale. Il primo gruppo combina dodici configurazioni di intervalli con Arachne o Classic e compensazione Z al 100% o al 96%. Comprende sovrapposizioni, quote fuori dal pezzo e larghezze in mm o percentuali. Il secondo gruppo applica una curva esplicita, adattiva o adattiva levigata a quattro configurazioni.
+
+| Gruppo | Quote prima | Quote ora | Quote, ruoli e larghezze ora | Strati |
+| --- | ---: | ---: | ---: | ---: |
+| Intervalli | 4/48 | 48/48 | 48/48 | 554 |
+| Intervalli con curva | 12/12 | 12/12 | 12/12 | 144 |
+| Pennello | 48/48 | 48/48 | 48/48 | 557 |
+| Totale | 64/108 | 108/108 | 108/108 | 1.255 |
+
+Le quote corrispondono se il numero di strati coincide e ogni scarto Z è al massimo 0,001 mm. Lo scarto massimo osservato è 0,000005 mm. Per ciascuno strato si confrontano le coppie di tipo e larghezza delle estrusioni, con ripetizioni, ordinate indipendentemente dal percorso e arrotondate a cinque decimali. Prima coincidevano in 48 casi. Lo scarto mediano assoluto di filamento estruso passa dal 29,6077% allo 0,000125%. Il massimo attuale è 0,000211%. Con uno e quattro thread le 108 simulazioni sono identiche byte per byte. Anche le 152 esportazioni di controllo a spessore fisso rimangono invariate.
+
+Il confronto del pennello sul G-code verifica la rilettura di curve già modificate, disponibile anche prima. Per verificare la generazione delle curve si è compilata separatamente la funzione [adjust_layer_height_profile](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Slicing.cpp#L528) con i parametri del caso di prova. Per ciascuna azione si sono confrontati dodici tratti su una curva a otto punti, anche vicino al primo strato e alla cima o fuori dal pezzo. Tutte le 728 coppie quota e spessore concordano entro 0,00000001 mm.
+
+I [test del 3MF](../tests/threemf.rs) verificano precedenza della curva, ordine delle pareti, larghezze, esclusione delle opzioni non supportate e rifiuto degli intervalli errati. I [test degli strati](../tests/slice.rs) coprono sovrapposizioni, adattività e protezione degli intervalli. Le prove desktop controllano l’invalidazione dell’anteprima e i quattro gesti sul grafico. Per il confronto XY, su ciascuno strato si è portato all’origine il centro del rettangolo che racchiude la parete esterna, senza ruotare i percorsi o permutare le estrusioni. Su tutti i 1.255 strati coincidono l’ordine dei ruoli e il verso di percorrenza. La distanza massima fra estremi corrispondenti dei segmenti di estrusione è circa 0,000707 mm. Il confronto esclude gli spostamenti a vuoto, il posizionamento assoluto sul piatto e la finitura di un pezzo fisico.
+
+Dopo un giro di riscaldamento e a compilazione conclusa, tre ripetizioni dei 108 lavori con ordine alternato danno tempi mediani di 2,74 ms per RustSlicer e 170,91 ms per OrcaSlicer. I 324 confronti comprendono l’avvio dei processi e la lettura del 3MF. RustSlicer scrive su standard output e OrcaSlicer salva il G-code e le statistiche su disco. Questi tempi misurano il comando completo su un cubo piccolo.
+
+#### Controllo su altre geometrie
+
+Su foro quadrato, parete inclinata, cilindro, staffa, isole separate e contorni annidati si sono confrontati altri 36 progetti. Per ciascun modello si sono usati Classic e Arachne con due configurazioni di intervallo e una curva dipinta. Le quote coincidono in 36 casi su 36, contro 12 nella versione precedente, su 516 strati con scarto massimo di 0,000005 mm. Il confronto dei tipi e delle larghezze con ripetizioni passa da 12 a 30 casi su 36. Lo scarto mediano sul filamento scende dal 29,2489% allo 0,000136% circa, con un massimo attuale dello 0,13752%. Tutti i risultati sono stabili a uno e quattro thread.
+
+Le sei differenze riguardano il foro quadrato con entrambi i generatori e i contorni annidati con Arachne. Nel caso Classic con intervallo da 0,4 a 1,2 mm, a Z 0,5 mm il riferimento inizia dal foro e proietta la giunzione del perimetro più interno su un lato. RustSlicer inizia dal contorno esterno e usa il vertice del foro. Cambiano l’ordine e la suddivisione in segmenti. Con Arachne e larghezze differenziate rimangono differenze anche nella distribuzione delle larghezze.
+
+### Pareti interne e giunzioni dei fori rettangolari
+
+Il confronto usa OrcaSlicer 2.5.4 per Linux. Alle 144 configurazioni del [confronto degli intervalli Z](#intervalli-z-e-pennello) si aggiungono 120 prove con lato interno del foro e spessore della cornice variabili. I due gruppi sull’ordine combinano il foro quadrato e i contorni annidati con una, due o tre pareti richieste, tre sequenze e due versi. Le 48 cornici hanno un foro quadrato di lato 10 mm e spessori di 2, 2,4, 2,8, 3, 3,2, 4, 5 e 6 mm. Il primo strato misura 0,2 mm. Quelli successivi hanno altezza nominale di 0,1, 0,15 o 0,2 mm. Le larghezze esterna e interna sono rispettivamente 0,4 e 0,4 mm oppure 0,46 e 0,42 mm.
+
+| Gruppo | Casi | Strati | Larghezze prima | Larghezze ora | XY prima | XY ora |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cubo con intervalli e curve | 108 | 1.255 | 108 | 108 | 108 | 108 |
+| Altre sei geometrie con intervalli e curve | 36 | 516 | 30 | 36 | 17 | 20 |
+| Ordine delle pareti Classic | 36 | 360 | 18 | 30 | 2 | 12 |
+| Ordine delle pareti Arachne | 36 | 360 | 12 | 30 | 2 | 3 |
+| Cornici Arachne | 48 | 672 | 12 | 47 | 0 | 0 |
+| Totale | 264 | 3.163 | 180 | 251 | 129 | 143 |
+
+Ogni valore conta i progetti in cui tutti gli strati soddisfano il criterio. Le quote coincidono entro 0,001 mm in tutti i 264 casi. La verifica delle larghezze confronta le coppie di tipo e larghezza delle estrusioni per strato, con ripetizioni, arrotondate a cinque decimali e indipendentemente dall’ordine. La verifica XY controlla separatamente che coincidano in ordine i tipi di linea e le coordinate di entrambi gli estremi entro 0,001 mm, dopo aver portato all’origine il centro del rettangolo esterno di ogni strato. Le partenze in angoli diversi bastano a far fallire la verifica XY. Nessuno dei due criteri comprende i movimenti a vuoto.
+
+I sei progetti che differivano sulle larghezze nella serie precedente ora concordano per tutti gli strati. In tre di questi coincidono anche le sequenze XY. A Z 0,5 mm, con Classic e sequenza interna/esterna, la seconda parete del foro inizia sul lato a 0,4 mm dal vertice. Sul foro con due pareti Arachne da 0,46 e 0,42 mm fra Z 0,2 e 1,4 mm si misurano 82 segmenti interni e un picco di larghezza di 0,579523 mm. Lo scarto sul filamento per questo progetto scende dallo 0,13752% allo 0,000245%.
+
+Fra le prove aggiuntive, dodici scarti di larghezza riguardano il foro con cornice da 2 mm e tre pareti richieste per lato. In Classic resta da riprodurre la raccolta degli interstizi fra passate in caso di collasso del terzo giro. Con densità zero il riferimento salta soltanto la ricerca successiva all’ultimo giro, come in [PerimeterGenerator.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PerimeterGenerator.cpp#L1641). Il massimo scarto di filamento è 14,662482% con Classic e 5,391355% con Arachne. L’ultimo caso è una cornice da 2 mm con foro da 10 mm, strato da 0,1 mm e larghezze 0,46 e 0,42 mm. Vi sono una suddivisione diversa e scarti di arrotondamento nella transizione. Le 48 cornici migliorano tutte lo scarto di filamento, ma nessuna coincide per l’intera sequenza XY.
+
+I [test delle giunzioni](../tests/seams.rs) controllano come cambia il lato di proiezione quando si inverte il verso di stampa. I [test delle pareti](../tests/walls.rs) verificano il punto di transizione, il picco di larghezza, l’ordine delle passate, la lunghezza estrusa e il ritorno alle impostazioni generali fuori dall’intervallo. I test su [flusso](../tests/flow.rs) e [superfici](../tests/surfaces.rs) verificano che la semplificazione delle pareti conservi i riferimenti per il calcolo del riempimento.
+
+Un controllo separato su `hole.stl` con [flow.json](../examples/flow.json) conserva gli stessi segmenti geometrici, ignorando ordine e verso, per il fondo (61), la superficie superiore (32), il riempimento solido (224), il riempimento sparso (76) e la parete esterna (160). Le estrusioni delle pareti interne passano da 210 a 180. La lunghezza totale di queste pareti passa da 470,424 a 470,219 mm. Due prove ulteriori su `hole.stl` con due pareti e altezze da 0,2 mm controllano i picchi di larghezza delle passate più interne. Con larghezze nominali da 0,4 e 0,46 mm il riferimento arriva a 0,650171 mm e RustSlicer a 0,650172 mm. Con entrambe le larghezze impostate a 0,5 mm il riferimento arriva a 0,707129 mm e il test Rust verifica una tolleranza di 0,0001 mm.
+
+Tutte le 264 simulazioni sono stabili a uno e quattro thread. Le 152 esportazioni di controllo corrispondono byte per byte alla versione precedente. Sui sei progetti corretti, con un giro di riscaldamento e sette ripetizioni in ordine alternato, il tempo mediano del comando completo sale da 5,00 a 6,48 ms in Rust. OrcaSlicer misura 223,99 ms. Sono inclusi avvio e lettura del 3MF. Rust scrive su standard output, OrcaSlicer salva il G-code e le statistiche su disco. Questi tempi sono sensibili al carico del sistema.
+
+Per isolare il motore Rust, il comando `bench` in modalità `profile` misura la preparazione del lavoro con mesh già caricata, su un thread, senza esportazione. Dopo il riscaldamento, nove serie di sedici preparazioni per progetto danno una mediana complessiva di 2,08 ms prima e 2,03 ms ora. Le due configurazioni con contorni annidati rallentano da 10,01 a 10,41 ms e da 9,70 a 10,55 ms. Il miglioramento delle larghezze non implica un guadagno di velocità uniforme.
+
+## Interstizi e parete centrale nelle cornici
+
+Con `fixtures/hole.stl` il materiale fra il foro da 4 mm e il bordo esterno è largo 2 mm. Impostando tre pareti per lato, altezza di 0,2 mm e larghezza nominale di 0,4 mm, sei passate a larghezza fissa si sovrapporrebbero. Per riprodurre la prova, usare i comandi per la cornice nel [README](../README.md) dopo avere eseguito `python3 scripts/fixtures.py fixtures` e `cargo build --locked --release --examples`. Il G-code di simulazione serve solo all’analisi.
+
+- **Classic** conserva due coppie di pareti. Con ordine interno/esterno e parete esterna precisa il passo fra le prime due passate è 0,4 mm, quello fra le successive circa 0,35708 mm. La linea di interstizio segue il centro del materiale rimasto, con larghezza di circa 0,48584 mm sui lati. Con l’ordine inverso la larghezza sale a circa 0,57168 mm. L’anello parte dalla proiezione dell’ultima posizione dell’ugello. La simulazione segnala la riduzione del numero di pareti anche quando la linea centrale riempie l’interstizio.
+- **Arachne** conserva quattro linee aperte collegate a quattro anelli negli angoli. Queste estrusioni hanno il ruolo di parete interna. Nella sequenza interna/esterna la larghezza centrale sui lati è circa 0,52876 mm e il massimo vicino alla biforcazione è circa 0,54327 mm. Aumentando la larghezza interna a 0,42 mm, il tratto centrale scende a circa 0,48876 mm sopra il primo strato. Le due configurazioni miste mantengono il primo strato a 0,4 mm. In Rust la larghezza esterna è omessa in una delle due e vale esplicitamente 0,4 mm nell’altra. La CLI di riferimento usa 0,4 mm in entrambe.
+- **Nervature rastremate** in Classic con densità zero. Su una nervatura lunga 15 mm che passa da 0,90 a 1,46 mm, un giro lascia vuoto il centro. Richiedendo un secondo giro compare un interstizio che termina prima della parete nella parte più larga.
+
+I [test delle pareti](../tests/walls.rs) coprono i tre ordini di stampa, i due versi, l’esclusione per lunghezza, la disattivazione degli interstizi, il cambio di larghezza e il passaggio a tre coppie di pareti. La CLI di OrcaSlicer 2.5.4 rifiuta `gap_infill_speed=0`. La prova comparativa usa 1 mm/s. Il caso con recupero disattivato è un test interno Rust. Gli altri controlli su `hole.stl` usano `filter_out_gap_fill=24` mm o densità del 15% e del 100%.
+
+Il confronto utilizza i G-code della CLI Linux di OrcaSlicer 2.5.4 con le impostazioni di [reference_suite.py](../scripts/reference_suite.py) e i profili dei singoli casi. Gli strati devono avere lo stesso numero e quote Z entro 0,001 mm. La verifica delle larghezze confronta in ogni strato le coppie di ruolo e larghezza arrotondata a cinque decimali, contando ogni ripetizione. La verifica XY controlla separatamente ruolo ed estremi dei segmenti in ordine, dopo avere centrato il rettangolo esterno, con tolleranza di 0,001 mm. Lo scarto del filamento è il valore assoluto della differenza percentuale sul totale estruso. Le misure riguardano il G-code, senza prove di stampa fisica.
+
+| Prove | Casi | Larghezze prima | Larghezze ora | XY prima | XY ora |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Serie precedente | 264 | 251 | 263 | 143 | 155 |
+| Cornici Classic con foro da 10 mm | 20 | 1 | 2 | 1 | 2 |
+| Cornici Arachne con foro da 10 mm | 20 | 0 | 6 | 0 | 0 |
+| Nervature rastremate | 6 | 3 | 4 | 3 | 6 |
+| Filtro, velocità e densità | 4 | 0 | 4 | 0 | 4 |
+| Larghezze miste | 2 | 0 | 2 | 0 | 2 |
+| **Totale** | **316** | **255** | **281** | **147** | **169** |
+
+Le quote Z concordano per tutti i 3.683 strati. Sulle dodici configurazioni della serie precedente con tre giri, foro da 4 mm e cornice da 2 mm, le larghezze concordano in tutti i casi. Anche l’ordine XY coincide nelle sei prove Classic e in due Arachne. Lo scarto massimo di filamento per le dodici configurazioni scende dal 14,662482% allo 0,000326%. La discrepanza di larghezza rimasta nella serie precedente riguarda il foro da 10 mm con spessore di 2 mm, strato da 0,10 mm e larghezze di 0,46 e 0,42 mm.
+
+Nelle quaranta prove aggiuntive con foro da 10 mm e spessori da 1,85 a 2,20 mm lo scarto mediano sul filamento scende dal 2,671338% allo 0,000126%. In 35 casi lo scarto è al massimo dello 0,001%. Una quantità di materiale simile può corrispondere a segmenti diversi, per esempio quando la giunzione cade su un lato invece che sul vertice. Con ordine esterno/interno, lo scarto scende dallo 0,9404% allo 0,0149% a 2,10 mm e dallo 0,936377% allo 0,01512% a 2,15 mm. Con ordine interno/esterno a 2,15 mm e foro da 10 mm la terza coppia rimane uniforme invece di allargarsi negli angoli. Lo scarto dello 0,964492% in questo caso è il massimo della serie ampliata.
+
+Le 316 simulazioni coincidono byte per byte fra uno e quattro thread. Le 152 esportazioni di controllo su 60 modelli, 36 cornici sottili e 56 ponti sono identiche anche alla versione precedente.
+
+Sulle dodici configurazioni con tre giri e foro da 4 mm, `bench` in modalità `profile` misura la preparazione a modello caricato su un thread, senza esportazione. Dopo il riscaldamento, nove serie di sedici preparazioni per configurazione danno una mediana di 1,822 ms prima e 1,716 ms ora per Arachne. Classic passa da 0,167 a 0,168 ms. Il comando completo, misurato su sette ripetizioni per configurazione con eseguibili alternati, passa da 4,41 a 4,60 ms per RustSlicer. La mediana di OrcaSlicer è 196,89 ms. I tempi dei comandi includono avvio e lettura del modello. Rust scrive sullo standard output, OrcaSlicer esporta G-code e statistiche su disco. Questi numeri non isolano la velocità relativa dei due motori.
+
+## Riempimento per intervallo Z
+
+La prova usa 104 progetti 3MF e 1.136 strati. L’eseguibile di riferimento è OrcaSlicer 2.5.4 per Linux. Il confronto riguarda il [calcolo degli intervalli](../src/job/ranges.rs) e i percorsi effettivamente estrusi. Tutte le 29 nuove chiavi locali compaiono almeno una volta nei 3MF. Alcuni valori espliciti coincidono con il profilo generale, così si verifica anche che queste impostazioni lascino invariati i percorsi.
+
+Sul cubo da 8 × 8 × 2 mm si usano una parete Arachne e strati nominali da 0,2 mm. Per la serie dei motivi, il riempimento di base e i due gusci orizzontali sono a zero. Il 3MF imposta una densità del 25% da 0,4 a 1,2 mm. Le altre serie variano densità, ancoraggi, spaziatura, larghezze, direzioni, soglia di conversione a pieno e raggruppamento degli strati. La serie geometrica combina sei pezzi con Classic o Arachne e riempimento rettilineo o Gyroid al 30%. I pezzi presentano un foro, un pendio, un cilindro, una staffa, isole separate e contorni annidati.
+
+Ogni criterio richiede concordanza su tutti gli strati del progetto. Le quote concordano entro 0,001 mm in tutti i casi, sia prima sia dopo. La presenza di riempimento rado è misurata cercando le estrusioni con ruolo `Sparse infill` in ogni strato. Il confronto delle larghezze considera tutte le coppie ruolo e larghezza arrotondata a cinque decimali, con ripetizioni. Il confronto XY richiede la stessa sequenza di ruoli ed estremi dei segmenti di estrusione distanti al massimo 0,001 mm, dopo aver centrato il rettangolo esterno di ciascuno strato.
+
+| Prova | Progetti | Presenza prima → ora | Ruoli e larghezze prima → ora | XY prima → ora |
+| --- | ---: | ---: | ---: | ---: |
+| Motivi | 26 | 1 → 26 | 1 → 23 | 1 → 17 |
+| Densità | 6 | 4 → 6 | 0 → 6 | 0 → 5 |
+| Opzioni generali di riempimento | 15 | 12 → 15 | 6 → 15 | 3 → 11 |
+| Impostazioni specifiche dei motivi | 14 | 14 → 14 | 4 → 12 | 2 → 8 |
+| Solidi e superfici | 4 | 4 → 4 | 0 → 2 | 0 → 3 |
+| Lightning e cubici adattivi | 9 | 8 → 9 | 5 → 5 | 1 → 1 |
+| Gruppi con cambio di densità | 4 | 0 → 4 | 0 → 4 | 0 → 4 |
+| Più impostazioni insieme | 2 | 0 → 2 | 0 → 1 | 0 → 1 |
+| Altre geometrie | 24 | 0 → 24 | 0 → 11 | 0 → 7 |
+| Totale | 104 | 43 → 104 | 16 → 79 | 7 → 57 |
+
+Gli strati che presentano riempimento rado in un solo motore scendono da 290 a zero. Lo scarto mediano assoluto sul filamento totale rispetto a OrcaSlicer passa dal 26,0582% allo 0,000122%. Lo scarto massimo attuale è dello 0,570143% con Locked Zag e densità della zona esterna al 33%. La quantità di materiale può coincidere anche quando cambiano ordine delle linee, estremi o suddivisione dei segmenti. Restano scarti con alcuni motivi tridimensionali, i bordi di Locked Zag, i solidi inclinati e le geometrie con fori. Le prove misurano il G-code, senza verifica su pezzi stampati.
+
+I [test di regressione](../tests/surfaces.rs) confrontano i movimenti dei 26 motivi applicati all’intera altezza con quelli dello stesso profilo generale. Controllano inoltre gli intervalli sovrapposti, l’applicazione delle percentuali con ugello da 0,5 mm e l’unione di strati ai confini della regione. I [test 3MF](../tests/threemf.rs) verificano entrambi i nomi del file dei metadati e il salvataggio senza istruzioni macchina.
+
+Con uno e quattro thread le 104 simulazioni Rust sono identiche byte per byte. Anche i 152 G-code di controllo (60 modelli e configurazioni, 36 cornici, 56 ponti) restano identici alla versione precedente. Su 12 progetti con intervalli, dopo un giro di riscaldamento e sette ripetizioni ad ordine ruotato, la mediana delle 84 esecuzioni per CLI passa da 2,45 a 2,97 ms in RustSlicer. OrcaSlicer impiega 176,22 ms. Questa misura comprende l’avvio del processo e la lettura del 3MF. Rust scrive la simulazione su standard output, OrcaSlicer salva il G-code e le statistiche su disco. La sola preparazione del lavoro Rust con mesh in memoria passa da 52 a 130 µs di mediana su 108 misure, ciascuna media di 16 preparazioni. Il lavoro eseguito è diverso perché il motore precedente ignorava il riempimento locale.
+
+Per confrontare lo stesso lavoro, [la prova a geometria invariata](../scripts/seam_timing.py) misura dieci modelli senza intervalli e alterna l’ordine dei due eseguibili. Con cinque ripetizioni la mediana delle variazioni percentuali dei tempi per modello indica un aumento del 5,04%. Con venti ripetizioni indica una riduzione dell’1,17%, con estremi da una riduzione del 7,22% a un aumento del 2,60%. La variazione tra serie impedisce di attribuire alle modifiche un vantaggio di velocità stabile.
+
+### Velocità e flusso per intervallo Z
+
+La prova confronta 150 progetti 3MF con gli stessi valori di processo nella CLI Linux di OrcaSlicer 2.5.4 e in due versioni di RustSlicer. La versione precedente applicava già pareti e riempimento per intervallo. La nuova usa anche 32 opzioni locali di deposizione. I riferimenti in OrcaSlicer sono `PrintConfig.hpp` per le opzioni regionali, `PrintObjectSlice.cpp` per la precisione della quota, `PerimeterGenerator.cpp` per gli interstizi Classic e `GCode.cpp` per velocità e flussi. Il [motore Rust](../src/job/ranges.rs) conserva gli stessi parametri dal calcolo dei percorsi all’esportazione.
+
+Tutti i 1.750 strati coincidono in quota entro 0,001 mm. Per ciascun ruolo di ogni strato si confrontano le velocità distinte di deposizione entro 0,02 mm/s e i millimetri di filamento estruso entro il maggiore tra 0,0001 mm e lo 0,1% del riferimento. Un ruolo assente in uno dei due motori fa fallire entrambi i criteri. L’ultima colonna verifica anche il numero di estrusioni, il loro ordine e la corrispondenza di ruolo, velocità e filamento per movimento con le stesse tolleranze. Le coordinate XY e i viaggi sono esclusi. Le celle indicano quanti progetti superano la verifica su tutti gli strati prima e dopo la modifica.
+
+| Prova | Progetti | Velocità per ruolo | Filamento per ruolo | Estrusioni in ordine |
+| --- | ---: | ---: | ---: | ---: |
+| Pareti, contorni corti, riempimenti, primo strato e ponti interni | 17 | 9 → 17 | 8 → 17 | 0 → 17 |
+| Rapporti di flusso aggiuntivi disattivati | 7 | 7 → 7 | 5 → 7 | 5 → 7 |
+| Sette forme, Classic e Arachne | 28 | 1 → 28 | 0 → 26 | 0 → 23 |
+| Interstizi, spegnimento e ripristino | 11 | 3 → 11 | 4 → 11 | 3 → 11 |
+| Stiratura, piccole aree e giunzioni inclinate | 8 | 5 → 8 | 4 → 8 | 1 → 8 |
+| Ponti e sbalzi | 17 | 8 → 12 | 10 → 14 | 4 → 4 |
+| Portata massima, spessori variabili e piani al confine | 17 | 3 → 17 | 2 → 17 | 2 → 17 |
+| Nervature Classic da 0,85 a 2,2 mm con due, tre o quattro pareti richieste | 45 | 14 → 45 | 14 → 45 | 14 → 45 |
+| Totale | 150 | 50 → 145 | 47 → 145 | 29 → 132 |
+
+I due criteri per ruolo sono soddisfatti insieme in 143 progetti, contro 29 prima. Gli strati con scarti di velocità passano da 628 a 5, quelli con scarti di filamento da 652 a 30. La mediana dello scarto percentuale assoluto di filamento sul totale di ciascun progetto passa dallo 0,737169% allo 0,000122%. Lo scarto massimo passa dal 34,855513% allo 0,053961%. Sulle nervature rettangolari cave Classic il motore ora recupera lo spazio centrale quando la parete successiva non entra. Il cordone può essere più stretto dello spessore dello strato. Le prove misurano il G-code, senza verifica fisica della stampabilità.
+
+In tre prove sul ponte ruotato di 30° Rust aggiunge riempimento solido interno all’undicesimo strato. Su un ponte rettilineo e una mensola Rust suddivide la parete al bordo dell’appoggio in più fasce di velocità rispetto al calcolo di `GCode/ExtrusionProcessor.hpp`. Altri due scarti di filamento interessano il riempimento rado di una staffa Arachne e di contorni annidati Classic. Anche a parità di quantità e velocità possono cambiare ordine e suddivisione dei movimenti.
+
+Le 150 simulazioni Rust sono identiche con uno e quattro thread. Le 104 simulazioni della prova di riempimento precedente e le 152 esportazioni di controllo senza modificatori (60 configurazioni, 36 cornici e 56 ponti) restano identiche alla versione precedente. I test su [velocità](../tests/rates.rs), [3MF](../tests/threemf.rs) e [pareti](../tests/walls.rs) coprono anche il ritorno ai valori ereditati, gli intervalli non validi e l’interruzione del riempimento centrale.
+
+Su 12 progetti con modificatori, dopo un giro di riscaldamento e sette ripetizioni a ordine ruotato, la mediana delle 84 esecuzioni per CLI passa da 2,75 a 3,10 ms in Rust. OrcaSlicer impiega 194,21 ms. Entrambi leggono il progetto e il profilo. Rust scrive una simulazione su standard output, OrcaSlicer produce G-code e statistiche su disco. Questi tempi includono l’avvio e non isolano la velocità dei due algoritmi. A mesh già caricata, su 108 misure da 16 preparazioni ciascuna, la mediana Rust passa da 75,31 a 88,79 µs. La versione precedente ignorava le opzioni locali di velocità e flusso e in alcuni casi produceva meno percorsi.
+
+### Superfici e stiratura per intervallo Z
+
+La prova confronta la versione precedente, che riconosceva già velocità e flusso locali, e il motore con [19 opzioni di finitura](../src/surface/options.rs). Come riferimento si usa la CLI Linux di OrcaSlicer 2.5.4. I campi regionali sono definiti in `PrintConfig.hpp`. In [Fill.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/Fill.cpp) il percorso di stiratura usa l’altezza nominale e dà precedenza ai valori del filamento. [FillConcentric.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillConcentric.cpp) rimuove i centri troppo stretti prima di generare il giro successivo.
+
+I 168 progetti 3MF usano Arachne, ugello e larghezza nominale da 0,4 mm, strati nominali da 0,2 mm e risoluzione di 0,001 mm. Le fasce possono cambiare lo spessore a 0,1 mm. Tutti i 1.914 strati coincidono in quota entro 0,001 mm. Ogni cella indica quanti progetti superano il criterio su tutti gli strati prima e dopo la modifica.
+
+| Gruppo | Progetti | Numero di estrusioni per ruolo | Filamento per ruolo | Percorsi XY in ordine |
+| --- | ---: | ---: | ---: | ---: |
+| Otto motivi su tetto, fondo e solido interno | 24 | 7 → 18 | 7 → 24 | 1 → 12 |
+| Densità delle facce | 13 | 2 → 13 | 2 → 13 | 0 → 13 |
+| Direzioni delle facce | 18 | 0 → 16 | 0 → 16 | 0 → 14 |
+| Ordine degli anelli e delle spirali | 12 | 0 → 6 | 0 → 12 | 0 → 4 |
+| Centro del motivo | 6 | 0 → 3 | 0 → 6 | 0 → 0 |
+| Espansione del tetto | 12 | 6 → 6 | 6 → 6 | 0 → 0 |
+| Parametri di stiratura | 17 | 4 → 17 | 6 → 17 | 0 → 16 |
+| Stiratura su strati sottili | 12 | 0 → 12 | 0 → 12 | 0 → 12 |
+| Stiratura dell’ancoraggio sotto il ponte | 18 | 0 → 18 | 0 → 18 | 0 → 8 |
+| Più fasce e impostazioni insieme | 4 | 0 → 2 | 0 → 2 | 0 → 2 |
+| Otto geometrie con quattro configurazioni | 32 | 0 → 7 | 0 → 8 | 0 → 3 |
+| Totale | 168 | 19 → 118 | 21 → 134 | 1 → 84 |
+
+Il numero di estrusioni considera ogni segmento depositato per ruolo e strato, esclusi i viaggi. Il filamento si confronta sugli stessi gruppi con una tolleranza pari al maggiore fra 0,0001 mm e lo 0,1% del riferimento. Per il confronto XY si allineano i centri dei riquadri delle pareti esterne di ciascuno strato. Devono coincidere il ruolo e gli estremi di ogni estrusione in ordine, entro 0,001 mm. La presenza dei ruoli coincide in tutti i 168 progetti, contro 121 prima. La mediana dello scarto percentuale assoluto di filamento sul totale del progetto passa dallo 0,150513% allo 0,000118%. Lo scarto massimo attuale è dell’1,158379% sui contorni annidati con tetto concentrico.
+
+La stessa quantità di materiale può formare percorsi diversi. Gli scarti residui interessano soprattutto la segmentazione degli anelli e delle curve, le pareti inclinate, i fori e l’ordine di riempimento di più isole. In particolare i 12 casi di espansione del tetto non raggiungono la parità XY. Il confronto riguarda le simulazioni, senza stampa fisica. I [test del motore](../tests/surfaces.rs) verificano anche la precedenza delle opzioni del filamento, le fasce di stiratura e il centro vuoto degli ancoraggi. I [test 3MF](../tests/threemf.rs) verificano salvataggio, lettura dei vecchi nomi e rifiuto dei valori non validi.
+
+Con uno e quattro thread le 168 simulazioni Rust coincidono byte per byte. Restano identiche alla versione precedente le 152 esportazioni senza modificatori. Nei 150 progetti della prova di velocità e flusso cambiano 23 simulazioni e la corrispondenza XY passa da 108 a 125. Restano invariati i punteggi per velocità, filamento e sequenza delle estrusioni. Nei 104 progetti della prova di riempimento cambiano due simulazioni e i punteggi restano invariati, compresi i 57 casi con percorsi XY coincidenti.
+
+Su 12 progetti selezionati, con un giro di riscaldamento e sette ripetizioni a ordine ruotato, la mediana delle 84 esecuzioni per CLI passa da 3,07 a 3,15 ms in Rust. OrcaSlicer impiega 182,13 ms. I tempi comprendono l’avvio e la lettura del progetto. Rust emette la simulazione su standard output, OrcaSlicer scrive su disco G-code e statistiche. A mesh già caricata, su 108 misure da 16 preparazioni ciascuna, la mediana Rust passa da 137,66 a 214,66 µs. La versione precedente ignorava le opzioni locali di superficie e ometteva intere passate di stiratura.
+
+## Spiral Inset
+
+Confronto della CLI Linux di OrcaSlicer 2.5.4 con le simulazioni di RustSlicer su 148 progetti 3MF, profilo esterno e intervalli Z inclusi. I casi usano strati da 0,2 mm, larghezza nominale di 0,4 mm, pareti Classic o Arachne e riempimento interno al 100%. Nei 42 casi di base cambiano il numero di pareti da una a tre, la superficie e, per tetto e fondo, l’ordine. Le prove a densità ridotta usano 15, 25, 40, 55, 70, 80, 90, 95 e 99%. I 42 casi dimensionali coprono 11 quadrati da 2 a 20 mm e 10 rettangoli da 14 mm per 1,6–10 mm, ciascuno nei due versi.
+
+La versione precedente rifiutava `spiralinset`. Come termine di confronto usa `concentric` nello stesso intervallo. Il riferimento di entrambe le colonne è sempre Spiral Inset di OrcaSlicer. Il conteggio richiede lo stesso numero di estrusioni per ruolo in ogni strato. Per il filamento la tolleranza per ruolo e strato è il maggiore fra 0,0001 mm e lo 0,1% del riferimento. Il confronto XY richiede gli stessi ruoli in sequenza e gli estremi delle estrusioni entro 0,001 mm dopo aver allineato i centri dei riquadri delle pareti esterne. Gli spostamenti senza estrusione sono esclusi.
+
+| Criterio su tutto il pezzo | Concentrico | Spiral Inset |
+|---|---:|---:|
+| Strati alla stessa quota entro 0,001 mm | 1.560/1.560 | 1.560/1.560 |
+| Progetti con gli stessi ruoli | 148/148 | 148/148 |
+| Conteggi delle estrusioni | 6/148 | 108/148 |
+| Filamento per ruolo | 53/148 | 114/148 |
+| Percorsi XY in ordine | 2/148 | 100/148 |
+
+Limitando il confronto XY al ruolo della superficie scelta, coincidono 126 dei 146 progetti che la estrudono. Nei due casi con foro e pareti Classic il tetto è assente in entrambi i programmi. Coincidono tutti i 42 casi di base, 42 dimensionali, 32 su 36 a densità ridotta e 10 su 26 con altre geometrie. Nei quattro casi al 95% RustSlicer aggiunge un segmento centrale. Rimangono differenze negli angoli delle staffe, nei raccordi intorno ai fori, nei contorni annidati e sulle curve. Sul foro quadrato con pareti Arachne e ordine verso il centro, il tetto usa 9 segmenti contro 73 e 1,23549 mm di filamento contro 1,35939 mm. Lo scarto massimo sul totale del pezzo raggiunge il 2,99% sul quadrato da 5 mm, con differenze negli strati interni.
+
+Un confronto separato misura il ruolo di interfaccia su un arco e su un raft da tre strati, con `independent_support_layer_height=0` e spaziature di 0, 0,3 e 0,5 mm. Sull’arco coincidono i conteggi di 88, 48 e 40 segmenti con scarti di filamento inferiori allo 0,002%. Sul raft coincidono i 154 segmenti a spaziatura zero. A 0,3 e 0,5 mm si contano 84 e 70 segmenti contro 90 e 72 sull’insieme dei due strati di interfaccia. Con altezze indipendenti i piani dell’arco possono differire. Il confronto valuta G-code simulato e non misura la qualità di stampa fisica.
+
+Con uno e quattro thread le 148 simulazioni Rust coincidono byte per byte. Le 152 esportazioni di controllo senza il nuovo motivo sono identiche alla versione precedente. I [test delle superfici](../tests/surfaces.rs) verificano la continuità, l’inversione dei percorsi, le larghezze a densità piena e parziale, i fori e il rispetto dei valori locali dell’interfaccia.
+
+Su 12 progetti selezionati, dopo un giro di riscaldamento e sette ripetizioni a ordine ruotato, la mediana delle 84 esecuzioni CLI è di 3,08 ms per il concentrico Rust, 3,47 ms per Spiral Inset Rust e 184,71 ms per Spiral Inset di OrcaSlicer. I tempi includono l’avvio e la lettura del file. Rust invia la simulazione allo standard output, OrcaSlicer scrive su disco G-code e statistiche. A mesh già caricata, su 108 misure da 16 preparazioni ciascuna, la mediana Rust passa da 151,28 a 176,38 µs. Sul cilindro Arachne la preparazione passa da 16,00 a 26,21 ms. Le curve restano un obiettivo di ottimizzazione.
+
+## Spiral Inset su cilindri e cornici
+
+Le due versioni di RustSlicer usano entrambe Spiral Inset. Il confronto con OrcaSlicer 2.5.4 per Linux comprende i 148 progetti della prova [Spiral Inset](#spiral-inset), altri 36 cilindri e 72 cornici con foro quadrato, per un totale di 256 progetti e 2.640 strati. I cilindri hanno 64 lati e raggi da 3 a 16 mm. Le nuove cornici hanno una, due o tre pareti Arachne e dodici spessori per ciascun numero di pareti. Si provano entrambi i versi. Restano invariati i criteri di confronto della prova precedente.
+
+Lo scarto per ciascun tetto è il valore assoluto della differenza di filamento estruso diviso per il consumo del tetto di OrcaSlicer. Due cornici Classic non hanno un tetto in nessuno dei programmi e sono escluse dal calcolo. Le due cornici con tetto mancante solo in RustSlicer ricevono uno scarto del 100%.
+
+| Tetti con riferimento | Scarto mediano precedente | Scarto mediano attuale | Entro lo 0,1% prima | Entro lo 0,1% ora |
+|---|---:|---:|---:|---:|
+| 40 cilindri | 0,619% | 0,033% | 0 | 34 |
+| 74 cornici | 5,934% | 0,739% | 0 | 15 |
+
+Lo scarto diminuisce su tutti i cilindri. Sul cilindro Arachne di raggio 8 mm, verso il centro, il tetto passa da 790 a 823 segmenti contro 821 del riferimento. Il filamento passa da 13,928938 a 14,020558 mm contro 14,01537 mm. Le giunzioni tra anelli non coincidono sempre in posizione angolare.
+
+Su 46 cornici lo scarto diminuisce e su 26 rimane invariato. Nelle due prove con una parete e spazio nominale di 1 mm aumenta da circa 1,15% a 1,35–1,36%, mentre il conteggio passa da 9 a 84 segmenti contro 83. Nei due casi da 0,54 mm con una parete RustSlicer continua a omettere i cinque segmenti del tetto da 0,03981 mm di filamento. Sul foro quadrato Arachne iniziale, verso il centro, la nuova spirale è continua e passa da 9 a 70 segmenti contro 73. Il consumo passa da 1,23549 a 1,359965 mm contro 1,35939 mm. I [test](../tests/surfaces.rs) coprono la continuità nei due versi, la distanza dal foro e il deposito separato al centro del cilindro.
+
+Considerando tutti gli strati e tutti i ruoli, passano il controllo del filamento 130 progetti su 256 contro 114. La sequenza XY coincide in 100 progetti come prima. Tutte le quote Z rientrano nella tolleranza. Le 256 simulazioni coincidono byte per byte con uno e quattro thread. Le 152 esportazioni di controllo restano identiche alla versione precedente. Le misure riguardano il G-code simulato, senza stampa fisica.
+
+Su 12 progetti selezionati, la prova a mesh già caricata esegue un giro di riscaldamento e nove ripetizioni da 16 preparazioni, alternando le versioni. Sui sei cilindri la mediana delle 54 misure passa da 24,10 a 3,47 ms. Per il cilindro Arachne di raggio 8 mm verso il centro passa da 25,26 a 3,48 ms. Sulle cinque cornici la mediana delle 45 misure sale da 1,80 a 1,83 ms. Il dodicesimo caso è un quadrato di controllo. Le 140 simulazioni esterne ai due gruppi geometrici sono identiche alla versione precedente.
+
+Sugli stessi 12 progetti, dopo un giro di riscaldamento e sette ripetizioni ruotando l’ordine dei programmi, la mediana delle 84 esecuzioni CLI scende da 16,55 a 6,80 ms per RustSlicer. La CLI di OrcaSlicer impiega 201,61 ms. La misura include l’avvio e la lettura del progetto. RustSlicer emette una simulazione su standard output, OrcaSlicer salva su disco anche il G-code e le statistiche. Questi tempi non isolano la velocità dei due algoritmi.
+
+### Angoli delle cornici sottili
+
+La prova usa 225 progetti 3MF con foro quadrato concentrico, una parete per lato, ugello da 0,4 mm, dieci strati da 0,2 mm e riempimento al 100%. Il gruppo principale varia lo spessore da 0,68 a 1,25 mm su una cornice di lato 8 mm. Le varianti includono lati da 5 e 14 mm, larghezze delle pareti da 0,37, 0,40 e 0,45 mm, parete esterna precisa attiva o disattiva, superfici Spiral Inset nei due versi, superfici monotone e dieci controlli Classic. Altre 75 prove campionano la zona in cui si apre la fascia continua, a intervalli di 0,005 mm. I riferimenti sono esportazioni di OrcaSlicer 2.5.4 per Linux. La versione Rust precedente include già la correzione di Spiral Inset sui cilindri.
+
+La misura principale riguarda il filamento complessivo di ogni progetto. Poiché una piccola zona mancante può incidere poco sul totale, misuriamo anche il consumo per ruolo sui soli progetti in cui OrcaSlicer lo usa. L’errore è il valore assoluto dello scarto rispetto al riferimento, diviso per la lunghezza di filamento del riferimento. Le mediane dei singoli ruoli includono i casi in cui RustSlicer ometteva il ruolo.
+
+| Filamento | Progetti | Scarto mediano prima | Scarto mediano dopo |
+|---|---:|---:|---:|
+| Totale | 225 | 0,6045% | 0,0129% |
+| Parete esterna | 225 | 0,3363% | 0,0118% |
+| Tetto | 134 | 100% | 7,0645% |
+| Fondo | 137 | 100% | 3,8508% |
+| Solido interno | 134 | 100% | 2,4058% |
+
+Lo scarto complessivo diminuisce su 191 progetti, rimane uguale su 29 e aumenta su cinque. Quattro peggioramenti riguardano pareti da 0,45 mm in cornici spesse da 1,27208 a 1,28708 mm. Il quinto riguarda una cornice da 1,095 mm senza parete esterna precisa. L’aumento massimo è di 0,148 punti percentuali. Lo scarto massimo dopo la modifica è dell’1,5775%, sulla soglia di apertura della fascia continua a 1,05708 mm con pareti da 0,37 mm.
+
+I ruoli presenti su ogni strato coincidono con OrcaSlicer in 225 progetti, contro 104 prima della modifica. Rust recupera 113 tetti, 95 fondi e 113 riempimenti solidi interni mancanti. Per ciascun ruolo di ciascuno strato, il numero di estrusioni coincide su 98 progetti contro 12 e il filamento su 87 contro 12. Il controllo del filamento ammette il maggiore fra 0,0001 mm e lo 0,1% del riferimento. Solo 12 progetti, contro 11 prima, coincidono anche per ordine delle estrusioni e coordinate XY degli estremi entro 0,001 mm dopo aver allineato i centri dei riquadri delle pareti esterne. Tutte le 2.250 quote Z rientrano nella stessa tolleranza.
+
+Sulla cornice da 1,1185 mm, con larghezza da 0,4 mm e parete esterna precisa, il tetto passa da zero a cinque segmenti in entrambi i versi di Spiral Inset. Il consumo è 0,036997 mm contro 0,03981 mm di filamento. Sul quarto strato il solido interno usa cinque segmenti e 0,01374 mm contro cinque e 0,01327 mm. Il fondo mantiene una sola estrusione contro quattro e usa 0,03104 mm contro 0,051 mm. La riduzione dello scarto totale può quindi nascondere errori locali. I [test](../tests/surfaces.rs) verificano anche il passaggio da zero a una e tre zone d’angolo, l’inversione della spirale e l’effetto della lunghezza di transizione.
+
+I 101.432 segmenti di estrusione di RustSlicer restano all’interno del materiale, con tolleranza di 0,001 mm sul contorno esterno e sul foro. La verifica geometrica riguarda gli assi dei tratti ed esclude gli spostamenti senza estrusione. Non misura l’impronta del cordone né la qualità di una stampa fisica.
+
+Ripetendo la prova precedente su 256 progetti, solo le due cornici con spazio nominale di 0,54 mm cambiano. In entrambi i versi il tetto ha ora cinque segmenti e lo scarto complessivo sul filamento scende dallo 0,6904% allo 0,0661%. Le 254 simulazioni rimanenti sono identiche alla versione precedente. Le simulazioni dei 225 progetti e dei 256 progetti precedenti coincidono byte per byte con uno e quattro thread. Le 152 esportazioni di controllo su modelli, cornici e ponti restano identiche alla versione precedente.
+
+**Prestazioni.** Su 12 progetti selezionati la mediana delle 108 misure con mesh già caricata e un thread sale da 0,289 a 1,378 ms. Ogni misura comprende 16 preparazioni dopo un giro di riscaldamento, con ordine fra versioni alternato. Su una cornice da 0,85 mm la mediana sale da 0,220 a 2,650 ms. Su quella da 1,1185 mm passa da 0,291 a 0,543 ms. Un controllo separato sulla prima cornice, con cinque misure da 20 preparazioni, rileva 1,883 ms con cucitura allineata e 0,160 ms con cucitura posteriore. Questa sensibilità alla modalità di cucitura suggerisce di misurare il costo delle valutazioni di visibilità attorno al foro.
+
+Sugli stessi 12 progetti la mediana delle 84 esecuzioni CLI dopo il riscaldamento è 4,19 ms per la versione Rust precedente, 5,71 ms per quella aggiornata e 269,53 ms per OrcaSlicer. La prova include avvio, caricamento e produzione del G-code. Rust scrive una simulazione sullo standard output, OrcaSlicer esporta i file e le statistiche in una cartella temporanea. Le misure CLI non isolano la velocità del motore di slicing.
+
+### Visibilità delle cuciture sulle cornici sottili
+
+Il confronto usa la versione precedente con il riempimento degli angoli già attivo. Il [filtro delle proiezioni](../src/toolpath/seams/visibility/coverage.rs) evita di costruire i campioni lontani dalle sonde di cucitura. La [verifica delle aperture](../src/toolpath/seams/visibility/aperture.rs) riduce il numero di triangoli da esaminare per i raggi che attraversano un foro rettangolare. Le prove unitarie confrontano le coordinate quantizzate con le 30.000 estrazioni, verificano il bordo delle sfere su facce inclinate e sottili, confrontano le esposizioni sulle quattro pareti con il calcolo completo e controllano l’esclusione di tetti e corpi multipli.
+
+Sono stati rieseguiti i 225 progetti sulle cornici sottili, i 256 casi di Spiral Inset e 60 prove di cucitura su 12 cornici. Tutte le 541 simulazioni sono identiche byte per byte alla versione Rust precedente e coincidono con uno e quattro thread. Anche le 152 esportazioni di controllo su modelli, cornici e ponti sono invariate. Rispetto a OrcaSlicer 2.5.4 per Linux le 5.490 quote Z rientrano nella tolleranza di 0,001 mm e su ciascuno strato coincidono i ruoli presenti. Solo 115 simulazioni coincidono anche per ordine ed estremi XY delle estrusioni entro 0,001 mm dopo aver centrato i riquadri delle pareti.
+
+**Posizione delle cuciture.** Ogni modalità usa dieci strati su 12 cornici con una parete per lato e distanza di chiusura zero. Le partenze dei due perimetri sono associate per ingombro dopo aver riportato le coordinate al centro del modello. La tabella conta le corrispondenze con OrcaSlicer entro 0,002 mm. Le due versioni Rust ottengono gli stessi risultati.
+
+| Modalità | Contorno esterno | Foro |
+|---|---:|---:|
+| Allineata | 60/120 | 11/120 |
+| Allineata dietro | 30/120 | 52/120 |
+| Più vicina | 51/120 | 50/120 |
+| Posteriore | 70/120 | 120/120 |
+
+La quinta modalità, casuale, non produce partenze coincidenti in questo campione. Una differenza fra due estrazioni casuali non misura la qualità della distribuzione. Nella cornice da 1,1185 mm la partenza allineata sul foro si trova in alto a destra in Rust e in basso a sinistra in OrcaSlicer su tutti e dieci gli strati. L’ottimizzazione lascia aperta questa differenza nella scelta della cucitura.
+
+**Prestazioni.** La prova riprende i dodici casi della [misura precedente](#angoli-delle-cornici-sottili). Ogni versione è stata misurata nuovamente sulla stessa macchina, alternando l’ordine. Il benchmark di preparazione usa la mesh già caricata e il profilo JSON, senza applicare gli intervalli locali del 3MF. Usa un thread, un giro di riscaldamento e nove misure da 16 preparazioni per caso. La mediana delle 108 misure scende da 1,107 a 0,647 ms (−41,5%). Il tempo mediano diminuisce su nove progetti e aumenta su tre. Sulla cornice da 0,85 mm passa da 2,303 a 0,982 ms. Su quella da 1,1185 mm passa da 0,384 a 0,359 ms. Le tre mediane in aumento riguardano la cornice da 1,14 mm (da 0,372 a 0,420 ms), la variante da 1,1185 mm con spirale verso l’esterno (da 0,367 a 0,505 ms) e la cornice da 1,125 mm con pareti larghe (da 0,367 a 0,385 ms). Il benchmark a mesh caricata non distingue i due versi definiti dagli intervalli locali, quindi la differenza tra le due prove da 1,1185 mm indica anche la variabilità della misura.
+
+Una prova separata sulle 12 cornici nelle cinque modalità usa cinque misure da dieci preparazioni per caso dopo il riscaldamento. La mediana dei 60 lotti per modalità passa da 1,616 a 0,780 ms con `aligned`, da 2,621 a 1,477 ms con `aligned_back` e da 1,659 a 0,760 ms con `nearest`. Le modalità di controllo `back` e `random` non usano il filtro di visibilità. Le loro mediane variano rispettivamente da 0,174 a 0,157 ms e da 0,071 a 0,071 ms.
+
+Il comando completo sui dodici casi originali include gli intervalli del 3MF, l’avvio e l’esportazione. Dopo il riscaldamento, su 84 esecuzioni per programma, la mediana varia da 4,629 a 4,424 ms in Rust, con una media che sale da 5,646 a 5,835 ms. La mediana di OrcaSlicer è 236,208 ms. Rust scrive una simulazione sullo standard output, OrcaSlicer esporta G-code e statistiche su disco. Questi tempi non isolano la velocità del motore di slicing.
+
+### Partenza della cucitura allineata sul foro
+
+Il [generatore della coppia di pareti](../src/walls/frame/outer.rs) conserva come primo punto la tangenza iniziale e inverte il percorso attorno al foro. In [SeamPlacer.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/GCode/SeamPlacer.cpp) OrcaSlicer valuta il poligono in senso antiorario e usa un confronto stretto fra i costi. Per riprodurre questo ordine, [la scelta della cucitura](../src/toolpath/seams.rs) ora visita il vertice iniziale e poi gli altri in ordine inverso a quello memorizzato. Vince il primo vertice a costo minimo sul primo strato che raggiunge quel costo. La modifica si applica al foro raccordato di una sola cornice uniforme con due anelli generati insieme e identici su almeno sei strati. Restano prioritari i modificatori e la pittura.
+
+Il confronto usa OrcaSlicer 2.5.4 per Linux. Si misura la distanza XY fra le partenze dopo aver centrato le coordinate sul modello e associato i contorni per ingombro. La soglia è 0,002 mm. Le serie riutilizzano alcune geometrie e vanno lette separatamente. Dalla serie di 225 cornici quadrate si escludono solo per questa misura i tre spessori da 0,68 a 0,69 mm del gruppo base che non presentano due anelli confrontabili. Le 64 configurazioni aggiuntive usano rettangoli da 6 × 8, 8 × 6, 7 × 10 e 10 × 7 mm, otto spessori da 0,72 a 1,122 mm e due versi di stampa. Ogni progetto comprende dieci strati da 0,2 mm.
+
+| Partenze allineate sul foro | Prima | Ora | Corrispondenze guadagnate | Corrispondenze perse | Distanza media prima → ora |
+|---|---:|---:|---:|---:|---:|
+| 12 progetti della prova sulle modalità | 11/120 | 77/120 | 66 | 0 | 7,014 → 1,980 mm |
+| 222 cornici quadrate | 598/2.220 | 1.161/2.220 | 648 | 85 | 5,172 → 2,637 mm |
+| 32 rettangoli in senso antiorario | 66/320 | 204/320 | 160 | 22 | 5,334 → 1,821 mm |
+| 32 rettangoli in senso orario | 67/320 | 224/320 | 170 | 13 | 5,185 → 1,194 mm |
+
+Sulla cornice da 1,1185 mm la partenza sul foro ora coincide su tutti e dieci gli strati, a circa (−3,123, −3,123) mm rispetto al centro. La variante da 1,14 mm conserva l’angolo opposto, che ha un costo inferiore. Il [test sulle pareti](../tests/walls.rs) copre entrambe e una partenza esattamente sul punto iniziale della cornice da 0,8 mm. Sui 12 progetti di riferimento, le partenze esterne allineate restano a 60/120 e il G-code delle altre quattro modalità rimane invariato. Restano differenze quando il riferimento cambia vertice lungo il foro tra gli strati o quando una piccola differenza di visibilità rompe il pareggio.
+
+**Verifica delle estrusioni.** Sono stati confrontati 605 progetti, comprese le 256 prove di Spiral Inset. Su tutti i 6.130 strati coincidono le quote Z entro 0,001 mm e i ruoli presenti. Confrontando anche i ruoli in sequenza e gli estremi XY delle estrusioni entro 0,001 mm dopo aver centrato i riquadri delle pareti, le corrispondenze complete passano da 120 a 126 progetti. Otto vengono recuperati e due si perdono, entrambi con spessore di 0,803 mm e verso antiorario su cornici da 8 × 6 e 10 × 7 mm. Le esportazioni Rust con uno e quattro thread sono identiche. Le 152 prove di controllo su modelli, cornici e ponti restano invariate.
+
+**Spostamenti.** In 450 progetti il G-code Rust è identico alla versione precedente. Negli altri 155 le estrusioni coincidono strato per strato se si ignora l’ordine, mantenendo direzione, ripetizioni, ruolo, larghezza e quantità. Cambia la distanza XY in linea retta tra estrusioni successive. La somma aumenta da 17,94 a 24,66 m rispetto ai 20,14 m di OrcaSlicer. I collegamenti diventano più lunghi su 88 progetti e più corti su 67. La somma degli scarti assoluti per progetto rispetto al riferimento scende da 7,04 a 4,80 m. La misura esclude il posizionamento iniziale e non stima il tempo di stampa.
+
+**Preparazione a mesh caricata.** Ripetendo il benchmark precedente sui dodici profili, con un thread, un giro di riscaldamento e nove misure da sedici preparazioni per caso, la mediana delle 108 misure passa da 0,577 a 0,566 ms. Cinque mediane per progetto scendono e sette aumentano. La variabilità tra le prove non consente di concludere che la preparazione sia più veloce. Il benchmark usa il profilo JSON senza applicare gli intervalli del 3MF.
+
+## Orientamento automatico FDM
+
+In [Orient.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Orient.cpp#L625) la CLI usa una soglia di 60°. Il [comando desktop](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/slic3r/GUI/Jobs/OrientJob.cpp#L293) legge `support_threshold_angle` e la ventola. RustSlicer espone il primo comportamento con `--orient 1` e i due criteri desktop con `--orient area` e `--orient volume`. Queste ultime due modalità usano `fan_direction` quando `auxiliary_fan` è attiva. Con `both` si usa il lato sinistro come in OrcaSlicer. Il calcolo parte dalle facce originali, prima della disposizione e della compensazione. I volumi associati seguono la rotazione. Le quote degli intervalli restano quote di stampa.
+
+Il [motore](../src/mesh/orient.rs) considera le normali delle dieci famiglie di facce più estese del pezzo e delle quattordici più estese dell’inviluppo, oltre agli assi e alle diagonali dei piani coordinati. La stima dell’appoggio combina le aree entro 0,1 e 0,2 mm dalla base. Il volume stimato pesa gli sbalzi per altezza e inclinazione. Il costo considera anche le superfici quasi orizzontali. A parità di costo viene privilegiata la verticale originale. Il calcolo dell’inviluppo si ferma dopo 8.192 iterazioni e in tal caso usa l’approssimazione raggiunta. In caso di errore si usano le facce del pezzo e le direzioni fisse. La funzione lavora su un solo modello. Non simula il materiale di supporto per ogni candidato.
+
+```sh
+cargo test --locked --test orientation
+cargo test --locked --manifest-path app/Cargo.toml --test session auto_orientation
+cargo build --locked --release --example inspect
+target/release/examples/inspect fixtures/cantilever.stl --bambu-a1 --orient 1 --center-on-bed > oriented.simulation.gcode
+```
+
+Per ripetere il confronto usare OrcaSlicer 2.5.4 con `--orient 1 --slice 0`, A1 da 0,4 mm, processo 0.20mm Standard, Bambu PLA Basic e piatto PEI testurizzato. Le 15 geometrie di base sono `cube`, `bracket`, `hole`, `slope`, `blind`, `counterbore`, `arch-30`, `bushing`, `cantilever`, `cantilever-30`, `cove`, `fin`, `window`, `tall-arch` e `cylinder`. Altre sei sono formate da sezioni quadrate concentriche. I semilati sono 6, 6, 3, 3, t, t alle quote 0, 1, 2, 5, 5+h, 6+h mm per t di 5 o 7 mm e h di 1, 3 o 5 mm. Ogni geometria si prova sia come generata sia ruotata di 27° su X e poi di 13° su Y. Si confrontano la verticale scelta e le componenti del costo riportate da OrcaSlicer per quell’asse, arrotondate a un decimale. Le modalità desktop sono coperte dai test Rust.
+
+| Misura sulla CLI | Risultato |
+|---|---|
+| Stessa verticale entro 0,1° | 37 su 42 |
+| Verso opposto con componenti del costo uguali alla precisione del registro Orca | 5 su 42 |
+| Quote di deposizione coincidenti | 1.110 su 1.110 |
+| Scarto assoluto relativo di filamento sul modello | Mediana 0,466%, massimo 3,592% dopo la correzione degli interstizi |
+| G-code Rust identico con uno e quattro thread | 42 su 42 |
+
+I cinque versi opposti riguardano `window` in posizione iniziale, `bushing` e `cylinder` inclinati e le due pose di `tall-arch`. Su `cove` in posizione iniziale le pareti interne ed esterne coincidono entro 0,001 mm di filamento per categoria. Dopo la correzione degli interstizi il riempimento degli spazi stretti usa 55,23745 mm di filamento contro 55,23784 mm in OrcaSlicer. In precedenza ne usava 0,32509 mm. Lo scarto sul totale del pezzo scende dal 6,559% allo 0,100%.
+
+L’introduzione del solo orientamento, lasciato disattivato, aveva conservato il G-code dei 116 casi A1 standard. La successiva modifica agli interstizi cambia due casi, riportati di seguito. Su Linux con due thread, dopo il caricamento, la mediana di sette calcoli della sola orientazione automatica in release è stata di 59,4 ms su `detailed` (96.192 facce) e 108,4 ms su `dense` (153.856 facce). I tempi dipendono dalla macchina e dal carico.
+
+## Interstizi diritti e a L con pareti classiche
+
+La verifica riguarda i passaggi tra coppie di pareti, riempimento degli interstizi e riempimento interno. Il codice usa la distanza tra le linee centrali dell’ultima parete e della successiva. Dopo avere sottratto due volte questa distanza deve restare almeno il 60% del passo interno per una nuova coppia. Il controllo si esegue anche dopo l’ultimo giro richiesto quando la densità è positiva e il riempimento degli interstizi è attivo. Con densità zero si continuano a recuperare gli interstizi incontrati prima dell’ultimo giro.
+
+Sul pezzo a L il raggio al vertice è la larghezza libera moltiplicata per (2 − √2). Il percorso collega i punti medi delle due estremità passando per le tangenti e il centro di quel disco. La larghezza locale include la correzione dovuta alla sezione arrotondata del cordone. Il controllo di `filter_out_gap_fill` usa la lunghezza totale. I [test](../tests/walls.rs) verificano anche continuità, larghezza e assenza di doppia deposizione.
+
+```sh
+cargo test --locked --test walls classic_
+cargo build --locked --release --example inspect
+target/release/examples/inspect fixtures/cove.stl --bambu-a1 --center-on-bed > cove.simulation.gcode
+```
+
+Per confrontare lo stesso orientamento usare OrcaSlicer 2.5.4 con `--arrange 0 --slice 0`, profili A1 Standard, Bambu PLA Basic e piatto PEI testurizzato. Confrontare le somme di E del modello per strato e per ruolo, escludendo avvio, retrazioni e spurghi. Gli scarti percentuali sono valori assoluti rispetto al totale del modello di OrcaSlicer. La colonna sugli strati conta quelli in cui soltanto uno dei due programmi deposita materiale con il ruolo `Gap infill`.
+
+| Prove a rotazione fissa | Casi | Mediana prima | Mediana dopo | Massimo dopo | Strati discordanti prima → dopo |
+|---|---:|---:|---:|---:|---:|
+| Tre geometrie, nove spessori | 27 | 0,22357% | 0,00045% | 0,19370% | 393 → 0 |
+| Quattro ugelli, tre rotazioni | 120 | 1,05247% | 0,00030% | 2,52963% | 906 → 0 |
+| Impostazioni delle pareti | 30 | 2,23447% | 0,00031% | 0,36874% | 385 → 0 |
+
+- Prima serie. Altezza 9 mm, tratto lungo 22 mm, spessore da 1,8 a 2,6 mm a passi di 0,1 mm. Si prova il tratto diritto, la L con braccio corto di 8 mm e la stessa L con un pilastro indipendente di 8 × 8 × 6 mm, come in `cove`. Ugello da 0,4 mm. Sulla L da 2,3 mm lo scarto passa dal 9,3352% allo 0,00011%. A 2,4 e 2,5 mm con il pilastro lo scarto aumenta di circa 0,03 punti percentuali.
+- Seconda serie. Per ciascun ugello si usano il tratto diritto e la L di 22 × 10 mm, con 20 strati nominali, a 0°, 33° e 90°. Per N giri la larghezza del braccio vale due larghezze esterne più una interna più `(2 × (N − 2) + 1 + k)` passi interni. Si usano k di 0,35, 0,8, 1,1, 1,45 e 1,65. Nei 96 casi sotto la soglia di 1,6 lo scarto massimo sul modello è 0,0964%. In questa fase i cinque casi sopra l’1% si trovavano oltre la soglia, dove interviene il riempimento interno. I risultati dopo la modifica del riempimento solido sono riportati nella sezione successiva. Il maggiore scarto sul solo filamento degli interstizi è 0,00385 mm. Sulla L da 33° con ugello da 0,8 mm e k di 1,65 lo scarto totale peggiora dallo 0,130% allo 0,227%.
+- Terza serie. Ugello da 0,4 mm, altezza 4 mm, tratto diritto e L di 22 × 8 mm. Per uno, due e tre giri gli spessori sono rispettivamente 1,2824, 2,1245 e 2,9387 mm. Si confrontano configurazione di base, filtro di lunghezza a 22 mm, parete esterna precisa disattivata, ordine esterna poi interna e densità nulla. Il filtro scarta il cordone sul tratto diritto e conserva quello continuo sulla L.
+
+I 4.215 strati coincidono per quota e presenza del ruolo di riempimento degli interstizi. Nelle prime due serie il G-code Rust è identico con uno e quattro thread. Le 27 prove storiche con disposizione automatica di OrcaSlicer sono separate perché il programma può ruotare il pezzo nel piano. In quelle prove lo scarto massimo scende dal 9,331% all’1,950%.
+
+Dei 116 casi A1 standard cambiano solo le staffe Strength con ugelli da 0,4 e 0,6 mm. Gli scarti scendono rispettivamente dallo 0,00848% allo 0,00039% e dallo 0,78039% allo 0,00029%. La mediana dei 116 casi scende allo 0,03049%. Il massimo resta 0,84747%. Quote e insiemi dei ruoli coincidono sui 1.981 strati.
+
+## Riempimento solido di strisce e raccordi a L
+
+I [test delle superfici](../tests/surfaces.rs) usano i profili A1 Standard con rotazioni nel piano. Verificano numero di passate, continuità, larghezza, distanza dalle estremità e taglio finale con `seam_gap` allo 0%, 10% e 50%. Con `detect_narrow_internal_solid_infill` disattivato la stessa striscia mantiene il tratteggio.
+
+```sh
+cargo test --locked --test surfaces narrow_a1_
+```
+
+Confronto con OrcaSlicer 2.5.4 nelle condizioni della sezione precedente. «Prima» include già la gestione degli interstizi Classic. Le percentuali misurano lo scarto assoluto relativo sul filamento del modello. Alle tre serie a rotazione fissa si aggiungono altri 96 casi su striscia e L, con gli stessi quattro ugelli, k di 1,62, 1,66, 1,72 e 1,90 e rotazioni di 13°, 45° e 73°.
+
+| Prove | Casi | Mediana prima | Mediana dopo | Massimo prima | Massimo dopo | Sotto l’1% prima → dopo |
+|---|---:|---:|---:|---:|---:|---:|
+| Tre geometrie, nove spessori | 27 | 0,00045% | 0,00045% | 0,19370% | 0,03528% | 27 → 27 |
+| Rotazioni di 0°, 33° e 90° | 120 | 0,00030% | 0,00027% | 2,52963% | 0,67806% | 115 → 120 |
+| Impostazioni delle pareti | 30 | 0,00031% | 0,00020% | 0,36874% | 0,00051% | 30 → 30 |
+| Rotazioni di 13°, 45° e 73° | 96 | 0,45432% | 0,00048% | 2,67261% | 0,78860% | 56 → 96 |
+
+Nei 273 casi la somma degli scarti assoluti per modello sul solo filamento di `Internal solid infill` scende da 77,236 a 3,552 mm. Su tutti i 6.135 strati coincidono quota e presenza del ruolo `Gap infill`. Prima la presenza differiva su 36 strati. Sulle strisce a 33° con k di 1,65 il numero di movimenti di estrusione del solido al secondo strato passa da 195 a 4 con ugello da 0,2 mm e da 45 a 1 con ugello da 0,8 mm. Entrambi coincidono con OrcaSlicer. I 116 modelli standard conservano il G-code della versione precedente.
+
+Le due differenze maggiori riguardano il riempimento a bassa densità. Sulla L a 45° da 0,6 mm con k di 1,72 mancano 1,604 mm di filamento in quel ruolo. Sulla striscia a 33° da 0,8 mm con k di 1,65 se ne depositano 1,710 mm in più. Su cinque L con ugello da 0,8 mm lo scarto totale aumenta di 0,021–0,024 punti percentuali. Nella curva il cordone continuo più largo può sostituire un piccolo anello di OrcaSlicer. Per le 27 prove storiche con disposizione automatica, tenute separate, il massimo resta 1,950%. Su tre L con pilastro lo scarto aumenta di 0,15–0,17 punti e i casi sotto l’1% passano da 23 a 22. Le prove sono simulazioni offline.
+
+## Direzione della griglia e collegamenti fra passate
+
+I [test della griglia](../tests/surfaces.rs) usano i profili A1 Standard a 0,6 e 0,8 mm. Verificano che la griglia ancorata mantenga il verso dei due tratti quando una cucitura richiederebbe di invertirne uno, che il ritorno lungo la parete conservi l’ancoraggio sulla L e che l’alternanza tenga conto degli strati del raft.
+
+```sh
+cargo test --locked --test surfaces narrow_a1_grid
+```
+
+Per ripetere il confronto con OrcaSlicer 2.5.4 mantenere i 273 casi a rotazione fissa della sezione precedente. Aggiungere 192 prove con la stessa formula di larghezza dei bracci, k di 1,65, 1,72, 2,10 e 2,45, angoli di 15°, 30°, 39°, 51°, 60° e 75°, due geometrie e quattro diametri di ugello. Si usano griglia al 15%, Bambu PLA Basic e piatto PEI testurizzato.
+
+Per il confronto del verso si esaminano i movimenti XY con estrusione positiva del ruolo `Sparse infill`. Su ogni strato che ne contiene, ogni segmento deve avere un corrispondente con partenza e arrivo nello stesso verso entro 0,005 mm. L’ordine di visita è libero. Il confronto richiede la stessa suddivisione in segmenti. Una distanza superiore a 0,005 mm tra l’uscita di un segmento e l’ingresso del successivo indica un nuovo percorso. Le percentuali misurano lo scarto assoluto relativo sul consumo del modello.
+
+| Serie | Massimo prima | Massimo dopo | Strati con gli stessi segmenti e versi prima → dopo | Strati con lo stesso numero di percorsi prima → dopo |
+|---|---:|---:|---:|---:|
+| 273 casi iniziali | 0,78860% | 0,24906% | 441 → 1.075 su 1.665 | 1.651 → 1.665 su 1.665 |
+| 192 casi aggiuntivi | 0,84642% | 0,24014% | 495 → 1.311 su 1.962 | 1.872 → 1.962 su 1.962 |
+
+La somma degli scarti assoluti per modello sul solo filamento della griglia passa da 9,471 a 0,412 mm. Il confronto del verso migliora su 163 casi e peggiora su tre strisce. Si tratta di quelle a 33° con k di 1,65 e a 45° con k di 1,62 per l’ugello da 0,6 mm e di quella a 60° con k di 1,65 per l’ugello da 0,4 mm. Sul filamento complessivo migliorano 11 casi. Su due L a 51° lo scarto aumenta di 0,000001 punti percentuali alla precisione del confronto.
+
+Sulla striscia di 4,4055 mm a 33° con ugello da 0,8 mm il percorso sparso al quarto strato misura 5,455 mm in due passate separate. Lo scarto sul modello scende dallo 0,67806% allo 0,00061%. Sulla L di 3,3713 mm a 45° con ugello da 0,6 mm il percorso cresce da 23,758 a 25,443 mm e lo scarto scende dallo 0,78860% allo 0,00010%. Ripetendo entrambi i modelli con uno, due e tre strati di raft e supporti normali automatici, i segmenti coincidono nello stesso verso su 84 strati di griglia su 84. Queste sei prove riguardano il verso del riempimento del modello.
+
+Come controllo separato si usano piastre da 80 × 64 mm e 20 strati, con gli stessi quattro ugelli e angoli di 0°, 33° e 45°. Il massimo sui dodici casi resta 0,27006%. Il numero di percorsi coincide su 139 strati di griglia su 141. I segmenti nello stesso verso passano da 17 a 20 strati su 141. Sulla piastra a 45° da 0,2 mm si perdono quattro corrispondenze. Restano da verificare la fase dei ritorni su file estese e le differenze nella suddivisione dei segmenti.
+
+Nei 116 casi A1 standard cambia il G-code di 49 casi. Le somme di estrusione sul modello restano uguali alla precisione di sei decimali in mm. Le quote e gli insiemi dei ruoli coincidono con OrcaSlicer sui 1.981 strati. Tutti i confronti sono simulazioni offline.
+
+### Ponti interni sulle piastre ruotate
+
+Il test `cargo test --locked --test surfaces rotated_a1_roofs` controlla la direzione della passata più lunga di ponte interno su piastre da 32 × 24 mm. Con ugello da 0,8 mm e griglia, per esempio, il ponte è a 45° con il pezzo ruotato di 45° e a 135° con il pezzo ruotato di 135°. Con ugello da 0,4 mm la prima configurazione genera un ponte a 135°.
+
+Il confronto con OrcaSlicer 2.5.4 usa 20 strati, profili A1 Standard, ugelli da 0,2 a 0,8 mm, Bambu PLA Basic e PEI testurizzato. Le 108 prove della griglia comprendono la piastra da 80 × 64 mm a 0°, 33° e 45° e altre otto dimensioni fra 20 × 16 e 100 × 80 mm a 33°, 45° e 135°. Le 80 prove da 32 × 24 mm usano griglia, triangoli, tri-esagono, cubico e quarto cubico a 17°, 45°, 103° e 135°. Otto configurazioni della griglia sono comuni alle due serie e contano una volta sola. Le quote coincidono su 3.600 strati e il G-code Rust è identico con uno e quattro thread.
+
+| Misura su 180 configurazioni distinte | Prima | Dopo |
+|---|---:|---:|
+| Direzione del ponte entro 0,1° modulo 180° | 34 | 180 |
+| Massimo scarto assoluto sul filamento dei ponti interni | 20,586675 mm | 0,068613 mm |
+| Scarto relativo assoluto mediano sul filamento del modello | 0,036116% | 0,004932% |
+| Scarto relativo assoluto massimo sul filamento del modello | 0,723941% | 0,633707% |
+
+La misura angolare considera la passata di ponte interno più lunga. Lo scarto sul modello diminuisce in 103 casi, aumenta in 42 e resta invariato in 35 alla precisione di sei decimali percentuali. Per i soli ponti nessun aumento supera 0,00008 mm. Il caso con lo scarto totale più alto è il quadrato da 40 mm a 45° e 135° con ugello da 0,8 mm. A 45° RustSlicer divide la griglia in due percorsi dal quarto al sedicesimo strato, mentre OrcaSlicer la stampa in un solo percorso. In questi strati mancano in totale 16,86 mm di filamento. Le simulazioni sui 116 casi dei preset A1 producono lo stesso G-code Rust della versione precedente. Nessuna prova fisica.
+
+### Raccordi della griglia centrata
+
+`cargo test --locked --test surfaces centered_a1_grid` confronta il quadrato da 40 mm a 45° e 135° con il profilo Standard A1, ugello da 0,8 mm. Dal quarto al sedicesimo strato la griglia ha tre linee per verso. Il percorso continuo misura circa 279,49 mm e cambia verso a strati alterni. Sul diciassettesimo strato l’anello di sostegno riduce la superficie e rimangono due percorsi. Con ancoraggio massimo di 12 mm i ritorni rettilinei sono ammessi e la curva da 16,71 mm viene esclusa. Le prove desktop controllano l’importazione di percentuali alte e la conservazione dell’anteprima in caso di errore.
+
+Su questo quadrato a 45° il numero di percorsi al quarto e al diciassettesimo strato coincide con OrcaSlicer 2.5.4 per dodici valori di `infill_anchor_max`. Le simulazioni coprono 0, 10, 12, 15,2, 15,3, 16,7, 16,72, 20 e 25 mm più 400%, 2.000% e 2.400%. Con 16,7 mm il quarto strato ha due percorsi, con 16,72 mm uno. A 20 mm lo scarto assoluto relativo sul filamento del modello passa dallo 0,633707% allo 0,001295%.
+
+Il confronto più ampio riguarda le 116 piastre con griglia della prova sui ponti, 96 piastre a 45° con diverse distanze fra angoli e righe esterne e 32 quadrati indipendenti a 135° centrati in (128, 128). Ogni modello ha 20 strati. I profili A1 Standard usano quattro ugelli, Bambu PLA Basic e il piatto PEI testurizzato. Le quote coincidono e RustSlicer genera gli stessi file con uno e quattro thread.
+
+| Strati con lo stesso numero di percorsi di OrcaSlicer | Prima | Dopo | Strati con griglia |
+|---|---:|---:|---:|
+| 116 piastre iniziali | 1.288 | 1.314 | 1.363 |
+| 96 piastre a 45° | 760 | 772 | 1.128 |
+| 32 quadrati indipendenti | 179 | 170 | 376 |
+| Totale | 2.227 | 2.256 | 2.867 |
+
+Per confrontare i percorsi si conta una separazione quando due estremi consecutivi distano più di 0,005 mm. Richiedendo che tutti i segmenti dello strato coincidano per verso ed estremi entro la stessa tolleranza, le corrispondenze salgono da 176 a 215. Cambiano 22 file su 244. Lo scarto sul filamento diminuisce in 12 casi e aumenta in 10. Lo scarto medio scende dallo 0,0983% allo 0,0925% e la mediana sale dallo 0,0157% allo 0,0162%. Le parità tra ritorni restano sensibili agli arrotondamenti. Nei 32 quadrati indipendenti lo scarto medio sale dallo 0,2334% allo 0,2412%.
+
+Sui 22 file modificati gli spostamenti XY senza estrusione diminuiscono in totale di 1.291 mm e i tratti con estrusione aumentano di 1.428 mm. Rimangono 1.339 movimenti con E negativo. La misura parte dopo il primo posizionamento XY e include le proiezioni degli archi di sollevamento. Queste distanze non misurano il tempo di stampa. Le prove sono simulazioni offline.
+
+### Ordine dei raccordi sulla griglia diagonale
+
+Il confronto riguarda la griglia a 45° con tre righe per verso sulle sezioni quadrate centrate. Le linee sono parallele ai lati. Il profilo usa pareti classiche con almeno due anelli e il rilevamento delle pareti sottili disattivato. In precedenza RustSlicer privilegiava il vertice superiore. [OrcaSlicer 2.5.4](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillRectilinear.cpp#L3005) ruota due volte il contorno, calcola le intersezioni su coordinate intere locali e ritaglia le linee sul contorno interno. [FillBase.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillBase.cpp#L1665) misura i tratti tra estremi vicini per differenza delle distanze accumulate lungo il bordo. Due tratti uguali alla precisione del G-code possono così avere priorità differenti.
+
+Il [calcolo in Rust](../src/toolpath/anchors/infill/diagonal.rs) ripete gli arrotondamenti per confrontare i ritorni e scegliere il verso degli ancoraggi. Le coordinate di estrusione rimangono quelle della sezione Rust. Il test `centered_a1_grid_uses_clipped_return_lengths_for_each_side` controlla nove quadrati da 10,258 a 30,04 mm. Per il lato da 11,608 mm i vertici opposti arrotondati differiscono in valore assoluto di un’unità da 0,000001 mm. Il raccordo passa per l’angolo sinistro. Rimangono attivi i controlli sulla piastra da 40 mm con ugello da 0,8 mm, sul limite di ancoraggio e sulla zona ridotta sotto il ponte.
+
+Il confronto comprende le 244 prove precedenti e 40 quadrati centrati in (100, 100). Il caso da 11,608 mm fa parte di questi 40. Dopo la correzione sono stati generati altri 24 quadrati centrati in (96, 96) con misure indipendenti. Le nuove serie hanno dieci e sei misure rispettivamente per ciascuno dei quattro ugelli. Ogni modello usa 20 strati, Bambu PLA Basic e il piatto PEI testurizzato.
+
+| Serie | Strati con griglia | Percorsi prima | Percorsi dopo | Segmenti prima | Segmenti dopo |
+|---|---:|---:|---:|---:|---:|
+| 244 prove precedenti | 2.867 | 2.256 | 2.355 | 215 | 403 |
+| 40 nuovi quadrati | 470 | 222 | 437 | 32 | 367 |
+| 24 quadrati di verifica | 282 | 143 | 266 | 13 | 239 |
+| Totale | 3.619 | 2.621 | 3.058 | 260 | 1.009 |
+
+Le colonne «Percorsi» contano gli strati con lo stesso numero di percorsi di OrcaSlicer. Una discontinuità superiore a 0,005 mm separa due percorsi. Le colonne «Segmenti» richiedono che tutti i tratti di estrusione della griglia coincidano per verso ed estremi entro 0,005 mm, indipendentemente dall’ordine di visita. Le quote coincidono con OrcaSlicer e i file Rust sono identici usando uno o quattro thread.
+
+Cambiano 77 file su 308. Lo scarto assoluto relativo sul filamento del modello diminuisce in 40 casi e resta invariato negli altri 268 alla precisione misurata. La media passa da 0,1202% a 0,0676%, la mediana da 0,0272% a 0,0133%. Lo scarto massimo è 0,6947%. Sui 24 quadrati indipendenti lo scarto medio passa da 0,2102% a 0,0197%.
+
+La piastra da 40 × 40 mm con ugello da 0,8 mm conserva il percorso continuo dal quarto al sedicesimo strato. Nei dodici confronti con limiti di ancoraggio diversi il numero di percorsi coincide con OrcaSlicer al quarto e al diciassettesimo strato. Sulle 180 piastre del confronto dei ponti interni la direzione dominante rimane entro 0,1° dal riferimento.
+
+Sui 19 file cambiati delle 244 prove precedenti gli spostamenti XY senza estrusione si riducono complessivamente di 554 mm. La distanza diminuisce in 11 casi. Il conteggio parte dopo il primo posizionamento e comprende gli archi di sollevamento. Le differenze residue riguardano anche la direzione delle linee e le regioni ritagliate sotto i ponti. Le prove sono simulazioni offline.
+
+### Punte sottili nelle nervature Arachne
+
+La prova usa [OrcaSlicer 2.5.4](https://github.com/OrcaSlicer/OrcaSlicer/tree/v2.5.4/src/libslic3r/Arachne) per Linux. Le punte a un solo cordone e quelle che si biforcano seguono lo stesso limite di spessore. In precedenza una nervatura priva di biforcazioni o con l’estremità stretta più piccola della compensazione poteva ritornare al calcolo dell’asse sul contorno originale. Su un cuneo da 0,10 a 0,25 mm lungo 15 mm, la prima estrusione iniziava a 0,05 mm dal bordo stretto. Ora inizia a 8,5872 mm, contro 8,5875 mm in OrcaSlicer. Il consumo su dieci strati passa da 4,1913 a 1,7778 mm di filamento. Il riferimento usa 1,7777 mm.
+
+I [test sulle pareti](../tests/walls.rs) si eseguono con `cargo test --locked --test walls thin_taper`. Verificano la posizione di inizio su cinque cunei, la variazione di `min_feature_size`, l’effetto di `precise_outer_wall` e la presenza di un’isola valida accanto a una punta interamente sotto soglia.
+
+#### Profili Bambu Lab A1
+
+Si usano Bambu PLA Basic, PEI testurizzato, processi Standard e `wall_generator=arachne` su entrambi i programmi. Otto coppie di spessori iniziali e finali per ugello, lunghezza pari a 40 diametri e rotazioni di 0°, 37° e 90° producono 96 prove. Ciascuna comprende dieci strati. Lo scarto è il valore assoluto della differenza di filamento estruso sul modello diviso per il riferimento, esclusi avvio e adesione.
+
+| Ugello | Scarto inferiore all’1% prima | Dopo | Mediana prima | Mediana dopo |
+|---|---:|---:|---:|---:|
+| 0,2 mm | 3/24 | 24/24 | 10,4648% | 0,0097% |
+| 0,4 mm | 3/24 | 22/24 | 11,3067% | 0,0047% |
+| 0,6 mm | 3/24 | 21/24 | 10,8798% | 0,0515% |
+| 0,8 mm | 3/24 | 22/24 | 11,1172% | 0,0347% |
+| Totale | 12/96 | 89/96 | 11,2973% | 0,0097% |
+
+Lo scarto diminuisce in 84 prove e resta invariato nelle altre dodici. Le quote coincidono su 960 strati. Gli strati con tipi di deposizione diversi scendono da 81 a 8, tutti su cunei che terminano a 3,2 diametri con ugelli da 0,4 e 0,6 mm. Lo scarto massimo residuo è 1,3295%. I file Rust sono identici con uno e quattro thread. Il campione è mirato alle punte, quindi le percentuali non si estendono a tutte le stampe A1.
+
+#### Variazioni geometriche e soglie
+
+Una seconda serie di 260 configurazioni usa un ugello da 0,4 mm, strati da 0,2 mm e larghezza nominale di 0,4 mm. Comprende 108 variazioni degli spessori, 60 cambi di impostazione, 72 rotazioni con o senza spostamento del lato largo e 20 casi di lunghezza minima. In dieci casi entrambi i programmi rifiutano il modello per pareti troppo sottili o strati vuoti. Prima RustSlicer esportava anche questi dieci modelli.
+
+Sui 250 modelli stampabili secondo il riferimento, le prove con scarto di filamento inferiore all’1% passano da 93 a 250. Lo scarto mediano passa da 8,8158% a 0,0009%. Il confronto dei tratti nello stesso ordine richiede lo stesso ruolo, estremi entro 0,005 mm e larghezza entro 0,001 mm. Gli strati conformi passano da 478 a 1.480 su 2.500, i modelli interamente conformi da 47 a 147. Le differenze di suddivisione e direzione restano visibili anche a consumo quasi identico. Il confronto misura simulazioni offline.
+
+### Transizioni sovrapposte e solido interno Arachne
+
+Le prove confrontano il G-code simulato con OrcaSlicer 2.5.4 per Linux. Il riferimento per l’ordinamento dei punti è [applyTransitions](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp#L1284). Per le cavità strette [FillConcentricInternal.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillConcentricInternal.cpp#L46-L54) usa una transizione fissa di 0,4 mm. La larghezza minima resta proporzionale all’ugello.
+
+- Su un cuneo lungo 9 mm che si allarga da 0,28 a 1,8 mm, con due pareti e `wall_transition_length=400%`, RustSlicer generava una linea centrale lunga 3,10 mm. Ora la linea residua è troppo corta per essere stampata e viene eliminata, come in OrcaSlicer. Il consumo su dieci strati passa da 8,06935 a 7,77165 mm di filamento. Il riferimento usa 7,77161 mm. A 450% e 500% la linea ricompare con lunghezze rispettive di 0,266 e 0,496 mm.
+- Su una nervatura lunga 25,8 mm che si allarga da 0,42 a 4,68 mm, con ugello da 0,6 mm e transizione al 400%, il riempimento interno segue le pareti e aggiunge un terzo cordone da 8,704 a 10,685 mm rispetto al centro. Al secondo strato il consumo del solo solido passa da 1,53253 a 1,34059 mm contro 1,34290 mm di riferimento.
+
+I due test in `tests/walls.rs` si eseguono con `cargo test --locked --test walls overlapping_arachne` e `cargo test --locked --test walls pointed_solid`.
+
+#### Profili Bambu Lab A1
+
+Quattro processi Standard per gli ugelli da 0,2 a 0,8 mm, Bambu PLA Basic e PEI testurizzato. Su entrambi i programmi si selezionano Arachne e lunghezze di transizione del 300%, 400%, 450% e 500%. Si provano cinque nervature per ugello con rotazioni di 0°, 37° e 90°. Lo scarto è la differenza assoluta di filamento sul modello divisa per il consumo di riferimento, esclusi avvio e adesione. La versione precedente comprende già la correzione delle punte sottili.
+
+| Ugello | Scarto sotto l’1% prima | Dopo | Mediana prima | Mediana dopo |
+|---|---:|---:|---:|---:|
+| 0,2 mm | 14/60 | 46/60 | 3,7402% | 0,6866% |
+| 0,4 mm | 32/60 | 59/60 | 0,9280% | 0,5990% |
+| 0,6 mm | 19/60 | 48/60 | 2,2241% | 0,3372% |
+| 0,8 mm | 23/60 | 50/60 | 1,9264% | 0,4650% |
+| Totale | 88/240 | 203/240 | 1,9148% | 0,5335% |
+
+Lo scarto diminuisce in 169 casi e resta invariato in 66. Nei cinque peggioramenti con ugello da 0,8 mm rimane sotto lo 0,65%. Lo scarto massimo della serie scende da 11,5866% a 4,5661%. Il caso peggiore rimasto è una nervatura da 0,7 a 4,55 diametri, lunga 23 diametri, ruotata di 90° con ugello da 0,6 mm e transizione al 500%. Le quote coincidono su 2.400 strati. Gli strati con tipi di estrusione differenti scendono da 54 a 30.
+
+Per rilevare errori che si compensano, una seconda misura somma gli scarti assoluti per strato e tipo di estrusione e divide il risultato per il consumo totale di riferimento. La media scende dal 6,1775% all’1,3244%. La componente delle pareti passa dal 5,5081% all’1,1579% e migliora in 135 casi senza peggiorare negli altri. Quella del solido interno passa dallo 0,5145% allo 0,0118%. Peggiora in tre casi, tutti sullo stesso cuneo da 2 a 6,75 diametri, lungo 30 diametri, con ugello da 0,8 mm e transizione al 400%.
+
+#### Lunghezza, larghezza minima e distribuzione dei cordoni
+
+Il profilo di prova usa un ugello da 0,4 mm, strati da 0,2 mm e dieci strati per modello. La prima serie combina otto forme con nove lunghezze di transizione dal 100% al 500%. La seconda porta l’angolo a 16° e varia `min_bead_width` e `initial_layer_min_bead_width` fra 65% e 95%. La terza varia `wall_distribution_count` da 1 a 4 su tre forme con transizioni al 400% e 500% e tre rotazioni.
+
+| Serie | Scarto sotto l’1% prima | Dopo | Sezioni conformi prima | Dopo |
+|---|---:|---:|---:|---:|
+| Lunghezza | 36/72 | 72/72 | 7.870/13.680 | 13.670/13.680 |
+| Larghezza minima | 38/120 | 105/120 | 9.010/22.800 | 20.590/22.800 |
+| Distribuzione e rotazione | 24/72 | 72/72 | 5.130/13.680 | 13.520/13.680 |
+| Totale | 98/264 | 249/264 | 22.010/50.160 | 47.780/50.160 |
+
+Le 19 sezioni trasversali per strato devono contenere lo stesso numero di cordoni, con ruoli uguali e larghezze entro 0,01 mm. Le sezioni vuote anche nel riferimento restano escluse dalle corrispondenze. È il caso delle 160 sezioni mancanti nella terza serie. Lo scarto sul consumo diminuisce in 154 prove e resta invariato nelle altre 110. Dodici dei quindici scarti residui sopra l’1% riguardano il minimo del 65%. Lo scarto massimo residuo è 9,5246%. Solo 20 strati su 2.640 coincidono anche per ordine e suddivisione dei segmenti, con tolleranze di 0,005 mm sulle coordinate e 0,001 mm sulla larghezza. Nei 504 confronti complessivi i file Rust prodotti con uno e quattro thread sono identici.
+
+### Nervature Arachne con compensazione del piede
+
+Su una nervatura a cuneo la compensazione del piede d’elefante assottiglia la base nella parte larga e protegge la punta. Il bordo risultante può diventare concavo. Prima il pianificatore perdeva l’asse della nervatura e talvolta ripassava sulla stessa zona con più cordoni. Ora usa il contorno precedente alla compensazione per trovare l’asse e quello corretto per misurare lo spazio effettivo. Il trattamento della punta approssima il filtro di [ElephantFootCompensation.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/ElephantFootCompensation.cpp#L471-L538). La correzione specifica riguarda le nervature simmetriche a spessore crescente e senza fori.
+
+Il caso con lo scarto maggiore nella serie precedente era un cuneo lungo 13,8 mm che si allarga da 0,42 a 2,73 mm, ruotato di 90°, con ugello da 0,6 mm e transizione al 500%. Sul primo strato la parete interna ora segue un solo segmento lungo l’asse. Passa da 1,43845 a 0,18792 mm di filamento contro 0,19039 mm in OrcaSlicer 2.5.4.
+
+Con `cargo test --locked --test walls compensated_rib` si controllano la posizione della punta e gli estremi del percorso interno per cinque orientamenti e due ugelli. La seconda prova verifica che, impostando `elefant_foot_compensation` a 0,15 mm e `elefant_foot_compensation_layers` a 2, il secondo strato dia la stessa lunghezza di parete interna del primo strato con compensazione di 0,075 mm. Al terzo strato la compensazione termina.
+
+#### Consumo sui quattro profili Standard della A1
+
+Si confrontano le estrusioni sul modello con il G-code di OrcaSlicer 2.5.4 per Linux, escludendo avvio e adesione. Lo scarto è il valore assoluto della differenza diviso per la quantità di filamento di riferimento. La versione precedente comprende già le transizioni sovrapposte. Le prove usano Bambu PLA Basic, PEI testurizzato, Arachne, compensazione di 0,075 mm, cinque nervature per ugello, transizioni del 300%, 400%, 450% e 500% e rotazioni di 0°, 37° e 90°.
+
+| Ugello | Primo strato sotto l’1% prima | Dopo | Mediana primo strato prima | Dopo | Mediana su dieci strati prima | Dopo |
+|---|---:|---:|---:|---:|---:|---:|
+| 0,2 mm | 0/60 | 30/60 | 7,2557% | 1,0077% | 0,6866% | 0,1340% |
+| 0,4 mm | 0/60 | 51/60 | 6,1397% | 0,3156% | 0,5990% | 0,0792% |
+| 0,6 mm | 13/60 | 45/60 | 2,8103% | 0,7112% | 0,3372% | 0,0750% |
+| 0,8 mm | 3/60 | 35/60 | 4,0676% | 0,6957% | 0,4650% | 0,0890% |
+| Totale | 16/240 | 161/240 | 5,2651% | 0,6361% | 0,5335% | 0,0890% |
+
+Sul primo strato lo scarto diminuisce in 211 prove, aumenta in cinque e rimane identico in 24. Il massimo scende dal 52,4477% al 6,6436%. Questo residuo si verifica su una nervatura larga da 1,2 a 4,05 mm e lunga 18 mm, con ugello da 0,6 mm e transizione al 400%. Il suo percorso non cambia. RustSlicer usa 2,27145 mm di filamento per la parete interna contro 1,87844 mm e 0,74979 mm per il riempimento contro 0,64839 mm. Per evitare che gli errori sui singoli percorsi si compensino, si sommano anche le differenze assolute per tipo di estrusione e si divide per il consumo del primo strato di OrcaSlicer. La mediana di questa misura scende dal 10,6797% allo 0,8181% e nessuna prova peggiora.
+
+Sul modello intero le prove con scarto sotto l’1% passano da 203 a 240. Lo scarto diminuisce in 210 casi e aumenta in sei. Il massimo scende dal 4,5661% allo 0,7717%. Su 2.400 strati il numero di strati con tipi di estrusione differenti scende da 30 a zero. La coincidenza dei tipi di estrusione non implica che i percorsi o le larghezze coincidano.
+
+#### Variazione della compensazione
+
+- Altre 384 prove combinano quattro ugelli, quattro forme, tre rotazioni e transizioni al 100% e 200%. Si applica una compensazione pari allo 0%, 8%, 16% o 24% del diametro dell’ugello. Con compensazione nulla i 96 file Rust rimangono identici byte per byte. Nei 384 confronti lo scarto mediano sul primo strato scende dal 2,8698% allo 0,2068% e quello sul modello dallo 0,3637% allo 0,1338%. Sul modello intero ci sono 252 miglioramenti e 36 peggioramenti, con un massimo finale dello 0,7509%. Lo scarto per tipo di estrusione sul primo strato peggiora in un caso, dal 3,9469% al 4,3388%, con ugello da 0,4 mm, compensazione da 0,032 mm e transizione al 200%.
+- Per isolare l’effetto della compensazione sul cuneo da 13,8 mm si ripetono tre rotazioni a nove valori da 0 a 0,2 mm con passo di 0,025 mm. La mediana sul primo strato scende dal 18,2862% all’1,3762%. Su dieci strati lo scarto resta sotto l’1% in 27 casi su 27, contro tre in precedenza. Questa serie comprende anche parametri già provati.
+- Tutti i 651 confronti producono le stesse quote di strato del riferimento. I G-code Rust con uno e quattro thread sono identici fra loro. La diversa posizione finale sul primo strato può cambiare l’ordine dei movimenti successivi. La massima variazione fra le due versioni Rust nella somma degli scarti assoluti per tipo di estrusione su un singolo strato successivo è di 0,001891 mm di filamento.
+
+Le prove riguardano simulazioni offline, senza stampe fisiche sulla A1.
+
+### Nervature con angoli arretrati
+
+Il punto di partenza è la nervatura con lo scarto massimo sul primo strato nella serie precedente. È lunga 18 mm, con larghezza da 1,2 a 4,05 mm, ugello da 0,6 mm e transizione al 400%. Il profilo A1 Standard imposta una compensazione di 0,075 mm. La riduzione effettiva vicino alla punta dipende dalla distanza fra i due lati come in [ElephantFootCompensation.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/ElephantFootCompensation.cpp#L551-L606).
+
+Quando arretrano anche gli angoli, il pianificatore generico può inserire una parete interna troppo lunga. Il [generatore Arachne](../src/walls/taper.rs) ora distingue il tratto corto dai fianchi della nervatura e trova il primo cerchio inscritto usando il raggio interpolato fra i campioni. Il test `cargo test --locked --test walls compensated_rib_starts` verifica dove inizia la parete interna rispetto al centro del pezzo. Con ugello da 0,6 mm la quota di riferimento è −2,833 mm e con quello da 0,8 mm è −4,143 mm. Il test usa cinque orientamenti e la tolleranza predefinita di 0,025 mm.
+
+Sulla nervatura da 18 mm a 0° RustSlicer spostava l’inizio della parete interna a −7,244 mm. Ora lo posiziona a −2,833 mm. Il materiale della sola parete interna scende da 2,27145 a 1,88013 mm di filamento, contro 1,87844 mm in OrcaSlicer 2.5.4 per Linux. Sul primo strato lo scarto complessivo passa dal 6,6436% allo 0,2459%.
+
+#### Profili A1 e prove sulle estremità
+
+I confronti misurano il filamento estruso sul modello senza avvio e adesione. Lo scarto è la differenza assoluta rispetto a OrcaSlicer divisa per il consumo di riferimento. Le due serie usano i processi Standard della A1, Bambu PLA Basic, PEI testurizzato, Arachne e rotazioni di 0°, 37° e 90°. La prima riprende i 240 casi con compensazione di 0,075 mm. La seconda combina cinque nervature con larghezza iniziale fra 1,9 e 2,4 diametri di ugello, quattro ugelli, transizioni del 100%, 300% e 400% e compensazione pari al 12,5% o 25% del diametro dell’ugello.
+
+| Serie | Primo strato sotto l’1% prima | Dopo | Mediana primo strato prima | Dopo | Mediana su dieci strati prima | Dopo |
+|---|---:|---:|---:|---:|---:|---:|
+| A1 con compensazione di 0,075 mm | 161/240 | 177/240 | 0,6361% | 0,4881% | 0,0890% | 0,0805% |
+| Angoli arretrati e controlli | 189/360 | 301/360 | 0,5916% | 0,1984% | 0,1990% | 0,1149% |
+
+Nella prima serie cambiano 24 G-code. In tutti e 24 l’estremo della parete interna sul primo strato passa da fuori a dentro la tolleranza di 0,025 mm. La misura usa la coordinata minima degli estremi dei movimenti di estrusione proiettati sull’asse della nervatura. Lo scarto massimo sulla posizione scende da 5,902 a 0,0012 mm circa. Sul primo strato lo scarto nel consumo diminuisce in 23 casi e passa dallo 0,1591% allo 0,2140% nell’altro. Tutti i 240 modelli restano sotto l’1% sul totale.
+
+Nella seconda serie cambiano 162 G-code. Anche in questi 162 casi l’estremo della parete interna rientra nella tolleranza, con uno scarto massimo di 0,0213 mm. La somma degli scarti assoluti per tipo di estrusione sul primo strato migliora in tutti i casi modificati. Lo scarto sul totale del primo strato migliora in 147 prove e peggiora in 15. Il peggior aumento, dallo 0,0811% al 4,8561%, riguarda la nervatura da 18 mm ruotata di 37° con compensazione di 0,15 mm e transizione al 400%. Il riempimento del fondo consuma 0,52242 mm di filamento contro 0,30715 mm nel riferimento. Il conteggio su dieci strati sotto l’1% sale da 338 a 342 casi su 360.
+
+Altre 384 prove con transizioni del 100% e 200% e 27 con compensazione da 0 a 0,2 mm restituiscono file identici alla versione precedente. In tutte le 1.011 simulazioni le quote dei dieci strati coincidono con il riferimento e i G-code Rust con uno e quattro thread sono identici fra loro. Le serie includono combinazioni ripetute. Questi confronti non sostituiscono le prove fisiche sulla stampante.
+
+#### Scarti residui nel riempimento
+
+I 18 casi della seconda serie sopra l’1% sul consumo complessivo sono invariati. In sei casi con ugello da 0,4 mm RustSlicer aggiunge un breve tratto di solido interno su otto strati. In dodici casi con ugello da 0,8 mm manca il solido interno su quattro strati. Su questi ultimi la nervatura è lunga 28 mm e si allarga da 1,92 a 5,2 mm.
+
+Con compensazione di 0,1 mm e transizione al 300% il passaggio a solido sui quattro strati centrali avviene fra 14,965 e 14,972 mm² in OrcaSlicer, fra 15,325 e 15,333 mm² in RustSlicer. Al 400% gli intervalli sono 14,733–14,740 e 15,209–15,217 mm². La soglia del profilo è di 15 mm² e cade tra i due intervalli in entrambe le prove. Il risultato si ripete per tutte e tre le rotazioni. Per confrontare il calcolo dell’area, OrcaSlicer [ritaglia le zone troppo strette](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PerimeterGenerator.cpp#L3106-L3145) prima di applicare [la soglia di riempimento](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/LayerRegion.cpp#L612-L632).
+
+### Riempimento delle cavità a punta
+
+Nella serie precedente 18 delle 360 nervature avevano uno scarto di filamento sopra l’1% rispetto a OrcaSlicer 2.5.4 per Linux. Le cause erano diverse.
+
+- Su dodici nervature con ugello da 0,8 mm mancava il solido interno su quattro strati. Quando si calcola l’area per la soglia `minimum_sparse_infill_area`, la sovrapposizione con la parete può allungare la punta di una cavità. [PerimeterGenerator.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PerimeterGenerator.cpp#L3130-L3155) restringe la regione e poi la riallarga, limitando questa estensione prima del [confronto con la soglia](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/LayerRegion.cpp#L612-L632).
+- Su sei nervature con ugello da 0,4 mm RustSlicer generava un riempimento rettilineo dopo aver eliminato il cordone centrale troppo corto. [WallToolPaths.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/WallToolPaths.cpp#L682-L710) valuta il passo minimo alle giunzioni e include nel confronto la distanza tra le due estremità della linea. Il controllo precede il taglio della giunzione e la conversione in segmenti di larghezza quasi uniforme.
+
+Le tre prove in `cargo test --locked --test walls pointed_pocket` verificano il passaggio a solido, la selezione indipendente di due isole e la soppressione del cordone corto. Nei confronti con OrcaSlicer si usano Bambu Lab A1, Bambu PLA Basic, PEI testurizzato e Arachne. Si confrontano dieci strati con rotazioni di 0°, 37° e 90°. Lo scarto sul consumo è il valore assoluto della differenza diviso per il filamento estruso sul modello da OrcaSlicer, esclusi avvio e adesione.
+
+#### Verifica delle soglie
+
+Con la nervatura da 28 mm e ugello da 0,8 mm, si varia `minimum_sparse_infill_area` per trovare l’intervallo in cui i quattro strati centrali passano a solido. La compensazione del piede è di 0,1 mm. In ognuno dei tre orientamenti gli intervalli misurati dopo la correzione coincidono con quelli di OrcaSlicer.
+
+| Transizione | Intervallo prima (mm²) | Dopo (mm²) | OrcaSlicer (mm²) |
+|---|---:|---:|---:|
+| 300% | 15,3259–15,3320 | 14,9658–14,9719 | 14,9658–14,9719 |
+| 400% | 15,2100–15,2161 | 14,7339–14,7400 | 14,7339–14,7400 |
+
+Con la soglia del profilo Standard di 15 mm² e transizione al 300% a 0°, il consumo del modello passa da 147,84866 a 155,52451 mm di filamento. Il riferimento usa 155,48821 mm. Su un cuneo da 10,8 mm con ugello da 0,4 mm, estremità da 0,88 e 2,4 mm e transizione al 400%, il consumo scende da 13,92938 a 13,51710 mm contro 13,51659 mm nel riferimento.
+
+La serie con soglia personalizzata varia il diametro dell’ugello fra 0,4, 0,6 e 0,8 mm, la sovrapposizione fra 0%, 15% e 30% e la transizione fra 300% e 400%. La soglia è posta 0,025 mm² sopra o sotto l’area prevista dalla geometria. La presenza di solido interno al quinto strato coincide con il riferimento in 108 prove su 108, rispetto a 54 in precedenza. In una prova con ugello da 0,4 mm, rotazione di 37°, transizione al 400% e sovrapposizione al 30% lo scarto complessivo aumenta dallo 0,1325% allo 0,1405%.
+
+Per le linee corte si varia la larghezza dell’estremità maggiore del cuneo da 10,8 mm su 13 valori. Nei tre orientamenti, con larghezza di 2,4084 mm entrambi i programmi eliminano la linea. A 2,4088 mm la mantengono. Sono misure sui file simulati, senza indicazioni sulla risoluzione fisica della A1.
+
+#### Scarto sul filamento per modello
+
+| Serie | Sotto l’1% prima | Dopo | Mediana prima | Dopo | Massimo dopo |
+|---|---:|---:|---:|---:|---:|
+| Nervature con angoli arretrati e controlli | 342/360 | 360/360 | 0,1149% | 0,1070% | 0,6977% |
+| Cordoni corti | 20/39 | 39/39 | 0,3971% | 0,1110% | 0,3971% |
+| Soglia personalizzata | 58/108 | 108/108 | 0,2254% | 0,1050% | 0,2515% |
+
+Gli altri 651 confronti su compensazione del piede e transizioni conservano file identici alla versione precedente. In totale 1.158 simulazioni su 1.158 hanno scarto sotto l’1%, rispetto a 1.071 in precedenza. La mediana passa dallo 0,1178% allo 0,1034% e il massimo dal 4,9133% allo 0,7509%. Alcune serie ripetono gli stessi parametri. Le quote coincidono su 11.580 strati e i G-code prodotti con uno e quattro thread sono identici.
+
+Gli strati con tipi di estrusione differenti scendono da 421 a uno. Nel caso rimasto, con ugello da 0,4 mm e nervatura da 14,4 mm a 37°, RustSlicer aggiunge un tratto di fondo sul primo strato. Le correzioni di questo ciclo riguardano il solido interno. Sul primo strato rimangono 212 scarti superiori all’1%, con un massimo del 4,9535%. L’accordo sul consumo totale non garantisce quello su ogni singolo percorso.
+
+### Passate di fondo e di copertura nelle cavità a punta
+
+Su una nervatura da 18,6 mm a 37°, con ugello da 0,6 mm, transizione al 400% e compensazione del piede di 0,075 mm, RustSlicer aggiungeva un ritorno nella zona di sovrapposizione con la parete. Sul fondo usava 0,56253 mm di filamento. Ora traccia una passata di circa 3,97 mm e usa 0,32315 mm di filamento, contro 0,32329 mm in OrcaSlicer 2.5.4. Lo scarto sul primo strato scende dal 4,9535% allo 0,1725%. Sulla nervatura da 14,4 mm a 37° con ugello da 0,4 mm scompare il tratto di fondo in eccesso. Il test di regressione si esegue con `cargo test --locked --test walls pointed_face`.
+
+Per posizionare le passate su una singola cavità pentagonale simmetrica, il motore usa il contorno aperto con la stessa sequenza di restringimento ed espansione già impiegata per la soglia d’area. [FillRectilinear.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Fill/FillRectilinear.cpp#L3905-L3950) regola il passo in base all’ingombro della regione, ma richiede che la passata attraversi il contorno interno arretrato di metà del passo nominale. La parte esterna del percorso può estendersi oltre quel contorno. La correzione riguarda le facce complete al 100% in Arachne. I ritagli parziali e i modificatori locali mantengono i propri confini.
+
+#### Confronto con OrcaSlicer
+
+Le simulazioni usano Bambu Lab A1, profili Standard, Bambu PLA Basic e PEI testurizzato. Le 1.158 prove precedenti includono combinazioni ripetute. Le 120 nuove prove combinano due nervature, ugelli da 0,4 e 0,6 mm, dieci rotazioni tra 3° e 124° e sovrapposizioni di fondo e copertura dello 0%, 15% e 35%. Ogni confronto usa dieci strati. Lo scarto è il valore assoluto della differenza di filamento sul modello diviso per il consumo del riferimento, esclusi avvio e adesione.
+
+| Campione | Primi strati sotto l’1% prima | Dopo | Mediana primo strato prima | Dopo | Mediana pezzo prima | Dopo |
+|---|---:|---:|---:|---:|---:|---:|
+| Serie precedenti | 946/1.158 | 1.069/1.158 | 0,2493% | 0,1272% | 0,1034% | 0,0595% |
+| Angoli e sovrapposizioni | 66/120 | 119/120 | 0,7975% | 0,2130% | 0,2196% | 0,1013% |
+| Totale | 1.012/1.278 | 1.188/1.278 | 0,2580% | 0,1428% | 0,1147% | 0,0642% |
+
+Il numero di segmenti estrusi coincide con il riferimento su 1.247 fondi contro 995 prima e su 1.074 coperture contro 733 prima. Per il solo riempimento del fondo la differenza assoluta media di filamento passa da 0,025982 a 0,000663 mm. Sulla copertura passa da 0,026647 a 0,011632 mm. Le quote e gli insiemi di tipi di estrusione coincidono su 12.780 strati. Prima cinque strati differivano per tipo di estrusione. Il G-code di RustSlicer è identico con uno e quattro thread. L’uguaglianza dei conteggi non garantisce percorsi identici.
+
+Su tutti i pezzi lo scarto totale resta sotto l’1%. Migliora in 965 confronti e peggiora in 308, con cinque invariati alla precisione del confronto. Il massimo sale dallo 0,7728% allo 0,9371%. Il caso peggiore dopo la modifica è una nervatura da 4,6 mm ruotata di 90° con ugello da 0,2 mm e compensazione di 0,032 mm. Sulla copertura i segmenti scendono da cinque a quattro, come nel riferimento. Il filamento della copertura passa da 0,02287 a 0,02081 mm contro 0,02101 mm in OrcaSlicer. L’eccesso precedente compensava in parte il minor consumo delle pareti.
+
+Nei 90 primi strati ancora sopra l’1%, la differenza assoluta maggiore riguarda la parete esterna in 84 casi, quella interna in tre e il fondo in tre. Dei primi 84, 47 usano l’ugello da 0,2 mm. Fra le nuove prove rimane un solo caso oltre la soglia. Con ugello da 0,6 mm, angolo di 60° e sovrapposizione del 15%, RustSlicer omette una passata e il relativo raccordo. Lo scarto sul primo strato è del 3,7144%. Servono ulteriori verifiche sui contatti vicini alla soglia e prove fisiche sulla A1.
+
+### Transizioni sulle nervature compensate
+
+Una nervatura può iniziare con un singolo cordone e allargarsi fino ad accoglierne due. Se la compensazione del piede modifica la pendenza dei fianchi durante la transizione, un segmento rettilineo fra gli estremi può cambiare la larghezza del cordone troppo presto.
+
+- Sulle nervature simmetriche RustSlicer misura la distanza perpendicolare al fianco opposto nei punti campionati ogni 0,5 mm al massimo. Usa questa distanza prima dei tre passaggi di smussamento. [ElephantFootCompensation.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/ElephantFootCompensation.cpp#L551-L606) protegge le sezioni sottili limitando la riduzione locale.
+- Il motore semplifica i collegamenti corti del profilo compensato usando `wall_maximum_resolution` e `wall_maximum_deviation`. Alla prima biforcazione calcola sui punti intermedi la posizione e la larghezza per una e due linee e le interpola in base alla posizione lungo l’asse. Il riferimento è [SkeletalTrapezoidation.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/SkeletalTrapezoidation.cpp#L1727-L1747). Il profilo comune ai due fianchi approssima le giunzioni del grafo di OrcaSlicer.
+- La validazione e i controlli desktop ora consentono transizioni oltre il 500%, margini oltre il 100% e una distribuzione su più di dieci pareti. Il limite iniziale di 255 per la distribuzione è stato rimosso nelle prove successive sulle soglie Arachne. Per le percentuali si conserva il limite numerico del campo di [ConfigOptionDef](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Config.hpp#L2600-L2602). Le prove comprendono valori vicini ai limiti precedenti.
+
+I test `cargo test --locked --test walls compensated_rib` verificano anche la spalla di una nervatura da 4,6 mm con ugello da 0,2 mm e la separazione dei cordoni con ugelli da 0,6 e 0,8 mm. Il test `arachne_profile_accepts_long_transitions_and_wide_distribution` controlla la lettura del profilo, il salvataggio, lo slicing e il rifiuto di valori non validi.
+
+#### Confronto con OrcaSlicer 2.5.4
+
+Le simulazioni usano Bambu Lab A1, profili Standard con Bambu PLA Basic, PEI testurizzato e Arachne. Ogni pezzo è alto dieci strati. Si misura lo scarto assoluto del filamento estruso sul modello diviso per il consumo del riferimento, escludendo avvio e adesione. Alle 1.278 simulazioni precedenti si aggiungono 144 combinazioni di forma, diametro dell’ugello, rotazione, compensazione e lunghezza della transizione al 350%, 425% o 475%. Alcune serie precedenti ripetono gli stessi parametri.
+
+| Ugello | Primi strati sotto l’1% prima | Dopo | Scarto medio primo strato prima | Dopo |
+|---|---:|---:|---:|---:|
+| 0,2 mm | 229/282 | 270/282 | 0,5674% | 0,3342% |
+| 0,4 mm | 414/417 | 417/417 | 0,1691% | 0,1364% |
+| 0,6 mm | 365/405 | 402/405 | 0,3277% | 0,1264% |
+| 0,8 mm | 303/318 | 317/318 | 0,2367% | 0,0768% |
+| Totale | 1.311/1.422 | 1.406/1.422 | 0,3084% | 0,1594% |
+
+Su 12 prove con ugello da 0,2 mm, nervatura da 4,6 mm, compensazione da 0,075 mm e transizioni dal 300% al 500%, lo scarto medio del primo strato scende dall’1,7113% allo 0,1665%. Tutte e dodici erano oltre l’1% e ora sono sotto quella soglia. Sulle 144 nuove prove i primi strati sotto l’1% salgono da 123 a 144.
+
+Sul pezzo intero lo scarto mediano scende dallo 0,0649% allo 0,0537% e il massimo dallo 0,9371% allo 0,8516%. Il risultato migliora in 753 prove, peggiora in 444 e rimane identico in 225. Sul primo strato il massimo sale dal 3,7144% al 3,7783%. È la cavità a 60° con ugello da 0,6 mm e sovrapposizione al 15% in cui manca ancora una passata di fondo.
+
+Per la sola parete esterna sul primo strato, la differenza assoluta media in rapporto al consumo dello strato di riferimento scende dallo 0,3164% allo 0,1703%. Il numero di movimenti estrusi della parete esterna coincide in 492 casi su 1.422 contro 385 prima. Con ugello da 0,2 mm le corrispondenze salgono da 53 a 112, con quello da 0,6 mm scendono da 140 a 136. Un consumo simile può quindi accompagnarsi a percorsi diversi.
+
+#### Valori prima rifiutati
+
+Queste 72 simulazioni non hanno un valore precedente di consumo perché il motore rifiutava le impostazioni. Il confronto è con OrcaSlicer.
+
+| Impostazione | Pezzi sotto l’1% | Primi strati sotto l’1% | Scarto mediano pezzo | Massimo sul primo strato |
+|---|---:|---:|---:|---:|
+| Transizione al 525% | 48/48 | 45/48 | 0,0397% | 2,4415% |
+| Margine al 125% e distribuzione 12 | 24/24 | 24/24 | 0,0244% | 0,2362% |
+
+Le quote e gli insiemi di tipi di estrusione coincidono su 14.940 strati nelle 1.494 simulazioni. I file di RustSlicer generati con uno e quattro thread sono identici per ciascun modello. Queste prove verificano l’accettazione dei profili e i risultati sulle geometrie considerate. Non isolano l’effetto di ogni parametro su modelli con molte pareti, né verificano il comportamento meccanico della stampante.
+
+### Soglie Arachne e larghezze inferiori all’altezza dello strato
+
+Nella simulazione con Bambu Lab A1 e PLA Basic, [WallToolPaths.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Arachne/WallToolPaths.cpp#L47-L66) usa la larghezza minima del primo strato solo sullo strato zero. Il profilo imposta separatamente la soglia del dettaglio e la larghezza minima dei cordoni successivi. La larghezza di un cordone isolato si ricava dal passo, aggiungendo l’altezza dello strato moltiplicata per `1 − π/4`, come in [VariableWidth.cpp](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/VariableWidth.cpp#L78-L89). Quando la larghezza minima è zero, un passo positivo può dare una linea più stretta dello strato in altezza.
+
+I test `cargo test --locked --test walls arachne_` verificano il caricamento e il salvataggio dei parametri, il rifiuto dei valori fuori intervallo, la selezione delle isole e la portata sui tratti sottili. Con ugello da 0,4 mm, altezza da 0,2 mm e parete precisa, OrcaSlicer produce una linea da 0,15707 mm sulla nervatura da 0,2 mm. Sul cuneo da 0,32 a 1,68 mm, lungo 11,2 mm, il primo tratto interno misura 0,09337 mm di larghezza. RustSlicer produce rispettivamente 0,15708 e 0,09338 mm. L’errore sul consumo del cuneo è passato dal 6,5345% dopo l’apertura dei limiti del profilo allo 0,0447% con la correzione del percorso. La versione precedente a entrambe le modifiche rifiutava il profilo.
+
+#### Confronto con OrcaSlicer 2.5.4 per Linux
+
+Le 568 simulazioni usano i profili Standard della A1, PEI testurizzato, Arachne e compensazione del piede disattivata. Per ogni modello si misura la differenza assoluta di filamento estruso sul modello divisa per il consumo di OrcaSlicer. Si escludono avvio e adesione. Lo scarto sul primo strato usa lo stesso calcolo limitato a quello strato.
+
+| Prova | Pezzi sotto l’1% | Scarto mediano sul pezzo | Massimo sul pezzo | Massimo sul primo strato |
+|---|---:|---:|---:|---:|
+| Larghezze, soglie e distribuzione | 333/336 | 0,0033% | 2,0860% | 2,3641% |
+| Nove isole parallele | 112/112 | 0,0003% | 0,3603% | 0,3603% |
+| Singole nervature sottili | 120/120 | 0,0007% | 0,0295% | 0,0295% |
+| Totale | 565/568 | 0,0013% | 2,0860% | 2,3641% |
+
+Con le nove isole parallele si provano sette soglie dal 25% al 155% del diametro dell’ugello, a 0° e 37°, con e senza parete precisa. Ogni isola è lunga 30 diametri. Alla larghezza della soglia si aggiunge rispettivamente −0,02, 0,02, 0,08, 0,125, 0,18, 0,22, 0,26, 0,35 o 0,55 diametri. Su 48 configurazioni già accettate il numero di movimenti estrusi coincideva su 0 dei 480 strati. Con la correzione coincide su tutti i 480. Lo scarto mediano sul pezzo scende dal 60,5392% allo 0,0002%. I 96 confronti già possibili nella prima serie mantengono lo stesso G-code.
+
+Quando si ruota una nervatura stretta, l’arrotondamento delle coordinate STL può alterare molto l’angolo del lato corto. Il calcolo della larghezza ammette uno scostamento lungo il fianco fino a 0,00001 mm anche quando l’errore angolare supera la tolleranza relativa. Le lunghezze dei due lati opposti devono restare uguali entro la tolleranza. Il test `arachne_short_caps_keep_the_pair_width_after_stl_rounding` usa due nervature da 0,335 e 0,38 mm inclinate a 37° con ugello da 0,2 mm.
+
+Nelle 424 simulazioni che il motore prima rifiutava, 422 pezzi restano sotto l’1%. Per le 144 prove con impostazioni già accettate si passa da 95 a 143. Il numero di movimenti estrusi nelle prove a nove isole coincide su tutti i 1.120 strati. Le quote e gli insiemi dei tipi di estrusione coincidono su tutti i 5.680 strati. Per ogni simulazione il G-code generato con uno e quattro thread coincide byte per byte.
+
+I tre scarti superiori all’1% riguardano un cuneo da 1,12 a 6,24 mm, lungo 34,4 mm, non ruotato, con ugello da 0,8 mm, cinque pareti richieste e distribuzione 4, 256 o 1.024. Con distribuzione 4, sul primo strato le pareti interne usano 10,92148 mm di filamento in RustSlicer contro 10,46450 in OrcaSlicer. Le pareti esterne usano rispettivamente 8,92286 e 8,92153 mm. L’errore sul pezzo è del 2,0860%, già presente nella versione precedente per questa distribuzione. Con la stessa geometria ruotata di 37° o 115° i valori rientrano nella soglia. Restano da confrontare le giunzioni interne sul cuneo orizzontale. La vicinanza del consumo di filamento da sola non dimostra l’identità dei percorsi o la qualità di una stampa reale.
+
+### Cordone centrale su cunei Arachne
+
+In un cuneo orizzontale lungo 34,4 mm, largo da 1,12 a 6,24 mm, il percorso precedente aggiungeva un settimo cordone assente in OrcaSlicer 2.5.4. Il nuovo [calcolo del contatto](../src/walls/taper/fork.rs) ricostruisce le proiezioni successive e le larghezze distribuite sulla griglia intera. Controlla il settimo e il nono cordone separatamente. La stessa linea può essere necessaria quando si ruota il pezzo o si cambia la lunghezza della transizione. Le prove mirate si eseguono con `cargo test --locked --test walls positive_ramp`.
+
+Sul cuneo da 34,4 mm con ugello da 0,8 mm e transizione al 100%, i tre casi della [serie precedente](#soglie-arachne-e-larghezze-inferiori-allaltezza-dello-strato) con scarto superiore all’1% rientrano tutti sotto lo 0,004%. Gli scarti sono percentuali assolute sulla lunghezza di filamento estrusa per il modello, con OrcaSlicer come riferimento.
+
+| Distribuzione | Prima | Dopo |
+|---:|---:|---:|
+| 4 | 2,086002% | 0,003324% |
+| 256 | 2,039229% | 0,002706% |
+| 1.024 | 2,039279% | 0,002653% |
+
+Sui 568 casi precedenti, 564 file sono identici e quattro migliorano. Il quarto è il cuneo da 0,4 mm a 37° con distribuzione 1.024, sceso dallo 0,549289% allo 0,004636%. Tutti i 568 casi sono ora sotto l’1%. I 1.494 G-code di controllo delle nervature con e senza compensazione restano identici alla versione precedente.
+
+#### Prova su 1.488 configurazioni
+
+Simulazione con Bambu Lab A1, profili Standard, Bambu PLA Basic e piano PEI testurizzato. Le prove usano quattro ugelli da 0,2 a 0,8 mm, dieci strati, cinque pareti richieste, larghezze minime all’85%, dettaglio minimo al 25% e compensazione del piede disattivata. Le larghezze alle estremità e la lunghezza, espresse in diametri di ugello, sono rispettivamente (1,4 – 7,8 – 43), (1,2 – 8,2 – 46) e (1,45 – 9,4 – 50).
+
+- 720 casi con transizione al 50, 100 o 175%, distribuzione 4, 5, 8 o 256 e rotazioni di 0°, 37°, 115°, 157° e 225°.
+- 768 casi con transizione al 75 o 125%, distribuzione 4, 6, 9 o 40 e rotazioni di 68°, 90°, 180°, 210°, 270°, 295°, 321° e 350°.
+
+| Misura | Prima | Dopo |
+|---|---:|---:|
+| Modelli con scarto sul filamento sotto l’1% | 1.448/1.488 | 1.488/1.488 |
+| Primi strati sotto l’1% | 1.469/1.488 | 1.487/1.488 |
+| Scarto mediano sul modello | 0,010259% | 0,009767% |
+| Scarto medio sul modello | 0,079827% | 0,031622% |
+| Scarto massimo sul modello | 2,273617% | 0,487866% |
+| Strati senza tratti assiali in più o in meno | 14.260/14.880 | 14.879/14.880 |
+| Tratti assiali in più | 638 | 1 |
+| Tratti assiali mancanti | 0 | 0 |
+
+Il controllo dei tratti centrali proietta sul piano locale i movimenti con estrusione positiva, con entrambi gli estremi a meno di 0,0015 mm dall’asse e lunghezza proiettata superiore a 0,003 mm. Unisce intervalli separati al massimo da 0,002 mm e richiede una sovrapposizione maggiore di 0,003 mm per riconoscere una corrispondenza. Questo controllo misura la presenza delle linee. Le loro estremità e larghezze possono ancora differire. Le quote e gli insiemi dei tipi di estrusione coincidono sui 14.880 strati. RustSlicer produce lo stesso G-code con uno e quattro thread.
+
+Sul consumo complessivo 74 casi migliorano e 1.411 file restano identici. In tre casi con ugello da 0,2 mm, lunghezza di 43 diametri, transizione al 175% e distribuzione 256, togliere il tratto in eccesso porta lo scarto dallo 0,0194% allo 0,3031% a 37°, dallo 0,0339% allo 0,3171% a 115° e dallo 0,0532% allo 0,3363% a 225°. L’unico tratto centrale in più rimane al primo strato con ugello da 0,2 mm, lunghezza di 50 diametri, angolo di 321°, transizione al 75% e distribuzione 6. Il tratto misura circa 0,78 mm. Lo scarto è dell’1,7625% sul primo strato e dello 0,1652% sul modello.
+
+#### Controlli su serie indipendenti
+
+Con `scripts/taper_benchmark.py --arrange` la serie `--wide` passa da 155 a 158 casi su 158. I tre cunei interessati misurano 20 mm. Due si allargano da 0,28 a 3,15 mm con distribuzione 4 o 5. Il terzo va da 1,2 a 3,8 mm con distribuzione 8. Su 30.020 sezioni campionate coincidono il numero e il tipo di cordoni, con larghezze entro 0,01 mm. La serie `--thickness` passa da 42 a 44 casi su 44. Con `--wide --zero` rimangono 158 casi su 158. Restano invariati 41 casi standard su 41, 49 combinazioni di risoluzione e deviazione su 49 e 131 interstizi Classic su 131.

@@ -489,6 +489,25 @@ fn anchor_edits_invalidate_preview_and_invalid_lengths_preserve_it() {
 }
 
 #[test]
+fn anchor_percentages_above_the_literal_limit_keep_their_units() {
+    use orca_rust_core::profile::Profile;
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    let mut profile = Profile::from_json(include_str!("../../examples/anchors.json")).unwrap();
+    profile.put("infill_anchor", "1200%");
+    profile.put("infill_anchor_max", "2400%");
+    session.apply_profile(&profile).unwrap();
+    session.prepare().unwrap();
+    let surface = session.surface();
+    assert_eq!(surface.anchor.resolve(0.5), 6.);
+    assert_eq!(surface.anchor_max.resolve(0.5), 12.);
+    profile.put("infill_anchor_max", "2400");
+    assert!(session.apply_profile(&profile).is_err());
+    assert_eq!(session.surface(), surface);
+    assert!(session.job().is_some());
+}
+
+#[test]
 fn multiline_profile_and_control_keep_the_preview_in_sync() {
     use orca_rust_core::profile::Profile;
     let mut session = Session::new(SETTINGS);
@@ -1796,4 +1815,227 @@ fn deep_shells_survive_preview_and_invalid_import() {
         assert_eq!(session.process(), current);
         assert!(session.job().is_some());
     }
+}
+
+#[test]
+fn height_profile_changes_invalidate_slicing_and_follow_placement() {
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    session
+        .set_pose(orca_rust_core::mesh::Pose {
+            instance_z: 90.,
+            ..Default::default()
+        })
+        .unwrap();
+    session.prepare().unwrap();
+    assert_eq!(session.job().unwrap().layers().len(), 10);
+    let curve = "0;0.2;0.2;0.2;0.2;0.1;1;0.1;1;0.25;2;0.25".parse().unwrap();
+    session.set_layer_height_profile(Some(curve)).unwrap();
+    assert!(session.job().is_none());
+    assert_eq!(
+        session.mesh().unwrap().layer_height_profile(),
+        session.source_mesh().unwrap().layer_height_profile()
+    );
+    session.prepare().unwrap();
+    assert_eq!(session.job().unwrap().layers().len(), 13);
+    session.set_layer_height_profile(None).unwrap();
+    assert!(session.job().is_none());
+    assert!(
+        session
+            .source_mesh()
+            .unwrap()
+            .layer_height_profile()
+            .is_none()
+    );
+}
+
+#[test]
+fn height_ranges_update_both_meshes_and_reject_invalid_edits_atomically() {
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    session
+        .set_pose(orca_rust_core::mesh::Pose {
+            instance_z: 90.,
+            ..Default::default()
+        })
+        .unwrap();
+    session.prepare().unwrap();
+    let ranges = vec![
+        "0.4,1.2,0.1,wall_loops=2,sparse_infill_density=25%,sparse_infill_pattern=grid"
+            .parse()
+            .unwrap(),
+    ];
+    session.set_layer_ranges(ranges.clone()).unwrap();
+    assert!(session.job().is_none());
+    session.prepare().unwrap();
+    assert_eq!(session.job().unwrap().layers().len(), 14);
+    assert!(
+        session
+            .set_layer_ranges(vec!["0.4,0.2,0.1".parse().unwrap()])
+            .is_err()
+    );
+    assert!(session.job().is_some());
+    assert!(
+        session
+            .job()
+            .unwrap()
+            .distance(orca_rust_core::job::Role::Sparse)
+            > 0.
+    );
+    assert!(
+        session
+            .set_layer_ranges(vec!["0.4,1.2,0.1,fill_multiline=0".parse().unwrap()])
+            .is_err()
+    );
+    assert!(session.job().is_some());
+    assert_eq!(session.source_mesh().unwrap().layer_ranges(), ranges);
+    assert_eq!(session.mesh().unwrap().layer_ranges(), ranges);
+    session.set_layer_ranges(Vec::new()).unwrap();
+    assert!(session.job().is_none());
+}
+
+#[test]
+fn support_volume_changes_preserve_pose_paint_and_the_last_valid_preview() {
+    use orca_rust_core::{
+        job::Role,
+        mesh::{PaintTarget, Pose, SeamPaint, SupportVolumeKind},
+        profile::Profile,
+    };
+    let mut session = Session::new(Settings {
+        volume: Volume {
+            x: 220.,
+            y: 220.,
+            z: 220.,
+        },
+        ..SETTINGS
+    });
+    let example = include_bytes!("../../examples/support-volumes.3mf");
+    session.import(example).unwrap();
+    session
+        .apply_profile(&Profile::from_json(include_str!("../../examples/supports.json")).unwrap())
+        .unwrap();
+    let pose = Pose {
+        instance_z: 90.,
+        ..Default::default()
+    };
+    session.set_pose(pose).unwrap();
+    session
+        .paint_facet(PaintTarget::Seam, 0, SeamPaint::Enforced)
+        .unwrap();
+    session.prepare().unwrap();
+    assert!(session.job().unwrap().distance(Role::Support) > 0.);
+    let source = session.source_mesh().unwrap();
+    let block = source.support_volumes().next().unwrap().1.to_vec();
+    let original = source.triangles().to_vec();
+    let rotated = session
+        .mesh()
+        .unwrap()
+        .support_volumes()
+        .next()
+        .unwrap()
+        .1
+        .to_vec();
+    assert!(
+        session
+            .set_support_volumes(vec![(SupportVolumeKind::Blocker, block[1..].to_vec())])
+            .is_err()
+    );
+    assert!(session.job().is_some());
+    assert_eq!(session.source_mesh().unwrap().support_volumes().len(), 2);
+    session
+        .set_support_volumes(vec![(SupportVolumeKind::Blocker, block)])
+        .unwrap();
+    assert!(session.job().is_none());
+    assert_eq!(session.pose(), pose);
+    assert_eq!(session.source_mesh().unwrap().triangles(), original);
+    assert_eq!(
+        session.mesh().unwrap().support_volumes().next().unwrap().1,
+        rotated
+    );
+    assert_eq!(
+        session.mesh().unwrap().seam_map().uniform(0),
+        Some(SeamPaint::Enforced)
+    );
+    session.prepare().unwrap();
+    assert_eq!(session.job().unwrap().distance(Role::Support), 0.);
+    session.set_support_volumes(Vec::new()).unwrap();
+    session.prepare().unwrap();
+    assert!(session.job().unwrap().distance(Role::Support) > 0.);
+}
+
+#[test]
+fn editing_manual_ears_in_a_rotated_view_preserves_source_and_invalidates_export() {
+    use orca_rust_core::{
+        adhesion::Brim,
+        job::Role,
+        mesh::{BrimPoint, Model, Pose},
+    };
+    let mut session = Session::new(SETTINGS);
+    session.import(&stl()).unwrap();
+    let pose = Pose {
+        object: [90., 0., 0.],
+        instance_z: 90.,
+    };
+    session.set_pose(pose).unwrap();
+    let mut adhesion = session.adhesion();
+    adhesion.brim = Brim::Painted;
+    session.set_adhesion(adhesion);
+    session.prepare().unwrap();
+    let p = BrimPoint {
+        position: [3., 0., session.mesh().unwrap().base()],
+        radius: 2.,
+    };
+    session.set_brim_points(vec![p]).unwrap();
+    assert!(session.job().is_none());
+    session.prepare().unwrap();
+    assert!(
+        session.job().unwrap().layers()[0]
+            .moves
+            .iter()
+            .any(|m| m.role == Role::Brim)
+    );
+    let source = session.source_mesh().unwrap();
+    let bytes = source.to_3mf(pose, SETTINGS.position).unwrap();
+    let model = Model::from_3mf(&bytes).unwrap();
+    assert_eq!(model.mesh.brim_points(), source.brim_points());
+    assert_eq!(
+        model
+            .mesh
+            .oriented(model.pose)
+            .unwrap()
+            .unwrap()
+            .brim_points(),
+        &[p]
+    );
+    assert!(
+        session
+            .set_brim_points(vec![BrimPoint { radius: 0., ..p }])
+            .is_err()
+    );
+    assert!(session.job().is_some());
+    assert_eq!(session.mesh().unwrap().brim_points(), &[p]);
+    session.set_brim_points(vec![]).unwrap();
+    assert!(session.source_mesh().unwrap().brim_points().is_empty());
+    assert!(session.job().is_none());
+}
+
+#[test]
+fn auto_orientation_uses_original_geometry_and_invalidates_only_when_applied() {
+    use orca_rust_core::mesh::{OrientMode, Pose};
+    let mut session = Session::new(SETTINGS);
+    assert!(session.auto_orientation(OrientMode::Area).is_err());
+    session.import(&stl()).unwrap();
+    let rotated = Pose {
+        object: [90., 0., 0.],
+        instance_z: 10.,
+    };
+    session.set_pose(rotated).unwrap();
+    session.prepare().unwrap();
+    let result = session.auto_orientation(OrientMode::Volume).unwrap();
+    assert_eq!(result.pose, Pose::default());
+    assert_eq!(session.pose(), rotated);
+    assert!(session.job().is_some());
+    session.set_pose(result.pose).unwrap();
+    assert!(session.job().is_none());
+    assert_eq!(session.mesh().unwrap().height(), 2.);
 }

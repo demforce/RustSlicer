@@ -304,105 +304,114 @@ impl Profile {
         let delta = (initial - exposure) / (fade + 1) as f64;
         let mut current = initial;
         let mut previous = None;
-        visit_layers(model, offset, &planes, |layer, _| {
-            let i = layers.len();
-            let correction = dimensions.correction(i, false, volume);
-            let phase = pad.phase(layer.z);
-            let state = (phase, tree.phase(layer.z), cavity.index(i));
-            let (model_area, pad_area, support_area, void_area) =
-                if let Some((last, prior, shape, areas)) = &previous
-                    && layer.contours == *last
-                    && *prior == correction
-                    && *shape == state
-                    && mask_layer != Some(i + 1)
-                {
-                    *areas
-                } else {
-                    let mut solid_area = None;
-                    let section = &if layer.contours.is_empty() {
-                        MultiPolygon::empty()
+        visit_layers(
+            model,
+            offset,
+            &planes,
+            dimensions.slicing,
+            |layer, _, cut| {
+                let i = layers.len();
+                let correction = dimensions.correction(i, false, volume);
+                let phase = pad.phase(layer.z);
+                let state = (phase, tree.phase(layer.z), cavity.index(i));
+                let (model_area, pad_area, support_area, void_area) =
+                    if let Some((last, prior, shape, areas)) = &previous
+                        && layer.contours == *last
+                        && *prior == correction
+                        && *shape == state
+                        && mask_layer != Some(i + 1)
+                    {
+                        *areas
                     } else {
-                        let region = dimensions.slicing.material(&layer.contours)?;
-                        let shell = if let Some(void) = cavity.section(i) {
-                            solid_area = Some(
-                                correction
-                                    .apply(region.clone(), min_width / 2.)?
-                                    .0
-                                    .unsigned_area(),
-                            );
-                            hollow::subtract(&region, void)
+                        let mut solid_area = None;
+                        let section = &if layer.contours.is_empty() {
+                            MultiPolygon::empty()
                         } else {
-                            region
+                            let region = match cut {
+                                Some(m) => m,
+                                None => dimensions.slicing.material(&layer.contours)?,
+                            };
+                            let shell = if let Some(void) = cavity.section(i) {
+                                solid_area = Some(
+                                    correction
+                                        .apply(region.clone(), min_width / 2.)?
+                                        .0
+                                        .unsigned_area(),
+                                );
+                                hollow::subtract(&region, void)
+                            } else {
+                                region
+                            };
+                            correction.apply(shell, min_width / 2.)?.0
                         };
-                        correction.apply(shell, min_width / 2.)?.0
-                    };
-                    let model_area = section.unsigned_area();
-                    let mut base = pad.section(phase)?;
-                    if !base.0.is_empty() {
-                        base = correction.apply(base, min_width / 2.)?.0;
-                        // Connector penetration overlaps the part. Expose that
-                        // area once and charge it to the model, as in SLAPrintSteps.
-                        if !section.0.is_empty() {
-                            base = base.difference(section);
-                        }
-                    }
-                    let pad_area = base.unsigned_area();
-                    let mut supports = tree.section(layer.z)?;
-                    if !supports.0.is_empty() {
-                        supports = correction.apply(supports, min_width / 2.)?.0;
-                        if !section.0.is_empty() {
-                            supports = supports.difference(section);
-                        }
+                        let model_area = section.unsigned_area();
+                        let mut base = pad.section(phase)?;
                         if !base.0.is_empty() {
-                            supports = supports.difference(&base);
+                            base = correction.apply(base, min_width / 2.)?.0;
+                            // Connector penetration overlaps the part. Expose that
+                            // area once and charge it to the model, as in SLAPrintSteps.
+                            if !section.0.is_empty() {
+                                base = base.difference(section);
+                            }
                         }
-                    }
-                    let support_area = supports.unsigned_area();
-                    if mask_layer == Some(i + 1) {
+                        let pad_area = base.unsigned_area();
+                        let mut supports = tree.section(layer.z)?;
                         if !supports.0.is_empty() {
-                            base = base.union(&supports);
+                            supports = correction.apply(supports, min_width / 2.)?.0;
+                            if !section.0.is_empty() {
+                                supports = supports.difference(section);
+                            }
+                            if !base.0.is_empty() {
+                                supports = supports.difference(&base);
+                            }
                         }
-                        mask = Some(if base.0.is_empty() {
-                            screen.draw(section)?
-                        } else if section.0.is_empty() {
-                            screen.draw(&base)?
-                        } else {
-                            screen.draw(&section.union(&base))?
-                        });
-                    }
-                    let areas = (
-                        model_area,
-                        pad_area,
-                        support_area,
-                        (solid_area.unwrap_or(model_area) - model_area).max(0.),
-                    );
-                    previous = Some((layer.contours, correction, state, areas));
-                    areas
+                        let support_area = supports.unsigned_area();
+                        if mask_layer == Some(i + 1) {
+                            if !supports.0.is_empty() {
+                                base = base.union(&supports);
+                            }
+                            mask = Some(if base.0.is_empty() {
+                                screen.draw(section)?
+                            } else if section.0.is_empty() {
+                                screen.draw(&base)?
+                            } else {
+                                screen.draw(&section.union(&base))?
+                            });
+                        }
+                        let areas = (
+                            model_area,
+                            pad_area,
+                            support_area,
+                            (solid_area.unwrap_or(model_area) - model_area).max(0.),
+                        );
+                        previous = Some((layer.contours, correction, state, areas));
+                        areas
+                    };
+                let area = model_area + pad_area + support_area;
+                let fast = area <= volume.x * volume.y * threshold;
+                fast_count += usize::from(fast);
+                let tilt = if fast { tilt_fast } else { tilt_slow };
+                let light = if i < 3 {
+                    initial
+                } else if current > exposure {
+                    current -= delta;
+                    current
+                } else {
+                    exposure
                 };
-            let area = model_area + pad_area + support_area;
-            let fast = area <= volume.x * volume.y * threshold;
-            fast_count += usize::from(fast);
-            let tilt = if fast { tilt_fast } else { tilt_slow };
-            let light = if i < 3 {
-                initial
-            } else if current > exposure {
-                current -= delta;
-                current
-            } else {
-                exposure
-            };
-            let time = light + tilt;
-            total += time;
-            used += model_area * layer.thickness;
-            removed += void_area * layer.thickness;
-            support_used += support_area * layer.thickness;
-            pad_used += pad_area * layer.thickness;
-            layers.push(
+                let time = light + tilt;
+                total += time;
+                used += model_area * layer.thickness;
+                removed += void_area * layer.thickness;
+                support_used += support_area * layer.thickness;
+                pad_used += pad_area * layer.thickness;
+                layers.push(
                 json!({"layer":i+1,"top_mm":layer.top,"height_mm":layer.thickness,
                 "area_mm2":area,"cavity_mm2":void_area,"model_mm2":model_area,"pad_mm2":pad_area,"support_mm2":support_area,"fast":fast,"tilt_s":tilt,"exposure_s":light,"time_s":time}),
             );
-            Ok(())
-        })?;
+                Ok(())
+            },
+        )?;
         if used <= 0. {
             return Err("Nessuna sezione SLA stampabile.".into());
         }

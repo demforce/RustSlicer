@@ -31,7 +31,7 @@ def measure(args, key, relative, command):
                           '--' + key.replace('_', '-'), script],
                          text=True, capture_output=True, timeout=60)
     if run.returncode == 0:
-        layers, _ = validate_gcode(run.stdout, command)
+        layers, _ = validate_gcode(run.stdout, command, run.stderr)
         found = run.stdout.count(command + '\n' + marker)
         if found != layers:
             raise ValueError((key, relative, command, found, layers))

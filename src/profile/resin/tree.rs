@@ -271,7 +271,7 @@ impl Tree {
         let mut previous = None;
         let mut coords = 0;
         let mut i = 0;
-        visit_layers(model, offset, planes, |layer, _| {
+        visit_layers(model, offset, planes, slicing, |layer, _, cut| {
             let index = cavity.index(i);
             let void = cavity.section(i);
             i += 1;
@@ -285,7 +285,10 @@ impl Tree {
             let shape = if layer.contours.is_empty() {
                 MultiPolygon::empty()
             } else {
-                let region = slicing.material(&layer.contours)?;
+                let region = match cut {
+                    Some(m) => m,
+                    None => slicing.material(&layer.contours)?,
+                };
                 if let Some(void) = void {
                     super::hollow::subtract(&region, void)
                 } else {

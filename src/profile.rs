@@ -3,21 +3,20 @@
 use crate::{
     job::{Process, Role, Settings},
     options::set_option,
-    surface::{
-        BridgeFilter, Center, Counterbore, GapTarget, Ironing, Order, Pattern, Plane, Surface,
-        VerticalShell,
-    },
+    surface::{BridgeFilter, Counterbore, GapTarget, Surface},
     travel::{PrintOrder, Retraction},
     walls::WallSettings,
 };
 use serde_json::{Map, Value};
 mod assignments;
+mod deposition;
+pub(crate) use deposition::Deposition;
 mod conflicts;
 pub use conflicts::ConflictChoice;
 pub(crate) mod details;
 pub mod heads;
 pub mod integrations;
-mod legacy;
+pub(crate) mod legacy;
 mod limits;
 pub mod presets;
 pub mod resin;
@@ -48,6 +47,7 @@ pub struct Motion {
     pub adhesion: crate::adhesion::Adhesion,
     pub support: crate::support::Support,
     pub surface: Surface,
+    pub filament_ironing: crate::surface::IroningOverrides,
     pub extra_solid: crate::solid_layers::SolidLayers,
     pub rotations: crate::rotation::Templates,
     pub details: Details,
@@ -99,6 +99,7 @@ impl Default for Motion {
             adhesion: Default::default(),
             support: Default::default(),
             surface: Surface::default(),
+            filament_ironing: Default::default(),
             extra_solid: Default::default(),
             rotations: Default::default(),
             details: Details::default(),
@@ -139,6 +140,35 @@ impl Default for Motion {
     }
 }
 impl Motion {
+    // Legacy square brackets serialize the option, including the percent
+    // sign. A zero width denotes the automatic width in PrintConfig.
+    pub(crate) fn script_width(&self) -> (f64, bool) {
+        self.details
+            .script_line_width
+            .map_or((0., false), |a| (a.value, a.percent))
+    }
+
+    // GCode.cpp get_outer_wall_volumetric_speed uses filament diameter
+    // for percentages and the final fallback, unlike path planning.
+    pub(crate) fn script_outer_flow(&self, height: f64) -> Option<f64> {
+        let width = self
+            .details
+            .script_outer_width
+            .or(self.details.script_line_width)
+            .map_or(self.filament_diameter, |a| {
+                a.resolve(self.filament_diameter)
+            });
+        let height = f64::from(height as f32);
+        let area = (height * crate::job::bead_pitch(f64::from(width as f32), height)) as f32;
+        let speed = if self.details.has_outer_speed {
+            self.speed[0] as f32
+        } else {
+            60.
+        };
+        let limit = self.details.template_max_flow(self.max_flow) as f32;
+        (area > 0. && area.is_finite()).then(|| f64::from((area * speed).min(limit)))
+    }
+
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.filament_vendor.chars().any(char::is_control) {
             return Err("Carattere di controllo in filament_vendor.".into());
@@ -214,6 +244,7 @@ impl Motion {
     }
     pub(crate) fn rate(
         &self,
+        local: &Deposition,
         movement: &crate::job::Move,
         layer: usize,
         height: f64,
@@ -251,7 +282,7 @@ impl Motion {
             | Role::Overhang
             | Role::InternalBridge
             | Role::Ironing => {
-                let bridge = self.surface.bridge;
+                let bridge = local.surface.bridge;
                 let (ratio, mut speed) = match movement.role {
                     Role::Brim => (self.adhesion.flow, self.first_speed.unwrap_or(30.)),
                     Role::Skirt => (
@@ -264,7 +295,7 @@ impl Motion {
                             self.support.speed
                         },
                     ),
-                    Role::SupportIroning => (1., self.surface.speed),
+                    Role::SupportIroning => (1., local.surface.speed),
                     Role::Support | Role::SupportInterface => {
                         let (ratio, speed) = if movement.role == Role::Support {
                             (self.support.flow, self.support.speed)
@@ -283,7 +314,7 @@ impl Motion {
                         };
                         (
                             if self.other_ratios {
-                                ratio * if first { self.first_flow } else { 1. }
+                                ratio * if first { local.first_flow } else { 1. }
                             } else {
                                 1.
                             },
@@ -295,13 +326,26 @@ impl Motion {
                         )
                     }
                     Role::InternalBridge => (bridge.flow, bridge.speed.resolve(bridge.base_speed)),
-                    Role::Ironing => (self.surface.flow / 100., self.surface.speed),
+                    Role::Ironing => {
+                        let mut ratio = local.surface.flow / 100.;
+                        if first && self.other_ratios {
+                            ratio *= local.first_flow;
+                        }
+                        let speed = if first || layer == self.support.raft_layers as usize {
+                            self.first_infill
+                                .or(self.first_speed)
+                                .unwrap_or(local.surface.speed)
+                        } else {
+                            local.surface.speed
+                        };
+                        (ratio, speed)
+                    }
                     Role::Overhang if self.other_ratios => {
-                        (self.surface.external.wall_flow, bridge.base_speed)
+                        (local.surface.external.wall_flow, bridge.base_speed)
                     }
                     _ => (1., bridge.base_speed),
                 };
-                let flow = area * self.flow * self.filament_flow * ratio;
+                let flow = area * local.flow * self.filament_flow * ratio;
                 if speed == 0. && movement.role == Role::InternalBridge {
                     speed = self.volumetric.limit(height, movement.width, self.max_flow) / flow;
                 }
@@ -320,47 +364,48 @@ impl Motion {
             Role::Bottom => 6,
             Role::Travel | Role::Wipe => return (0., self.travel),
         };
-        let mut speed = self.speed[index];
+        let mut speed = local.speed[index];
         // Small loop speed is an explicit override in Orca. It takes
         // precedence over the scarf cap but still respects flow limits.
         if movement.small_perimeter {
-            speed = if self.small_perimeter_speed.value == 0. {
-                self.speed[0] * 0.5
+            speed = if local.small_perimeter_speed.value == 0. {
+                local.speed[0] * 0.5
             } else {
-                self.small_perimeter_speed.resolve(self.speed[0])
+                local.small_perimeter_speed.resolve(local.speed[0])
             };
         } else if let Some(cap) = scarf_speed {
             speed = speed.min(cap.resolve(speed));
         }
         let mut local_limit = f64::INFINITY;
-        if movement.curled_speed == 0 && movement.bridge_edge && self.surface.external.slowdown {
-            local_limit = self.surface.bridge.base_speed;
+        if movement.curled_speed == 0 && movement.bridge_edge && local.surface.external.slowdown {
+            local_limit = local.surface.bridge.base_speed;
         }
-        if movement.curled_speed == 0 && movement.overhang > 0 && self.surface.external.slowdown {
-            let cap = self.surface.external.speeds[usize::from(movement.overhang - 1)]
-                .resolve(self.speed[0]);
+        if movement.curled_speed == 0 && movement.overhang > 0 && local.surface.external.slowdown {
+            let cap = local.surface.external.speeds[usize::from(movement.overhang - 1)]
+                .resolve(local.speed[0]);
             if cap > 0. {
                 local_limit = local_limit.min(cap);
             }
         }
         let ratio = if self.other_ratios || index >= 5 {
-            self.ratios[index]
+            local.ratios[index]
         } else {
             1.
         };
         if !self.rates.resonance || movement.role != Role::OuterWall {
             speed = speed.min(local_limit);
         }
-        let mut flow = area * self.flow * self.filament_flow * ratio;
+        let mut flow = area * local.flow * self.filament_flow * ratio;
         if first {
-            speed = if index >= 3 {
+            // Orca treats gap paths as infill for first-layer speed.
+            speed = if index >= 2 {
                 self.first_infill.or(self.first_speed)
             } else {
                 self.first_speed
             }
             .unwrap_or(speed);
             if self.other_ratios {
-                flow *= self.first_flow;
+                flow *= local.first_flow;
             }
         }
 
@@ -371,9 +416,9 @@ impl Motion {
         if self.rates.resonance && movement.role == Role::OuterWall {
             if movement.partial_support && !first {
                 let reference = if self.max_flow > 0. {
-                    self.speed[0].min(self.max_flow / flow)
+                    local.speed[0].min(self.max_flow / flow)
                 } else {
-                    self.speed[0]
+                    local.speed[0]
                 };
                 local_limit = local_limit.min(reference);
             }
@@ -491,6 +536,7 @@ impl Profile {
     ) -> Result<(Motion, Vec<String>), String> {
         let (mut s, mut p, mut w) = (*settings, *process, *options);
         let mut motion = Motion::default();
+        let mut filament = crate::surface::IroningValues::default();
         motion.details.tool = tool;
         let (mut mode, mut shared, mut nozzle) = ("shared", String::new(), String::new());
         let mut inactive = Vec::new();
@@ -546,7 +592,22 @@ impl Profile {
                     ))
                     && let Some(array) = value.as_array()
                 {
-                    let [single] = array.as_slice() else {
+                    // A second comment-only slot (iQ TiQ8) has no tool
+                    // commands. Use slot zero without joining the strings.
+                    let slots = match array.as_slice() {
+                        [_, extra]
+                            if matches!(
+                                key.as_str(),
+                                "filament_start_gcode" | "filament_end_gcode"
+                            ) && extra
+                                .as_str()
+                                .is_some_and(|s| s.trim() == "; Filament gcode") =>
+                        {
+                            &array[..1]
+                        }
+                        other => other,
+                    };
+                    let [single] = slots else {
                         if key == "filament_change_extrusion_role_gcode" {
                             return Err(format!("{key}: serve un solo estrusore."));
                         }
@@ -631,8 +692,25 @@ impl Profile {
                 ("draft_shield", "limited") => "disabled",
                 _ => v,
             };
+            if key != "extra_solid_infills"
+                && crate::mesh::LayerRange::INFILL_OPTIONS.contains(&key.as_str())
+            {
+                crate::options::set_infill(&mut p, &mut motion.surface, w.nozzle, key, v)?;
+                continue;
+            }
+            if crate::mesh::LayerRange::SURFACE_OPTIONS.contains(&key.as_str()) {
+                motion.surface.set_face(key, v)?;
+                continue;
+            }
             if Retraction::supports(key) {
                 motion.retraction.set(key, v)?;
+                if matches!(
+                    key.as_str(),
+                    "retraction_length" | "filament_retraction_length"
+                ) && !matches!(v, "nil" | "null")
+                {
+                    motion.layer_changes.has_retraction_length = true;
+                }
                 continue;
             }
             let parse = || {
@@ -659,6 +737,16 @@ impl Profile {
                 continue;
             }
             let invalid = || format!("Valore non valido per {key}: {v}");
+            if key.starts_with("filament_ironing_")
+                && crate::mesh::LayerRange::MOTION_OPTIONS.contains(&key.as_str())
+            {
+                filament.set(key, v)?;
+                continue;
+            }
+            if crate::mesh::LayerRange::MOTION_OPTIONS.contains(&key.as_str()) {
+                motion.set_deposition(&mut w, key, v)?;
+                continue;
+            }
             if crate::bed::Probing::KEYS.contains(&key.as_str()) {
                 motion.probing.set(key, v)?;
                 continue;
@@ -762,7 +850,6 @@ impl Profile {
                     }
                 }
                 "filament_adaptive_volumetric_speed"
-                | "small_area_infill_flow_compensation"
                 | "enable_pressure_advance"
                 | "adaptive_pressure_advance"
                 | "adaptive_pressure_advance_overhangs"
@@ -776,15 +863,13 @@ impl Profile {
                 | "gcode_add_line_number"
                 | "gcode_comments"
                 | "make_overhang_printable"
-                | "hole_to_polyhole"
                 | "belt_printer"
                 | "enable_belt_purge_tower"
                 | "belt_purge_tower_object"
                 | "belt_printer_infinite_y"
                 | "belt_frame_tilt_decouple"
                 | "interlocking_beam"
-                | "interface_shells"
-                | "hole_to_polyhole_twisted" => {
+                | "interface_shells" => {
                     let flag = match v {
                         "0" | "false" => false,
                         "1" | "true" => true,
@@ -799,7 +884,6 @@ impl Profile {
                         "interlocking_beam" => motion.color.beams = flag,
                         "interface_shells" => motion.color.shells = flag,
                         "filament_adaptive_volumetric_speed" => motion.volumetric.adaptive = flag,
-                        "small_area_infill_flow_compensation" => motion.small_area.enabled = flag,
                         "enable_pressure_advance" => motion.pressure.enabled = flag,
                         "adaptive_pressure_advance" => motion.pressure.adaptive = flag,
                         "adaptive_pressure_advance_overhangs" => motion.pressure.within = flag,
@@ -812,13 +896,11 @@ impl Profile {
                         "exclude_object" => motion.gcode.exclude_object = flag,
                         "gcode_add_line_number" => motion.gcode.line_numbers = flag,
                         "gcode_comments" => motion.gcode.comments = flag,
-                        "make_overhang_printable" => motion.dimensions.overhang.enabled = flag,
-                        "hole_to_polyhole" => motion.dimensions.polyholes.enabled = flag,
-                        _ => motion.dimensions.polyholes.twist = flag,
+                        _ => motion.dimensions.overhang.enabled = flag,
                     }
                 }
-                "hole_to_polyhole_max_edges" => {
-                    motion.dimensions.polyholes.max_edges = v.parse().map_err(|_| invalid())?
+                k if crate::mesh::LayerRange::HOLE_OPTIONS.contains(&k) => {
+                    motion.dimensions.polyholes.set(k, v)?;
                 }
                 "slicing_mode" => {
                     use crate::slicing::SlicingMode;
@@ -873,8 +955,6 @@ impl Profile {
                 | "skirt_type" => motion.adhesion.set(key, v)?,
                 "build_plate_tilt_x"
                 | "build_plate_tilt_y"
-                | "small_support_perimeter_threshold"
-                | "small_support_perimeter_speed"
                 | "bridge_no_support"
                 | "max_bridge_length"
                 | "enforce_support_layers"
@@ -907,127 +987,10 @@ impl Profile {
                         _ => return Err(invalid()),
                     };
                 }
-                "bridge_speed" => motion.surface.bridge.base_speed = parse()?,
                 "counterbore_hole_bridging" => {
-                    motion.surface.external.counterbore = match v {
-                        "none" => Counterbore::None,
-                        "partiallybridge" => Counterbore::Partial,
-                        "sacrificiallayer" => Counterbore::Sacrificial,
-                        _ => return Err(invalid()),
-                    }
+                    motion.surface.external.counterbore = Counterbore::parse(v)?
                 }
-                "bridge_angle" => motion.surface.external.angle = parse()?,
-                "bridge_density" => {
-                    motion.surface.external.density = v
-                        .strip_suffix('%')
-                        .unwrap_or(v)
-                        .parse()
-                        .map_err(|_| invalid())?
-                }
-                "bridge_flow" => motion.surface.external.flow = parse()?,
-                "overhang_flow_ratio" => motion.surface.external.wall_flow = parse()?,
-                "overhang_1_4_speed" | "overhang_2_4_speed" | "overhang_3_4_speed"
-                | "overhang_4_4_speed" => {
-                    let i = match key.as_str() {
-                        "overhang_1_4_speed" => 0,
-                        "overhang_2_4_speed" => 1,
-                        "overhang_3_4_speed" => 2,
-                        _ => 3,
-                    };
-                    motion.surface.external.speeds[i] = crate::scarf::Amount {
-                        value: v
-                            .strip_suffix('%')
-                            .unwrap_or(v)
-                            .parse()
-                            .map_err(|_| invalid())?,
-                        percent: v.ends_with('%'),
-                    };
-                }
-                "internal_bridge_speed"
-                | "skin_infill_line_width"
-                | "skeleton_infill_line_width"
-                | "infill_anchor"
-                | "infill_anchor_max"
-                | "infill_combination_max_layer_height"
-                | "hole_to_polyhole_threshold" => {
-                    let amount = crate::scarf::Amount {
-                        value: v
-                            .strip_suffix('%')
-                            .unwrap_or(v)
-                            .parse()
-                            .map_err(|_| invalid())?,
-                        percent: v.ends_with('%'),
-                    };
-                    if key == "skin_infill_line_width" {
-                        motion.surface.zag.skin.width = amount;
-                    } else if key == "skeleton_infill_line_width" {
-                        motion.surface.zag.skeleton.width = amount;
-                    } else if key == "hole_to_polyhole_threshold" {
-                        motion.dimensions.polyholes.threshold = amount;
-                    } else if key == "infill_combination_max_layer_height" {
-                        motion.surface.combine_height = amount;
-                    } else if key == "infill_anchor" {
-                        motion.surface.anchor = amount;
-                    } else if key == "infill_anchor_max" {
-                        motion.surface.anchor_max = amount;
-                    } else {
-                        motion.surface.bridge.speed = amount;
-                    }
-                }
-                "lateral_lattice_angle_1" => motion.surface.lateral_lattice_angles[0] = parse()?,
-                "lateral_lattice_angle_2" => motion.surface.lateral_lattice_angles[1] = parse()?,
-                "infill_shift_step" => motion.surface.zag.shift = parse()?,
-                "skin_infill_depth" => motion.surface.zag.skin_depth = parse()?,
-                "infill_lock_depth" => motion.surface.zag.lock_depth = parse()?,
-                "skin_infill_density" | "skeleton_infill_density" => {
-                    let density = v
-                        .strip_suffix('%')
-                        .unwrap_or(v)
-                        .parse()
-                        .map_err(|_| invalid())?;
-                    if key == "skin_infill_density" {
-                        motion.surface.zag.skin.density = density;
-                    } else {
-                        motion.surface.zag.skeleton.density = density;
-                    }
-                }
-                "adaptive_infill_mode" => {
-                    use crate::surface::DensityMode::*;
-                    motion.surface.adaptive.mode = match v {
-                        "disabled" => Disabled,
-                        "distance_warp" => DistanceWarp,
-                        "smooth_blend" => SmoothBlend,
-                        "stepped_shells" => SteppedShells,
-                        "lobes" => Lobes,
-                        "normal_z" => NormalZ,
-                        "normal_y" => NormalY,
-                        "normal_x" => NormalX,
-                        _ => return Err(invalid()),
-                    };
-                }
-                "adaptive_infill_gradient" => {
-                    use crate::surface::Gradient::*;
-                    motion.surface.adaptive.gradient = match v {
-                        "linear" => Linear,
-                        "quadratic" => Quadratic,
-                        "exponential" => Exponential,
-                        _ => return Err(invalid()),
-                    };
-                }
-                "adaptive_infill_interior_density" => {
-                    motion.surface.adaptive.interior = v
-                        .strip_suffix('%')
-                        .unwrap_or(v)
-                        .parse()
-                        .map_err(|_| invalid())?;
-                }
-                "lightning_overhang_angle" => motion.surface.lightning.overhang = parse()?,
-                "lightning_prune_angle" => motion.surface.lightning.prune = parse()?,
-                "lightning_straightening_angle" => {
-                    motion.surface.lightning.straightening = parse()?
-                }
-                "infill_overhang_angle" => motion.surface.infill_overhang_angle = parse()?,
-                "internal_bridge_angle" => motion.surface.bridge.angle = parse()?,
+
                 "internal_bridge_density" => {
                     motion.surface.bridge.density = v
                         .strip_suffix('%')
@@ -1035,7 +998,6 @@ impl Profile {
                         .parse()
                         .map_err(|_| invalid())?
                 }
-                "internal_bridge_flow" => motion.surface.bridge.flow = parse()?,
                 "min_resonance_avoidance_speed" => motion.rates.min = parse()?,
                 "max_resonance_avoidance_speed" => motion.rates.max = parse()?,
                 "max_volumetric_extrusion_rate_slope" => motion.rates.slope = parse()?,
@@ -1049,20 +1011,11 @@ impl Profile {
                 | "resonance_avoidance"
                 | "extrusion_rate_smoothing_external_perimeter_only"
                 | "thick_bridges"
-                | "detect_overhang_wall"
                 | "extra_perimeters_on_overhangs"
-                | "enable_overhang_speed"
-                | "slowdown_for_curled_perimeters"
                 | "set_other_flow_ratios"
                 | "thick_internal_bridges"
-                | "relative_bridge_angle"
                 | "calib_flowrate_topinfill_special_order"
-                | "symmetric_infill_y_axis"
-                | "infill_complete_top"
-                | "gyroid_optimized"
                 | "align_infill_direction_to_model"
-                | "separated_infills"
-                | "infill_combination"
                 | "detect_narrow_internal_solid_infill" => {
                     let flag = match v {
                         "true" | "1" => true,
@@ -1073,12 +1026,7 @@ impl Profile {
                         "calib_flowrate_topinfill_special_order" => {
                             motion.surface.calibration_order = flag
                         }
-                        "symmetric_infill_y_axis" => motion.surface.zag.mirror = flag,
-                        "infill_complete_top" => motion.surface.infill_complete_top = flag,
-                        "gyroid_optimized" => motion.surface.gyroid_optimized = flag,
                         "align_infill_direction_to_model" => motion.surface.align_to_model = flag,
-                        "separated_infills" => motion.surface.separated_infills = flag,
-                        "infill_combination" => motion.surface.combine = flag,
                         "detect_narrow_internal_solid_infill" => {
                             motion.surface.detect_narrow = flag
                         }
@@ -1092,113 +1040,12 @@ impl Profile {
                             motion.rates.external_only = flag
                         }
                         "thick_bridges" => motion.surface.external.thick = flag,
-                        "detect_overhang_wall" => motion.surface.external.detect_walls = flag,
                         "extra_perimeters_on_overhangs" => {
                             motion.surface.external.extra_perimeters = flag
                         }
-                        "enable_overhang_speed" => motion.surface.external.slowdown = flag,
-                        "slowdown_for_curled_perimeters" => motion.surface.external.curled = flag,
                         "set_other_flow_ratios" => motion.other_ratios = flag,
-                        _ => motion.surface.bridge.relative = flag,
+                        _ => unreachable!(),
                     }
-                }
-                "small_perimeter_threshold" => w.small_perimeter_threshold = parse()?,
-                "small_perimeter_speed" => {
-                    motion.small_perimeter_speed = crate::scarf::Amount {
-                        value: v.trim_end_matches('%').parse().map_err(|_| invalid())?,
-                        percent: v.ends_with('%'),
-                    }
-                }
-                "top_surface_pattern"
-                | "bottom_surface_pattern"
-                | "internal_solid_infill_pattern" => {
-                    let pattern = match v {
-                        "rectilinear" => Pattern::Rectilinear,
-                        "alignedrectilinear" => Pattern::Aligned,
-                        "monotonic" => Pattern::Monotonic,
-                        "monotonicline" => Pattern::MonotonicLine,
-                        "concentric" => Pattern::Concentric,
-                        _ => Pattern::Plane(Plane::parse(v).ok_or_else(invalid)?),
-                    };
-                    match key.as_str() {
-                        "top_surface_pattern" => motion.surface.top.pattern = pattern,
-                        "bottom_surface_pattern" => motion.surface.bottom.pattern = pattern,
-                        _ => motion.surface.internal = pattern,
-                    }
-                }
-                "center_of_surface_pattern" => {
-                    motion.surface.center = match v {
-                        "each_surface" => Center::Surface,
-                        "each_model" => Center::Model,
-                        "each_assembly" => Center::Assembly,
-                        _ => return Err(invalid()),
-                    };
-                }
-                "top_surface_fill_order" | "bottom_surface_fill_order" => {
-                    let order = match v {
-                        "default" => Order::Default,
-                        "inward" => Order::Inward,
-                        "outward" => Order::Outward,
-                        _ => return Err(invalid()),
-                    };
-                    if key == "top_surface_fill_order" {
-                        motion.surface.top.order = order;
-                    } else {
-                        motion.surface.bottom.order = order;
-                    }
-                }
-                "top_surface_density"
-                | "bottom_surface_density"
-                | "infill_wall_overlap"
-                | "top_bottom_infill_wall_overlap" => {
-                    let value = v
-                        .strip_suffix('%')
-                        .unwrap_or(v)
-                        .parse()
-                        .map_err(|_| invalid())?;
-                    match key.as_str() {
-                        "top_surface_density" => motion.surface.top.density = value,
-                        "bottom_surface_density" => motion.surface.bottom.density = value,
-                        "infill_wall_overlap" => motion.surface.overlap = value,
-                        _ => motion.surface.face_overlap = value,
-                    }
-                }
-                "top_surface_expansion" => motion.surface.top_expansion = parse()?,
-                "top_surface_expansion_margin" => motion.surface.expansion_margin = parse()?,
-                "top_surface_expansion_direction" => {
-                    motion.surface.expansion_direction = match v {
-                        "inward_and_outward" => Order::Default,
-                        "inward" => Order::Inward,
-                        "outward" => Order::Outward,
-                        _ => return Err(invalid()),
-                    };
-                }
-                "ensure_vertical_shell_thickness" => {
-                    motion.surface.vertical_shell = match v {
-                        "none" => VerticalShell::None,
-                        "ensure_critical_only" => VerticalShell::Critical,
-                        "ensure_moderate" | "0" => VerticalShell::Moderate,
-                        "ensure_all" | "1" => VerticalShell::All,
-                        _ => return Err(invalid()),
-                    };
-                }
-                "top_shell_thickness" => motion.surface.top.thickness = parse()?,
-                "bottom_shell_thickness" => motion.surface.bottom.thickness = parse()?,
-                "sparse_infill_smooth_factor" => {
-                    motion.surface.smooth_factor = v
-                        .strip_suffix('%')
-                        .unwrap_or(v)
-                        .parse()
-                        .map_err(|_| invalid())?
-                }
-                "fill_multiline" => motion.surface.multiline = v.parse().map_err(|_| invalid())?,
-                "minimum_sparse_infill_area" => motion.surface.min_sparse_area = parse()?,
-                "top_surface_speed" => motion.speed[5] = parse()?,
-                "top_solid_infill_flow_ratio" => motion.ratios[5] = parse()?,
-                "bottom_solid_infill_flow_ratio" => motion.ratios[6] = parse()?,
-                "bottom_layer_direction" => {
-                    let a = parse()?;
-                    motion.surface.bottom_angle = (a >= 0.).then_some(a);
                 }
                 "gap_fill_target" => {
                     motion.surface.gap_target = match v {
@@ -1217,41 +1064,6 @@ impl Profile {
                 }
                 "solid_infill_rotate_template" => {
                     motion.rotations.solid = v.parse().map_err(|e: String| format!("{key}: {e}"))?
-                }
-                "solid_infill_direction" => motion.surface.solid_angle = Some(parse()?),
-                "top_layer_direction" => {
-                    let a = parse()?;
-                    motion.surface.top_angle = (a >= 0.).then_some(a);
-                }
-                "ironing_type" => {
-                    motion.surface.ironing = match v {
-                        "no ironing" => Ironing::Off,
-                        "top" => Ironing::Top,
-                        "topmost" => Ironing::Topmost,
-                        "solid" => Ironing::Solid,
-                        _ => return Err(invalid()),
-                    }
-                }
-                "ironing_pattern" => {
-                    motion.surface.concentric = match v {
-                        "rectilinear" => false,
-                        "concentric" => true,
-                        _ => return Err(invalid()),
-                    }
-                }
-                "ironing_flow" | "filament_ironing_flow" => {
-                    motion.surface.flow = v.trim_end_matches('%').parse().map_err(|_| invalid())?
-                }
-                "ironing_speed" | "filament_ironing_speed" => motion.surface.speed = parse()?,
-                "ironing_spacing" | "filament_ironing_spacing" => motion.surface.spacing = parse()?,
-                "ironing_inset" | "filament_ironing_inset" => motion.surface.inset = parse()?,
-                "ironing_angle" => motion.surface.angle = parse()?.max(0.),
-                "ironing_angle_fixed" => {
-                    motion.surface.fixed = match v {
-                        "0" | "false" => false,
-                        "1" | "true" => true,
-                        _ => return Err(invalid()),
-                    }
                 }
                 "precise_z_height" => {
                     motion.heights.precise = Some(match v {
@@ -1278,35 +1090,31 @@ impl Profile {
                 "initial_layer_line_width"
                 | "line_width"
                 | "outer_wall_line_width"
-                | "sparse_infill_line_width"
-                | "bridge_line_width"
                 | "support_line_width"
-                | "internal_solid_infill_line_width"
-                | "top_surface_line_width"
                 | "inner_wall_line_width" => {
-                    let width = if let Some(percent) = v.strip_suffix('%') {
-                        percent
-                            .parse::<f64>()
-                            .map_err(|_| format!("{key}: percentuale non valida"))?
-                            * w.nozzle
-                            / 100.
-                    } else {
-                        parse()?
+                    let amount = crate::scarf::Amount {
+                        value: if let Some(percent) = v.strip_suffix('%') {
+                            percent
+                                .parse::<f64>()
+                                .map_err(|_| format!("{key}: percentuale non valida"))?
+                        } else {
+                            parse()?
+                        },
+                        percent: v.ends_with('%'),
                     };
+                    let width = amount.resolve(w.nozzle);
+                    let script_width = (amount.value != 0.).then_some(amount);
                     let override_width = (width != 0.).then_some(width);
                     match key.as_str() {
-                        "line_width" => s.width = override_width.unwrap_or(w.nozzle),
+                        "line_width" => {
+                            motion.details.script_line_width = script_width;
+                            s.width = override_width.unwrap_or(w.nozzle);
+                        }
                         "support_line_width" => motion.support.width = override_width,
-                        "bridge_line_width" => {
-                            motion.surface.bridge.width = override_width;
-                            motion.surface.bridge.inherit_width = width == 0.;
+                        "outer_wall_line_width" => {
+                            motion.details.script_outer_width = script_width;
+                            w.outer_width = override_width;
                         }
-                        "sparse_infill_line_width" => motion.surface.sparse_width = override_width,
-                        "internal_solid_infill_line_width" => {
-                            motion.surface.internal_width = override_width
-                        }
-                        "top_surface_line_width" => motion.surface.top_width = override_width,
-                        "outer_wall_line_width" => w.outer_width = override_width,
                         "inner_wall_line_width" => w.inner_width = override_width,
                         _ => motion.first_width = override_width,
                     }
@@ -1373,22 +1181,12 @@ impl Profile {
                 "travel_speed_z" => motion.travel_z = parse()?,
                 "initial_layer_speed" => motion.first_speed = Some(parse()?),
                 "initial_layer_infill_speed" => motion.first_infill = Some(parse()?),
-                "first_layer_flow_ratio" => motion.first_flow = parse()?,
                 "filament_flow_ratio" => motion.filament_flow = parse()?,
-                "print_flow_ratio" => motion.flow = parse()?,
-                "outer_wall_speed" => motion.speed[0] = parse()?,
-                "inner_wall_speed" => motion.speed[1] = parse()?,
-                "gap_infill_speed" if parse()? == 0. => w.gap_fill = false,
-                "gap_infill_speed" => motion.speed[2] = parse()?,
-                "sparse_infill_speed" => motion.speed[3] = parse()?,
-                "internal_solid_infill_speed" => motion.speed[4] = parse()?,
-                "outer_wall_flow_ratio" => motion.ratios[0] = parse()?,
-                "inner_wall_flow_ratio" => motion.ratios[1] = parse()?,
-                "sparse_infill_flow_ratio" => motion.ratios[3] = parse()?,
-                "internal_solid_infill_flow_ratio" => motion.ratios[4] = parse()?,
                 _ => set_option(&mut s, &mut p, &mut w, key, v)?,
             }
         }
+        motion.filament_ironing = filament.flags();
+        motion.details.ironing_process = filament.exchange(&mut motion.surface);
         if let Some(value) = self.0.get("extruder_printable_area") {
             motion.bed.set_reach(value, s.volume)?;
         }

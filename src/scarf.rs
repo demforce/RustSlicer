@@ -5,7 +5,7 @@ use crate::{
     medial::{Track, length, mix},
     slice::Point2,
 };
-use geo::{Intersects, MultiPolygon, Point};
+use geo::{Distance, Euclidean, Intersects, Line, MultiPolygon, Point};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -132,13 +132,17 @@ impl Scarf {
     }
     pub(crate) fn segments(
         self,
-        path: &Track,
+        path: &mut Track,
         height: f64,
         gap: f64,
         inner: bool,
         mut emit: impl FnMut(Point2, Point2, f64, Option<Slope>) -> Result<(), String>,
     ) -> Result<(), String> {
-        let span = self.span(path);
+        let nominal = self.span(path);
+        // Keep the requested step even if a nearby corner moves the end.
+        let max_step = (nominal / f64::from(self.steps)).max(4e-6);
+        trim_seam(path, gap);
+        let (span, skip) = slope_end(path, nominal, max_step);
         let front = if inner && gap > 0. {
             0.4 * span
         } else {
@@ -146,9 +150,6 @@ impl Scarf {
         };
         let tail = span - 2. * gap;
         let initial = (self.start.resolve(height) / height).min(0.99);
-        // Avoid subdividing below the XY resolution. Otherwise a very
-        // short scarf with many steps can drop both passes entirely.
-        let max_step = (span / f64::from(self.steps)).max(4e-6);
         for finish in [false, true] {
             let (lo, hi) = if finish { (0., tail) } else { (front, span) };
             let ratio = |d: f64| {
@@ -160,7 +161,8 @@ impl Scarf {
                 }
             };
             let mut start = 0.;
-            for (p, &width) in path.points.windows(2).zip(&path.widths) {
+            let mut flat_start = None;
+            for (i, (p, &width)) in path.points.windows(2).zip(&path.widths).enumerate() {
                 let len = length(p[0], p[1]);
                 if len < 1e-9 {
                     continue;
@@ -190,7 +192,12 @@ impl Scarf {
                     }
                 }
                 if !finish && end > span + 1e-6 {
-                    emit(at(start.max(span)), p[1], width, None)?;
+                    let from = flat_start.take().unwrap_or_else(|| at(start.max(span)));
+                    if skip == Some(i) {
+                        flat_start = Some(from);
+                    } else {
+                        emit(from, p[1], width, None)?;
+                    }
                 }
                 if finish && end >= hi {
                     break;
@@ -200,6 +207,68 @@ impl Scarf {
         }
         Ok(())
     }
+}
+
+const SEAM_TOLERANCE: f64 = 0.05;
+
+// Short segments adjacent to the seam cause abrupt speed changes on both
+// passes. Keep the actual seam point and the width of the surviving edge.
+fn trim_seam(path: &mut Track, gap: f64) {
+    let seam = path.points[0];
+    let last = path.widths.len();
+    let mut lo = 0;
+    let mut hi = last;
+    while hi - lo > 3 && length(seam, path.points[lo + 1]) < SEAM_TOLERANCE {
+        lo += 1;
+    }
+    while hi - lo > 3 && length(seam, path.points[hi - 1]) < SEAM_TOLERANCE {
+        hi -= 1;
+    }
+    if lo != 0 || hi != last {
+        // Do not turn a printable tiny loop into a ramp shorter than its cuts.
+        let remaining = length(seam, path.points[lo + 1])
+            + length(seam, path.points[hi - 1])
+            + path.points[lo + 1..hi]
+                .windows(2)
+                .map(|p| length(p[0], p[1]))
+                .sum::<f64>();
+        if remaining <= 2. * gap + 1e-5 {
+            return;
+        }
+        path.points.copy_within(lo..=hi, 0);
+        path.widths.copy_within(lo..hi, 0);
+        path.points.truncate(hi - lo + 1);
+        path.widths.truncate(hi - lo);
+        path.points[0] = seam;
+        path.points[hi - lo] = seam;
+    }
+}
+
+// Return the ramp length and an optional edge whose short flat remainder
+// can be joined to the next edge. Never bridge a change of bead width.
+fn slope_end(path: &Track, nominal: f64, step: f64) -> (f64, Option<usize>) {
+    let limit = (step * 0.5).min(1.);
+    let mut start = 0.;
+    for (i, p) in path.points.windows(2).enumerate() {
+        let len = length(p[0], p[1]);
+        let end = start + len;
+        if end >= nominal {
+            let stub = end - nominal;
+            if stub >= limit || stub <= 1e-6 {
+                return (nominal, None);
+            }
+            if path.widths.get(i + 1) == Some(&path.widths[i]) {
+                let ramp_end = mix(p[0], p[1], (nominal - start) / len);
+                let chord = Line::new(ramp_end, path.points[i + 2]);
+                if Euclidean.distance(&Point::from(p[1]), &chord) <= SEAM_TOLERANCE {
+                    return (nominal, Some(i));
+                }
+            }
+            return (end, None);
+        }
+        start = end;
+    }
+    (start, None)
 }
 
 // Measure corners over at least one nozzle diameter of path on either side.
@@ -232,6 +301,58 @@ fn smooth(path: &Track, arm: f64, angle: u8) -> bool {
 mod tests {
     use super::*;
     use geo::Rect;
+
+    #[test]
+    fn scarf_end_follows_a_corner_but_skips_a_shallow_vertex() {
+        let mut path = Track::uniform(
+            vec![[0., 0.], [6.4, 0.], [6.4, 4.], [0., 4.], [0., 0.]],
+            0.4,
+        );
+        assert_eq!(slope_end(&path, 6., 1.), (6.4, None));
+        assert_eq!(slope_end(&path, 6., 0.75), (6., None));
+        assert_eq!(slope_end(&path, 5., 4.), (5., None));
+        path.points[2] = [8., 0.1];
+        assert_eq!(slope_end(&path, 6., 1.), (6., Some(0)));
+        let mut flat = Vec::new();
+        let scarf = Scarf {
+            length: 6.,
+            steps: 6,
+            ..Scarf::default()
+        };
+        scarf
+            .segments(&mut path, 0.2, 0.04, false, |a, b, _, s| {
+                if s.is_none() {
+                    flat.push((a, b));
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(flat[0], ([6., 0.], [8., 0.1]));
+        path.widths[1] = 0.5;
+        assert_eq!(slope_end(&path, 6., 1.), (6.4, None));
+    }
+
+    #[test]
+    fn trimming_preserves_seam_and_widths_of_surviving_segments() {
+        let mut path = Track {
+            points: vec![
+                [0., 0.],
+                [0.02, 0.],
+                [2., 0.],
+                [2., 2.],
+                [0., 2.],
+                [0., 0.01],
+                [0., 0.],
+            ],
+            widths: vec![0.3, 0.4, 0.5, 0.6, 0.7, 0.8],
+        };
+        trim_seam(&mut path, 0.04);
+        assert_eq!(path.widths, vec![0.4, 0.5, 0.6, 0.7]);
+        assert_eq!(
+            path.points,
+            vec![[0., 0.], [2., 0.], [2., 2.], [0., 2.], [0., 0.]]
+        );
+    }
 
     #[test]
     fn conditional_scarf_requires_support_at_the_seam() {

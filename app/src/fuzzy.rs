@@ -28,6 +28,7 @@ pub fn controls(u: &mut ui::Ui, f: &mut Fuzzy, generator: Generator) {
             &mut f.scope,
             &[
                 (Scope::Off, "Disattivata"),
+                (Scope::Painted, "Solo zone dipinte"),
                 (Scope::External, "Solo contorno"),
                 (Scope::Hole, "Solo fori"),
                 (Scope::All, "Contorno e fori"),

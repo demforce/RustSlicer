@@ -7,6 +7,7 @@ pub enum Brim {
     Inner,
     Both,
     Ears,
+    Painted,
     Leading,
 }
 
@@ -99,6 +100,7 @@ impl Adhesion {
                     "inner_only" => Brim::Inner,
                     "outer_and_inner" => Brim::Both,
                     "brim_ears" => Brim::Ears,
+                    "painted" => Brim::Painted,
                     "auto_brim" => Brim::Auto,
                     _ => return Err(invalid()),
                 }

@@ -301,6 +301,20 @@ fn protect_thin_walls(
         let mut offsets: Vec<_> = (0..n)
             .map(|i| samples[i].2.min(samples[(i + n - 1) % n].2))
             .collect();
+        // The narrow end of a taper can reach the protected width
+        // between two sample centers. Evaluate the distance at the
+        // vertex itself before smoothing, as in contour_distance2.
+        if let Some(width) = walls::flank_width(p) {
+            for (i, offset) in offsets.iter_mut().enumerate() {
+                let (point, normal, _) = samples[i];
+                if normal == samples[(i + n - 1) % n].1
+                    && let Some(chord) = width(point, normal)
+                {
+                    *offset = (0.5 * (chord - min_width)).clamp(0., amount);
+                    uniform &= *offset >= amount - 1e-7;
+                }
+            }
+        }
         if offsets.iter().any(|d| *d < amount) {
             let mut next = offsets.clone();
             for _ in 0..3 {

@@ -5,6 +5,30 @@ use crate::{
     scarf::Amount,
 };
 
+/// Geometry belongs to the printed loop, even if the speed is inherited
+/// from the next region. Keep these values through path reordering.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(crate) struct WallWipe {
+    pub entry: bool,
+    pub exit: bool,
+    pub inward: Option<Amount>,
+    pub inner_first: bool,
+    pub loops: Option<u8>,
+}
+
+impl WallWipe {
+    pub fn new(w: &crate::walls::WallSettings, loops: Option<u8>) -> Self {
+        Self {
+            entry: w.wipe_before_external_loop,
+            exit: w.wipe_on_loops,
+            inward: (w.wipe_inward && w.wipe_inward_distance.value > 0.)
+                .then_some(w.wipe_inward_distance),
+            inner_first: w.sequence == crate::walls::Sequence::InnerOuter,
+            loops,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Wipe {
     pub enabled: bool,
@@ -37,7 +61,7 @@ impl Wipe {
         self.enabled && self.distance > 1e-6
     }
 
-    pub(super) fn validate(self) -> Result<(), String> {
+    pub(crate) fn validate(self) -> Result<(), String> {
         if !self.distance.is_finite()
             || self.distance < 0.
             || !(0.0..=100.).contains(&self.before)

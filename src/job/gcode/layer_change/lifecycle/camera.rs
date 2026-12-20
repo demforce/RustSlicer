@@ -1,8 +1,11 @@
 use super::{Context, DETECT, Events, Job, Mesh, PHOTO, Scripts, Settings};
+use crate::job::gcode::export;
 use crate::job::{PrintLayer, Role};
 use geo::{BooleanOps, ConvexHull, Intersects, MultiPoint, Point};
 
 pub(in crate::job::gcode) struct Frame {
+    pub stamp: time::OffsetDateTime,
+    pub timestamp: String,
     pub bed: [[f64; 2]; 3],
     pub first: [[f64; 2]; 3],
     pub height: f64,
@@ -53,7 +56,10 @@ impl Frame {
                 .any(|poly| poly.exterior().intersects(zone))
         });
         let i3 = details.get("printer_structure") == "i3";
+        let stamp = export::clock();
         Self {
+            stamp,
+            timestamp: export::timestamp(stamp),
             bed: bounds(bed.min().into(), bed.max().into()),
             first,
             height: s.volume.z,
@@ -140,4 +146,35 @@ impl Scripts {
         }
         Ok(result)
     }
+}
+
+// Creality forwards a whole capture sequence through M5001. Keep the
+// guard, move and resets together and never interpret the nested commands
+// as independent G-code or allow arbitrary firmware payloads.
+const CAPTURE: [&str; 9] = [
+    r#"{if !spiral_mode && print_sequence != "by object" && layer_num != 0}"#,
+    "M5001 G92 E0",
+    "M5001 G17",
+    "M5001 G2 Z{layer_z + 0.4} I0.86 J0.86 P1 F20000",
+    "M5001 G1 X0 Y180 F24000",
+    "M5001 P15",
+    "M5001 M400 P300",
+    "M5001 G92 E0",
+    "{endif}",
+];
+
+const SPARKX: &str = "M5001 G1 X267 Y110 F24000";
+
+pub(super) fn capture(text: &str) -> Option<()> {
+    let mut ops = text
+        .lines()
+        .map(|line| line.split(';').next().unwrap().trim())
+        .filter(|s| !s.is_empty() && !s.starts_with("M117 "));
+    for expected in CAPTURE {
+        let cmd = ops.next()?;
+        if cmd != expected && !(expected == CAPTURE[4] && cmd == SPARKX) {
+            return None;
+        }
+    }
+    ops.next().is_none().then_some(())
 }

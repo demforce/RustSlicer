@@ -236,6 +236,8 @@ pub struct Editor {
     channel: Option<PaintTarget>,
     support_history: Vec<SeamMap>,
     support_file: String,
+    fuzzy_history: Vec<SeamMap>,
+    fuzzy_file: String,
     slot: u8,
     colors: Vec<FilamentMap>,
     pub open: bool,
@@ -256,6 +258,8 @@ impl Default for Editor {
             channel: Some(PaintTarget::Seam),
             support_history: Vec::new(),
             support_file: "supporti.json".into(),
+            fuzzy_history: Vec::new(),
+            fuzzy_file: "superficie-ruvida.json".into(),
             slot: 2,
             colors: Vec::new(),
             open: false,
@@ -291,6 +295,11 @@ impl Editor {
         u.horizontal_wrapped(|u| {
             u.selectable_value(&mut self.channel, Some(PaintTarget::Seam), "Giunzioni");
             u.selectable_value(&mut self.channel, Some(PaintTarget::Support), "Supporti");
+            u.selectable_value(
+                &mut self.channel,
+                Some(PaintTarget::FuzzySkin),
+                "Superficie ruvida",
+            );
             u.selectable_value(&mut self.channel, None, "Filamenti");
         });
         if self.channel != previous {
@@ -304,6 +313,30 @@ impl Editor {
             PaintTarget::Support => {
                 u.small("Dipingi la parte inferiore degli sbalzi. Attiva Genera supporti e scegli Manuali per limitare i contatti alle zone forzate.");
                 (&mut self.support_history, &mut self.support_file)
+            }
+            PaintTarget::FuzzySkin => {
+                use orca_rust_core::fuzzy::Scope;
+                if self.brush == SeamPaint::Blocked {
+                    self.brush = SeamPaint::Enforced;
+                }
+                let mut walls = session.walls();
+                if walls.fuzzy.scope != Scope::Painted {
+                    u.horizontal_wrapped(|u| {
+                        u.small(if walls.fuzzy.scope == Scope::Off {
+                            "Superficie ruvida disattivata."
+                        } else {
+                            "Il profilo applica la rugosità anche fuori dalle zone dipinte."
+                        });
+                        if u.button("Usa solo le zone dipinte").clicked() {
+                            walls.fuzzy.scope = Scope::Painted;
+                            session.set_walls(walls);
+                            changed = true;
+                        }
+                    });
+                } else {
+                    u.small("Solo le pareti esterne dipinte in verde saranno ruvide. Tasto destro per cancellare.");
+                }
+                (&mut self.fuzzy_history, &mut self.fuzzy_file)
             }
             PaintTarget::Seam => (&mut self.history, &mut self.file),
         };
@@ -327,10 +360,21 @@ impl Editor {
                 }
             } else {
                 for (brush, label, color) in [
-                    (SeamPaint::Enforced, "Forza", Color32::LIGHT_GREEN),
+                    (
+                        SeamPaint::Enforced,
+                        if target == PaintTarget::FuzzySkin {
+                            "Dipingi"
+                        } else {
+                            "Forza"
+                        },
+                        Color32::LIGHT_GREEN,
+                    ),
                     (SeamPaint::Blocked, "Blocca", Color32::LIGHT_RED),
                     (SeamPaint::Clear, "Gomma", Color32::LIGHT_BLUE),
                 ] {
+                    if target == PaintTarget::FuzzySkin && brush == SeamPaint::Blocked {
+                        continue;
+                    }
                     u.selectable_value(
                         &mut self.brush,
                         brush,
@@ -545,6 +589,7 @@ impl Editor {
                 }
             } else {
                 match mesh.facet_map(target).uniform(i) {
+                    Some(SeamPaint::Enforced) if target == PaintTarget::FuzzySkin => "ruvida",
                     Some(SeamPaint::Enforced) => "forzata",
                     Some(SeamPaint::Blocked) => "bloccata",
                     Some(SeamPaint::Clear) => "libera",
@@ -587,6 +632,11 @@ mod tests {
     #[test]
     fn support_click_and_erase_leave_the_seam_channel_unchanged() {
         click_and_erase(Some(PaintTarget::Support));
+    }
+
+    #[test]
+    fn fuzzy_skin_is_painted_and_erased_independently() {
+        click_and_erase(Some(PaintTarget::FuzzySkin));
     }
 
     fn click_and_erase(channel: Option<PaintTarget>) {
@@ -634,7 +684,7 @@ mod tests {
                 m.facet_map(target),
                 session.source_mesh().unwrap().facet_map(target)
             );
-            if target == PaintTarget::Support {
+            if target != PaintTarget::Seam {
                 assert!(m.seam_paint().is_empty());
             }
             (

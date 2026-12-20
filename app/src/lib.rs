@@ -7,7 +7,10 @@ use orca_rust_core::{
     flow::{Pressure, SmallArea},
     job::{Job, Process, Settings, gcode::Gcode},
     material::Material,
-    mesh::{FilamentMap, Mesh, Model, PaintTarget, Pose, SeamBox, SeamMap, SeamPaint},
+    mesh::{
+        BrimPoint, FilamentMap, LayerHeightProfile, LayerRange, Mesh, Model, OrientMode,
+        Orientation, PaintTarget, Pose, SeamBox, SeamMap, SeamPaint, SupportVolumeKind, Triangle,
+    },
     profile::{Motion, Profile},
     rates::{Rates, Volumetric},
     slice::LayerHeights,
@@ -25,6 +28,30 @@ pub struct Travel {
     pub first: orca_rust_core::scarf::Amount,
     pub xy: f64,
     pub z: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VolumeRole {
+    Support(SupportVolumeKind),
+    Negative,
+    Infill,
+}
+
+pub struct VolumeEdit {
+    pub role: VolumeRole,
+    pub faces: Vec<Triangle>,
+    pub options: std::collections::BTreeMap<String, String>,
+}
+
+pub fn volume_meshes(mesh: &Mesh) -> impl Iterator<Item = (VolumeRole, &[Triangle])> {
+    mesh.support_volumes()
+        .map(|(k, f)| (VolumeRole::Support(k), f))
+        .chain(mesh.negative_volumes().map(|f| (VolumeRole::Negative, f)))
+        .chain(
+            mesh.infill_volumes()
+                .iter()
+                .map(|v| (VolumeRole::Infill, v.faces.as_slice())),
+        )
 }
 
 pub struct Session {
@@ -123,6 +150,9 @@ impl Session {
     pub fn set_process(&mut self, process: Process) {
         self.job = None;
         self.process = process;
+    }
+    pub fn range_motion_value(&self, key: &str) -> Option<String> {
+        self.motion.range_motion_value(&self.walls, key)
     }
     pub fn other_ratios(&self) -> bool {
         self.motion.other_ratios
@@ -258,6 +288,25 @@ impl Session {
     pub fn adhesion(&self) -> Adhesion {
         self.motion.adhesion
     }
+    /// Edit points in the oriented mesh, keeping source annotations for 3MF and pose edits.
+    pub fn set_brim_points(&mut self, points: Vec<BrimPoint>) -> Result<(), String> {
+        let source = self
+            .mesh
+            .as_mut()
+            .ok_or("Apri prima un modello STL o 3MF.")?;
+        if let Some(placed) = &mut self.placed {
+            let mut original = points.clone();
+            source.unpose_brim(self.pose, &mut original);
+            // Validate both frames before modifying either mesh.
+            Mesh::validate_brim_points(&original)?;
+            placed.set_brim_points(points)?;
+            source.set_brim_points(original)?;
+        } else {
+            source.set_brim_points(points)?;
+        }
+        self.job = None;
+        Ok(())
+    }
     pub fn set_adhesion(&mut self, adhesion: Adhesion) {
         self.motion.adhesion = adhesion;
         self.job = None;
@@ -369,6 +418,97 @@ impl Session {
     pub fn source_mesh(&self) -> Option<&Mesh> {
         self.mesh.as_ref()
     }
+    pub fn first_object_height(&self) -> f64 {
+        if self.motion.support.raft_layers > 0 {
+            self.settings.height
+        } else {
+            self.motion.first_height.unwrap_or(self.settings.height)
+        }
+    }
+    pub fn variable_heights(&self) -> LayerHeights {
+        self.motion
+            .variable_heights(self.settings, self.process, self.walls)
+    }
+    pub fn set_layer_ranges(&mut self, ranges: Vec<LayerRange>) -> Result<(), String> {
+        let mesh = self
+            .mesh
+            .as_mut()
+            .ok_or("Apri prima un modello STL o 3MF.")?;
+        if ranges != mesh.layer_ranges() {
+            mesh.set_layer_ranges(ranges)?;
+            if let Some(placed) = &mut self.placed {
+                placed.set_layer_ranges(mesh.layer_ranges().to_vec())?;
+            }
+            self.job = None;
+        }
+        Ok(())
+    }
+
+    pub fn set_layer_height_profile(
+        &mut self,
+        curve: Option<LayerHeightProfile>,
+    ) -> Result<(), String> {
+        let mesh = self
+            .mesh
+            .as_mut()
+            .ok_or("Apri prima un modello STL o 3MF.")?;
+        if curve.as_ref() != mesh.layer_height_profile() {
+            if let Some(placed) = &mut self.placed {
+                placed.set_layer_height_profile(curve.clone());
+            }
+            mesh.set_layer_height_profile(curve);
+            self.job = None;
+        }
+        Ok(())
+    }
+    /// Edit masks in source coordinates. Rebuild the placed copy only after
+    /// the complete replacement passes the manifold and size checks.
+    pub fn set_support_volumes(
+        &mut self,
+        volumes: Vec<(SupportVolumeKind, Vec<Triangle>)>,
+    ) -> Result<(), String> {
+        let mesh = self
+            .mesh
+            .as_mut()
+            .ok_or("Apri prima un modello STL o 3MF.")?;
+        mesh.set_support_volumes(volumes)?;
+        self.placed = mesh.oriented(self.pose)?;
+        self.job = None;
+        Ok(())
+    }
+    /// Validate all three collections before invalidating the prepared job.
+    pub fn set_volume_meshes(&mut self, volumes: Vec<VolumeEdit>) -> Result<(), String> {
+        let mut next = self
+            .source_mesh()
+            .ok_or("Apri prima un modello STL o 3MF.")?
+            .clone();
+        let mut supports = Vec::new();
+        let mut negative = Vec::new();
+        let mut infill = Vec::new();
+        for VolumeEdit {
+            role,
+            faces,
+            options,
+        } in volumes
+        {
+            match role {
+                VolumeRole::Support(kind) => supports.push((kind, faces)),
+                VolumeRole::Negative => negative.push(faces),
+                VolumeRole::Infill => {
+                    infill.push(orca_rust_core::mesh::InfillVolume { faces, options })
+                }
+            }
+        }
+        next.set_infill_volumes(vec![])?;
+        next.set_negative_volumes(vec![])?;
+        next.set_support_volumes(supports)?;
+        next.set_negative_volumes(negative)?;
+        next.set_infill_volumes(infill)?;
+        self.placed = next.oriented(self.pose)?;
+        self.mesh = Some(next);
+        self.job = None;
+        Ok(())
+    }
     pub fn set_seam_boxes(&mut self, boxes: &[SeamBox]) -> Result<(), String> {
         let mesh = self
             .mesh
@@ -433,6 +573,13 @@ impl Session {
         self.job = None;
         Ok(())
     }
+    pub fn auto_orientation(&self, mode: OrientMode) -> Result<Orientation, String> {
+        let mesh = self
+            .source_mesh()
+            .ok_or("Apri prima un modello STL o 3MF.")?;
+        self.motion.auto_orientation(mesh, mode)
+    }
+
     pub fn pose(&self) -> Pose {
         self.pose
     }

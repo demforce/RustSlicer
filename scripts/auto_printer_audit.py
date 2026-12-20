@@ -37,7 +37,7 @@ def simulate(args, fixture, manifest, process, machine, variant):
                               capture_output=True, timeout=60, check=True)
         if auto.stdout != data or f'Stampante selezionata: {machine}' not in auto.stderr.decode().splitlines():
             raise ValueError(f'Unexpected choice for {process} on {machine}')
-    layers, moves = validate_gcode(data.decode(), (machine, process))
+    layers, moves = validate_gcode(data.decode(), (machine, process), explicit.stderr.decode())
     return dict(fixture=fixture.name, layers=layers, moves=moves, sha256=sha256(data).hexdigest())
 
 

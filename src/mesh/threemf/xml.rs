@@ -12,6 +12,17 @@ pub(super) fn walk(
     root: &[u8],
     mut visit: impl FnMut(&[u8], &[u8], &BytesStart) -> Result<(), String>,
 ) -> Result<(), String> {
+    walk_values(data, root, None, |path, name, tag, _| {
+        visit(path, name, tag)
+    })
+}
+
+pub(super) fn walk_values(
+    data: &[u8],
+    root: &[u8],
+    leaf: Option<&[u8]>,
+    mut visit: impl FnMut(&[u8], &[u8], &BytesStart, &str) -> Result<(), String>,
+) -> Result<(), String> {
     let mut reader = Reader::from_reader(data);
     let mut stack = Vec::new();
     let mut path = Vec::new();
@@ -31,7 +42,16 @@ pub(super) fn walk(
                     }
                     seen = true;
                 }
-                visit(&path, name, tag)?;
+                if Some(name) == leaf && matches!(event, Event::Start(_)) {
+                    // Range options are scalar values, never nested markup.
+                    let text = reader.read_text(tag.name()).map_err(|_| XML)?;
+                    if text.contains(&b'<') {
+                        return Err(XML.into());
+                    }
+                    visit(&path, name, tag, &text.decode().map_err(|_| XML)?)?;
+                    continue;
+                }
+                visit(&path, name, tag, "")?;
                 if matches!(event, Event::Start(_)) {
                     stack.push(path.len());
                     if !path.is_empty() {

@@ -1,4 +1,4 @@
-//! Create or edit seam and support annotations from circular strokes in an orthographic
+//! Create or edit seam, support and fuzzy skin annotations from circular strokes in an orthographic
 //! projection. Face IDs are one-based in the source mesh. Output is JSON or a new 3MF.
 use orca_rust_core::mesh::{Model, PaintTarget, SeamBrush, SeamPaint};
 use std::{io::Read, path::Path};
@@ -49,21 +49,25 @@ fn run() -> Result<(), String> {
                 target = match value {
                     "seam" => PaintTarget::Seam,
                     "supports" => PaintTarget::Support,
-                    _ => return Err("Scegli seam o supports.".into()),
+                    "fuzzy-skin" => PaintTarget::FuzzySkin,
+                    _ => return Err("Scegli seam, supports o fuzzy-skin.".into()),
                 };
                 continue;
             }
-            "--seam-paint" | "--support-paint" => {
-                target = if key == "--support-paint" {
-                    PaintTarget::Support
-                } else {
-                    PaintTarget::Seam
+            "--seam-paint" | "--support-paint" | "--fuzzy-skin-paint" => {
+                target = match key {
+                    "--support-paint" => PaintTarget::Support,
+                    "--fuzzy-skin-paint" => PaintTarget::FuzzySkin,
+                    _ => PaintTarget::Seam,
                 };
                 let paint = mesh.read_facet_paint(target, Path::new(value))?;
                 mesh.set_facet_paint(target, paint)?;
                 continue;
             }
             "--enforce" => SeamPaint::Enforced,
+            "--block" if target == PaintTarget::FuzzySkin => {
+                return Err("Usa --enforce o --erase per la superficie ruvida.".into());
+            }
             "--block" => SeamPaint::Blocked,
             "--erase" => SeamPaint::Clear,
             _ => return Err(format!("Opzione sconosciuta: {key}")),

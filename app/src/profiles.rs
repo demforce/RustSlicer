@@ -149,6 +149,23 @@ impl Editor {
         u.collapsing("Libreria di preset locali", |u| self.library_controls(u));
     }
 
+    fn load_a1(&mut self) -> Result<(), String> {
+        let library = PresetLibrary::bambu_a1()?;
+        self.selected = [
+            PresetLibrary::A1_STANDARD.into(),
+            String::new(),
+            String::new(),
+        ];
+        self.library = Arc::new(library);
+        self.sources = 1;
+        self.suggestions = None;
+        self.preset_filter.clear();
+        self.message =
+            "Bambu Lab A1 con ugello da 0,4 mm. Scegli i preset e sostituisci la bozza per usarli."
+                .into();
+        Ok(())
+    }
+
     fn library_controls(&mut self, u: &mut ui::Ui) {
         u.small("Indica sopra un preset JSON, una lista o il catalogo JSON di un produttore. Il catalogo usa anche OrcaFilamentLibrary.json se presente nella stessa cartella.");
         self.finish_library_task();
@@ -161,6 +178,16 @@ impl Editor {
             });
         }
         u.add_enabled_ui(!busy, |u| {
+            if self.sources == 0 {
+                u.horizontal_wrapped(|u| {
+                    if u.button("Carica Bambu Lab A1").clicked()
+                        && let Err(error) = self.load_a1()
+                    {
+                        self.message = error;
+                    }
+                    u.small("Profili integrati per ugelli da 0,2 a 0,8 mm. Solo simulazione.");
+                });
+            }
             u.horizontal(|u| {
                 if u.add_enabled(
                     self.sources == 0,
@@ -1121,6 +1148,28 @@ mod tests {
         }
         std::fs::remove_file(path).unwrap();
     }
+    #[test]
+    fn bundled_a1_selects_the_standard_machine_without_overwriting_the_draft() {
+        let mut editor = Editor::default();
+        editor.draft.put("layer_height", "0.16");
+        let before = editor.draft.json();
+        editor.load_a1().unwrap();
+        assert_eq!(editor.sources, 1);
+        assert_eq!(editor.selected, [PresetLibrary::A1_STANDARD, "", ""]);
+        assert_eq!(editor.draft.json(), before);
+        let mut selection = Profile::default();
+        selection.put("printer_settings_id", &editor.selected[0]);
+        let draft = editor.library.resolve(&selection).unwrap();
+        let report = draft.check().unwrap();
+        assert_eq!((report.nozzle, report.height), (0.4, 0.2));
+        assert_eq!(report.plate, "Textured PEI Plate");
+        let ctx = ui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            ui::CentralPanel::default().show(ctx, |u| editor.library_controls(u));
+        });
+        assert_eq!(editor.draft.json(), before);
+    }
+
     #[test]
     fn library_results_do_not_overwrite_selected_presets_or_the_draft() {
         let mut editor = Editor::default();

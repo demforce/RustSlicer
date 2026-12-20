@@ -74,6 +74,7 @@ impl Paths {
         p: Process,
         layers: &VecDeque<Band>,
         above: usize,
+        remaining: &mut usize,
     ) -> Result<(), String> {
         let surface = self.surface;
         let nozzle = layers[0].section.options.nozzle;
@@ -109,12 +110,12 @@ impl Paths {
                 bodies.entry(owner).or_default().append(&mut part);
             }
         }
-        let mut remaining = 1_000_000;
+
         for (id, faces) in bodies {
             let mut tree = Tree::new(faces.iter().flatten().copied(), edge);
             for face in faces {
                 if p.pattern == Infill::AdaptiveCubic || normal(face)[2] > 0.707 {
-                    tree.insert(face, &mut remaining)?;
+                    tree.insert(face, remaining)?;
                 }
             }
             self.octrees.trees.insert(id, tree);
@@ -138,10 +139,7 @@ impl Paths {
                         let key = self.octrees.key(id);
                         let tree = self.octrees.trees.get_mut(&key).unwrap();
                         for triangle in patch.earcut_triangles_iter() {
-                            tree.insert(
-                                triangle.to_array().map(|c| [c.x, c.y, z]),
-                                &mut remaining,
-                            )?;
+                            tree.insert(triangle.to_array().map(|c| [c.x, c.y, z]), remaining)?;
                         }
                     }
                 }

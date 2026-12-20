@@ -29,9 +29,10 @@ impl Paths {
         region: &Region,
         process: Process,
         direction: f64,
-        bead: f64,
+        stitch: bool,
         layers: usize,
     ) -> Result<(), String> {
+        let bead = self.sparse_pitch;
         let slice = Slice {
             pattern: process.pattern,
             direction,
@@ -63,7 +64,7 @@ impl Paths {
             for mask in &inner.mask {
                 let settings = self.surface.adaptive;
                 let groups = if settings.mode == DensityMode::SteppedShells
-                    && let Some(field) = &self.adaptive
+                    && let Some(field) = self.adaptive.get(slice.pattern, settings.mode)
                 {
                     let budget = self.remaining.saturating_mul(8).max(2048);
                     let mut groups = anchors::Groups::default();
@@ -85,7 +86,11 @@ impl Paths {
                 } else {
                     self.periodic_region(slice, mask, origin, (sin, cos), layers, bounds)?
                 };
-                groups.emit(self, inner.boundary.as_ref().unwrap_or(source))?;
+                if stitch {
+                    groups.emit(self, inner.boundary.as_ref().unwrap_or(source))?;
+                } else {
+                    groups.emit_anchors(self)?;
+                }
             }
         }
         Ok(())
@@ -126,7 +131,8 @@ impl Paths {
             return Ok(Default::default());
         };
         let budget = self.remaining.saturating_mul(8).max(2048);
-        let mut lines = if let Some(field) = &self.adaptive
+        let mut lines = if let Some(field) =
+            self.adaptive.get(slice.pattern, self.surface.adaptive.mode)
             && self.surface.adaptive.mode != DensityMode::SteppedShells
         {
             field::graded(field, self.surface.adaptive, slice, bounds, budget)?
@@ -190,7 +196,6 @@ impl Paths {
             Infill::Honeycomb => anchors::Strokes::KeepShort,
             Infill::CrossHatch
                 if slice.count == 1
-                    && self.adaptive.is_none()
                     && !self.smoothing.enabled()
                     && sin.abs() < 1e-10
                     && cos > 0. =>

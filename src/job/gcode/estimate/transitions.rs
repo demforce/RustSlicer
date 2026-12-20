@@ -77,6 +77,8 @@ impl Config {
         };
         let mut d = parse(
             &[
+                "printer_model",
+                "printer_settings_id",
                 "enable_mixed_color_sublayer",
                 "machine_load_filament_time",
                 "machine_unload_filament_time",
@@ -383,6 +385,7 @@ impl Estimate {
     pub fn transitions(profile: &Value, code: &str) -> Result<Value, String> {
         let c = Config::parse(profile)?;
         let mut planner = Planner::new(&Motion::default());
+        planner.leveling = super::Leveling::new(c.machine.bambu());
         let mut loaded = std::collections::BTreeMap::new();
         let mut parked = vec![None; c.rates.len()];
         let mut last = vec![0; c.filaments.len()];

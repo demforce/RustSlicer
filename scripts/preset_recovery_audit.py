@@ -39,7 +39,7 @@ def simulate(args, key, error):
         raise RuntimeError(result.stderr)
     success = result.returncode == 0
     data = result.stdout
-    layers, moves = validate_gcode(data, key) if success else (0, 0)
+    layers, moves = validate_gcode(data, key, result.stderr) if success else (0, 0)
     if success and any(w not in result.stderr for w in report['warnings']):
         raise ValueError(f'Missing CLI warning for {key}')
     return dict(vendor=vendor, kind=kind, name=name, previous_error=error,

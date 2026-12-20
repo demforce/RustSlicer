@@ -56,13 +56,13 @@ impl<'a> Advance<'a> {
         path: &[Move],
         index: usize,
         plan: &super::cooling::Plan,
-        height: f64,
-        rate: (f64, f64),
+        local: &crate::profile::Deposition,
+        rate: (f64, f64, f64),
     ) {
         let first = plan.index == 0;
         let cfg = &self.motion.pressure;
         let role = path[0].role;
-        let (flow, mut speed) = rate;
+        let (height, flow, mut speed) = rate;
         let mut area = flow * self.filament_area;
         // Variable-width paths normally use one length-weighted flow value
         // per continuous feature. With in-feature adjustments enabled we
@@ -87,6 +87,7 @@ impl<'a> Advance<'a> {
                     break;
                 }
                 let (f, v) = self.motion.rate(
+                    local,
                     m,
                     plan.index,
                     height,

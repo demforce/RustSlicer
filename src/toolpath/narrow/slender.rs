@@ -188,6 +188,46 @@ fn shell(area: &Region, step: f64, correction: f64) -> Option<Track> {
     ))
 }
 
+// A projected vertical shell can lose the redundant vertices of the
+// source fill. Recognize an isolated, uniform L on its own outline,
+// independent of which layer supplied the polygon.
+pub(in crate::toolpath) fn uniform_elbow(
+    poly: &Polygon,
+    pitch: f64,
+    width: f64,
+    height: f64,
+    options: &walls::WallSettings,
+) -> Option<Vec<Track>> {
+    let ring = poly.exterior();
+    if !(7..=25).contains(&ring.0.len()) || !poly.interiors().is_empty() {
+        return None;
+    }
+    let ring = super::projection(ring);
+    let elbow = walls::frame::Elbow::fit(&ring)?;
+    if elbow.x.min(elbow.y) < elbow.span + 4. * pitch {
+        return None;
+    }
+    let beads = Beads::new(
+        elbow.span,
+        &Fill {
+            pitch,
+            width,
+            height,
+            nozzle: options.nozzle,
+        },
+    )?;
+    if beads.count == 1 && elbow.span > pitch {
+        let mut line = elbow.medial_line(0., width - pitch, elbow.span * 0.5)?;
+        walls::clip_fill_end(&mut line, options.nozzle * options.seam_gap / 100.);
+        return (!line.widths.is_empty()).then_some(vec![line]);
+    }
+    if beads.count != 2 {
+        return None;
+    }
+    let area = MultiPolygon(vec![Polygon::new(ring, vec![])]);
+    Some(vec![shell(&area, beads.step, width - pitch)?])
+}
+
 // Join a straight arm to the first intersection of its centerline
 // with the small loop at the junction. The width ramps on the loop,
 // leaving the long, parallel part of the arm at constant flow.

@@ -79,7 +79,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("initial_layer_flow_ratio", "bottom_solid_infill_flow_ratio"),
 ];
 
-pub(super) fn current(key: &str) -> &str {
+pub(crate) fn current(key: &str) -> &str {
     ALIASES
         .iter()
         .find(|(old, _)| *old == key)
@@ -167,6 +167,18 @@ pub(super) fn entry(key: &str, mut value: Value) -> Option<(&str, Value)> {
         _ => {}
     }
     Some((target, value))
+}
+
+// A modifier stores scalar text only. Keep both spellings until all
+// metadata have been read so a current key wins in either XML order.
+pub(crate) fn migrate_modifier(options: &mut std::collections::BTreeMap<String, String>) {
+    for &(old, _) in ALIASES {
+        if let Some(value) = options.remove(old)
+            && let Some((new, Value::String(value))) = entry(old, Value::String(value))
+        {
+            options.entry(new.to_owned()).or_insert(value);
+        }
+    }
 }
 
 pub(super) fn migrate(map: &mut Map<String, Value>) {

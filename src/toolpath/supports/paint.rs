@@ -1,8 +1,9 @@
+//! Combine solid support masks with painted contact regions.
 //! Project the downward-facing part of each painted triangle onto the first
 //! slice above it. A sloping facet may contribute to several different masks.
 use super::{Band, EPS, LIMIT, Polygon, Region, unary_union};
 use crate::{
-    mesh::{Mesh, PaintTarget, Point, SeamPaint},
+    mesh::{Mesh, PaintTarget, Point, SeamPaint, SupportVolumeKind},
     slice::Planes,
 };
 use geo::{Area, BooleanOps, Buffer};
@@ -45,7 +46,7 @@ impl Annotations {
     ) -> Result<Self, String> {
         let target = PaintTarget::Support;
         let map = mesh.facet_map(target);
-        if map.labels().is_empty() || planes.len() < 2 {
+        if planes.len() < 2 || (map.labels().is_empty() && mesh.support_volumes().len() == 0) {
             return Ok(Self::default());
         }
         let z: Vec<_> = (0..planes.len())
@@ -53,7 +54,24 @@ impl Annotations {
             .collect();
         let mut pieces = BTreeMap::<usize, [Vec<Polygon>; 2]>::new();
         let mut budget = 2_000_000usize;
-        for face in 0..mesh.face_count() {
+        let slicing = crate::slicing::Slicing {
+            mode: crate::slicing::SlicingMode::Regular,
+            closing_radius: Some(0.),
+            ..Default::default()
+        };
+        for (kind, faces) in mesh.support_volumes() {
+            let slot = usize::from(kind == SupportVolumeKind::Blocker);
+            planes.visit_mask(faces, offset, &mut budget, 1, |i, layer| {
+                pieces.entry(i).or_default()[slot].extend(slicing.material(&layer.contours)?.0);
+                Ok(())
+            })?;
+        }
+        let count = if map.labels().is_empty() {
+            0
+        } else {
+            mesh.face_count()
+        };
+        for face in 0..count {
             if map.uniform(face) == Some(SeamPaint::Clear) {
                 continue;
             }

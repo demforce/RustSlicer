@@ -188,6 +188,43 @@ impl Move {
     }
 }
 
+// Do not split at the four discrete bands before sampling the physical
+// support. Those artificial endpoints would change the interpolated speeds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WallCuts {
+    Bands(Option<u8>),
+    Interpolate,
+}
+
+impl WallCuts {
+    pub fn for_layer(motion: &crate::profile::Motion, local: &crate::profile::Deposition) -> Self {
+        let c = motion.cooling;
+        Self::for_rates(
+            motion.vase.enabled,
+            (c.enabled && c.bridges).then_some(c.threshold),
+            local,
+        )
+    }
+
+    pub fn for_rates(vase: bool, fan: Option<u8>, local: &crate::profile::Deposition) -> Self {
+        let wall = local.surface.external;
+        // A zero setting keeps the reference speed, but the last interval
+        // can still slow a wall down to the bridge speed without curl.
+        if !vase
+            && wall.slowdown
+            && (wall.curled
+                || wall.speeds.iter().any(|s| s.value > 0.)
+                || local.speed[..2]
+                    .iter()
+                    .any(|&v| v > local.surface.bridge.base_speed))
+        {
+            Self::Interpolate
+        } else {
+            Self::Bands(fan)
+        }
+    }
+}
+
 pub(crate) struct WallSupport {
     levels: Vec<(u8, Mask)>,
     bead: Bead,
@@ -202,13 +239,11 @@ impl WallSupport {
         width: f64,
         h: f64,
         adaptive: bool,
-        fan_threshold: Option<u8>,
+        cuts: WallCuts,
     ) -> Self {
         let mut levels = Vec::new();
-        // The curl planner interpolates at endpoints and introduces its own
-        // speed cuts. Keep the unsupported-wall boundary for role and flow.
-        let interpolate = surface.external.curled && surface.external.slowdown;
-        if !interpolate
+        // Always keep the unsupported-wall boundary for role and flow.
+        if let WallCuts::Bands(fan_threshold) = cuts
             && (matches!(fan_threshold, Some(1..95))
                 || surface.external.slowdown
                     && surface.external.speeds.iter().any(|s| s.value > 0.))
@@ -221,16 +256,15 @@ impl WallSupport {
                 };
                 levels.push((i as u8, mask));
             }
-        } else if !interpolate && fan_threshold.is_some() {
+        } else if matches!(cuts, WallCuts::Bands(Some(_))) {
             // Keep the crossing of the previous layer boundary. The last
             // half-bead to an unsupported wall is timed separately.
             levels.push((0, Mask::new(lower)));
         }
-        let limit = if interpolate {
-            crate::walls::inset(lower, -nozzle * 0.5)
-        } else {
-            lower.buffer(nozzle * 0.5)
-        };
+        // PerimeterGenerator grows the lower slices with miter joins
+        // independently of the speed or fan options. Rounding this mask
+        // would turn the tips of supported corners into bridge paths.
+        let limit = crate::walls::inset(lower, -nozzle * 0.5);
         levels.push((4, Mask::new(&limit)));
         Self {
             levels,
@@ -252,6 +286,14 @@ impl WallSupport {
             .filter(|&i| mask.contains(track.points[i]))
             .min_by(|&i, &j| distance(i).total_cmp(&distance(j)))
             .unwrap_or(start)
+    }
+
+    pub fn supported_ends(&self, track: &Track) -> (bool, bool) {
+        let mask = &self.levels.last().unwrap().1;
+        (
+            mask.contains(track.points[0]),
+            mask.contains(*track.points.last().unwrap()),
+        )
     }
 
     pub fn floating(&self, track: &Track) -> bool {
@@ -404,6 +446,7 @@ mod tests {
             extrude: true,
             internal_travel: false,
             filament: 0,
+            local_rate: 0,
             starts_path: false,
             material_right: false,
             small_perimeter: false,
@@ -431,7 +474,7 @@ mod tests {
         for speed in &mut surface.external.speeds {
             speed.value = 12.;
         }
-        let support = WallSupport::new(&lower, surface, 0.4, 0.4, 0.2, true, None);
+        let support = WallSupport::new(&lower, surface, 0.4, 0.4, 0.2, true, WallCuts::Bands(None));
         let mut moves = Vec::new();
         let mut m = wall();
         m.scarf = Some(crate::scarf::Slope {

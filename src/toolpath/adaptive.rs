@@ -13,6 +13,7 @@ type Point = [f64; 3];
 const MAX: usize = 1 << 20;
 const EMPTY: u32 = u32::MAX;
 
+#[derive(Clone)]
 struct Grid {
     size: [usize; 3],
     stride: [usize; 3],
@@ -29,16 +30,60 @@ pub(crate) struct Field {
     sections: Vec<usize>,
 }
 
+// Both shell algorithms sample the same distance transform. The
+// gradient and interior density are applied later, per region.
+fn grid_mode(mode: DensityMode) -> DensityMode {
+    match mode {
+        DensityMode::SteppedShells => DensityMode::SmoothBlend,
+        other => other,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Fields(std::collections::BTreeMap<DensityMode, Field>);
+
+impl Fields {
+    pub(super) fn get(&self, pattern: crate::job::Infill, mode: DensityMode) -> Option<&Field> {
+        if !pattern.supports_adaptive_density() || mode == DensityMode::Disabled {
+            return None;
+        }
+        self.0.get(&grid_mode(mode))
+    }
+}
+
 impl Paths {
     pub(crate) fn prepare_density(
         &mut self,
         layers: &VecDeque<Band>,
         nominal: f64,
+        modes: &std::collections::BTreeSet<DensityMode>,
+        multiple_regions: bool,
     ) -> Result<(), String> {
+        let mut modes: std::collections::BTreeSet<_> =
+            modes.iter().copied().map(grid_mode).collect();
+        let Some(last) = modes.pop_last() else {
+            return Ok(());
+        };
+        // Layer::make_slices merges multiple regions with ClipperSafetyOffset.
+        // On grid-aligned faces, omitting 10 scaled units drops an entire row.
+        // Cache identical sections, and rasterize only once for every mode.
+        let mut expanded = std::collections::HashMap::new();
+        if multiple_regions {
+            for b in layers {
+                expanded
+                    .entry(std::rc::Rc::as_ptr(&b.section))
+                    .or_insert_with(|| crate::walls::inset(&b.section.material, -0.00001));
+            }
+        }
+        let material = |i: usize| {
+            let section = &layers[i].section;
+            expanded
+                .get(&std::rc::Rc::as_ptr(section))
+                .unwrap_or(&section.material)
+        };
         let center = Coord::from(self.frames.center());
-        let Some(bounds) = layers
-            .iter()
-            .filter_map(|b| b.section.material.bounding_rect())
+        let Some(bounds) = (0..layers.len())
+            .filter_map(|i| material(i).bounding_rect())
             .reduce(|a, b| {
                 Rect::new(
                     [a.min().x.min(b.min().x), a.min().y.min(b.min().y)],
@@ -48,16 +93,9 @@ impl Paths {
         else {
             return Ok(());
         };
-        let mode = self.surface.adaptive.mode;
-        let axis = match mode {
-            DensityMode::NormalX => Some(0),
-            DensityMode::NormalY => Some(1),
-            DensityMode::NormalZ => Some(2),
-            _ => None,
-        };
         let lo = bounds.min() - center;
         let extent = [bounds.width(), bounds.height(), layers.back().unwrap().top];
-        let mut grid = Grid::new([lo.x, lo.y, self.raft_lift], extent, axis);
+        let mut grid = Grid::new([lo.x, lo.y, self.raft_lift], extent, None);
         // As in plan_layers, a grid point on a layer top is sensitive
         // to which side of that top repeated Z addition reaches.
         let mut top = layers[0].top;
@@ -74,13 +112,33 @@ impl Paths {
                     }
                 }
             }
-            if let Some(b) = layers.get(band) {
-                grid.raster(k, &b.section.material, center);
+            if band < layers.len() {
+                grid.raster(k, material(band), center);
             }
         }
         if !grid.depth.iter().any(|d| d.is_infinite()) {
             return Ok(());
         }
+        drop(expanded);
+        for mode in modes {
+            self.adaptive
+                .0
+                .insert(mode, Field::build(grid.clone(), mode)?);
+        }
+        self.adaptive.0.insert(last, Field::build(grid, last)?);
+        Ok(())
+    }
+}
+
+impl Field {
+    fn build(mut grid: Grid, mode: DensityMode) -> Result<Self, String> {
+        let axis = match mode {
+            DensityMode::NormalX => Some(0),
+            DensityMode::NormalY => Some(1),
+            DensityMode::NormalZ => Some(2),
+            _ => None,
+        };
+        grid.axis = axis;
         for a in 0..3 {
             if Some(a) != axis {
                 grid.transform(a);
@@ -145,8 +203,7 @@ impl Paths {
         } else {
             field.grid.owner = Vec::new();
         }
-        self.adaptive = Some(field);
-        Ok(())
+        Ok(field)
     }
 }
 

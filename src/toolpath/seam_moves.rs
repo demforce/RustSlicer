@@ -81,10 +81,30 @@ impl Paths {
         band: &Band,
         start: usize,
         loops: u8,
+        base: crate::travel::WallWipe,
     ) -> Result<(), String> {
         let opts = band.section.options;
+        let profile = |m: &Move, rates: &[crate::profile::Deposition]| {
+            if m.local_rate == 0 {
+                base
+            } else {
+                rates[usize::from(m.local_rate) - 1].wall_wipe
+            }
+        };
+        let (mut entry_needed, mut exit_needed) = (false, false);
+        for m in self.moves[start..]
+            .iter()
+            .filter(|m| m.seam && m.role == Role::OuterWall)
+        {
+            let w = profile(m, &self.local_fill.rates);
+            entry_needed |= w.entry;
+            exit_needed |= w.exit && w.loops.unwrap_or(loops) > 1;
+        }
+        if !entry_needed && !exit_needed {
+            return Ok(());
+        }
         let old = std::mem::take(&mut self.moves);
-        let inner = opts.wipe_before_external_loop.then(|| {
+        let inner = entry_needed.then(|| {
             RTree::bulk_load(
                 old[start..]
                     .iter()
@@ -111,7 +131,8 @@ impl Paths {
             let last = &old[end - 1];
             let supported =
                 |a, b| length(a, b) > EPS && band.section.material.contains(&Line::new(a, b));
-            let lead = if wall.len() > 1 && first.role == Role::OuterWall {
+            let wipe = profile(&first, &self.local_fill.rates);
+            let lead = if wipe.entry && wall.len() > 1 && first.role == Role::OuterWall {
                 inner
                     .as_ref()
                     .and_then(|tree| entry(wall, opts.nozzle, tree))
@@ -134,18 +155,23 @@ impl Paths {
                 }
                 if let Some(p) = lead {
                     self.charge(1)?;
-                    self.moves
-                        .push(Move::transit(p, first.from, Role::SeamEntry));
+                    self.moves.push(Move {
+                        local_rate: first.local_rate,
+                        ..Move::transit(p, first.from, Role::SeamEntry)
+                    });
                 }
                 self.moves.extend_from_slice(wall);
                 if wall.len() > 1
-                    && opts.wipe_on_loops
-                    && loops > 1
+                    && wipe.exit
+                    && wipe.loops.unwrap_or(loops) > 1
                     && last.role == Role::OuterWall
                     && let Some(p) = exit(wall, opts.nozzle).filter(|&p| supported(last.to, p))
                 {
                     self.charge(1)?;
-                    self.moves.push(Move::transit(last.to, p, Role::SeamExit));
+                    self.moves.push(Move {
+                        local_rate: last.local_rate,
+                        ..Move::transit(last.to, p, Role::SeamExit)
+                    });
                 }
             }
             i = end;

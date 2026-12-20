@@ -74,22 +74,31 @@ def joint_cases():
 
 def tools(code):
     layers = []
-    tool, model = None, False
+    tool, model, relative = None, False, False
     for line in code.splitlines():
-        if line.startswith("; SWITCH "):
+        command = line.partition(";")[0].strip()
+        if command in ("M82", "M83"):
+            relative = command == "M83"
+        elif line.startswith("; SWITCH "):
             tool = int(line.split()[-1])
         elif line.startswith(";LAYER_CHANGE"):
             layers.append({})
             model = False
-        elif line.startswith(";TYPE:"):
-            model = line[6:] in {"Outer wall", "Inner wall", "Internal solid infill", "Top surface",
-                                 "Bottom surface", "Sparse infill", "Gap infill"}
-        elif model and line.startswith("G1 ") and " E" in line and (" X" in line or " Y" in line):
+        # Orca encloses every model extrusion in object markers, even
+        # when the first move reuses the previous feature tag. A role
+        # whitelist drops internal bridges from the filament fraction.
+        elif line.startswith("; printing object "):
+            model = True
+        elif line.startswith("; stop printing object "):
+            model = False
+        elif model and command.startswith("G1 ") and " E" in command and (" X" in command or " Y" in command):
+            if not relative:
+                raise ValueError("Expected relative extrusion inside object")
             if tool is None:
                 raise ValueError("Missing tool")
             # Both PLA spools have the same diameter. With relative E the
             # positive XY extrusions give a volume fraction without scaling.
-            e = float(line.split(" E", 1)[1].split()[0])
+            e = float(command.split(" E", 1)[1].split()[0])
             if e > 0:
                 layers[-1][tool] = layers[-1].get(tool, 0.) + e
     if len(layers) != 10 or not all(layers):
@@ -107,6 +116,11 @@ def compare(args, folder, name, faces, config, model="cube"):
     common = dict(wall_generator="arachne", wall_loops=1, initial_layer_print_height=0.2, layer_height=0.2,
                   line_width=0.4, outer_wall_line_width=0.4, initial_layer_line_width=0.4,
                   elefant_foot_compensation=0, skirt_loops=0, brim_type="no_brim", enable_arc_fitting=0,
+                  # Rust's generic fallback differs from Orca's CLI defaults.
+                  infill_direction=45, solid_infill_direction=45, minimum_sparse_infill_area=15,
+                  sparse_infill_pattern="crosshatch", resolution=0.01, seam_gap="10%",
+                  infill_anchor="400%", infill_anchor_max=20, precise_outer_wall=1,
+                  infill_wall_overlap="15%", top_bottom_infill_wall_overlap="25%",
                   sparse_infill_density="100%", top_shell_layers=3, bottom_shell_layers=3)
     cfg = common | config | dict(load_filaments=";".join(paths), enable_prime_tower=1,
             wipe_tower_x=100, wipe_tower_y=100, single_extruder_multi_material=1,

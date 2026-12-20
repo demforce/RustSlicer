@@ -50,7 +50,13 @@ pub(super) fn recognized(cmd: &str, scope: Scope) -> bool {
         (scope, cmd.split_ascii_whitespace().next()),
         (
             Scope::Start,
-            Some("START_PRINT" | "PRINT_START" | "start_print")
+            Some(
+                "START_PRINT"
+                    | "PRINT_START"
+                    | "start_print"
+                    | "PRINT_START_LHS"
+                    | "_SP_PRINT_START"
+            )
         ) | (Scope::Finish, Some("END_PRINT" | "PRINT_END" | "end_print"))
     )
 }
@@ -69,6 +75,22 @@ pub(super) fn compile(cmd: &str, scope: Scope, tokens: &mut Vec<Token>) -> Optio
             return None;
         }
         tokens.push(Token::Text(rest[..rest.len() - tail.len()].into()));
+        // LH uses a single conditional numeric argument. Keep its arms
+        // fixed so neither can insert a different keyword or command.
+        if name == "PRINT_START_LHS"
+            && let Some(after) = tail.strip_prefix("QUIETMODE={if ")
+        {
+            let (test, tail) = after.split_once("}1{else}0{endif}")?;
+            if !keys.insert("QUIETMODE") {
+                return None;
+            }
+            tokens.extend([
+                Token::Text("QUIETMODE=".into()),
+                Token::Flag(Expr::parse(test, scope)?),
+            ]);
+            rest = tail;
+            continue;
+        }
         if let Some(after) = tail.strip_prefix("{if is_extruder_used[") {
             if scope != Scope::Start {
                 return None;
@@ -98,7 +120,39 @@ pub(super) fn compile(cmd: &str, scope: Scope, tokens: &mut Vec<Token>) -> Optio
             return None;
         }
         tokens.push(Token::Text(format!("{key}=")));
-        parameter(scope, key, value, tokens)?;
+        match (name, key, value) {
+            ("_SP_PRINT_START", "LANE", "[initial_tool]") => {
+                tokens.push(Token::Eval(Expr::parse("initial_tool", scope)?))
+            }
+            ("_SP_PRINT_START", "TEMP", "[nozzle_temperature_initial_layer]")
+            | ("PRINT_START_LHS", "HOTEND", "[nozzle_temperature_initial_layer]") => {
+                tokens.push(Token::Heater(
+                    Expr::parse("nozzle_temperature_initial_layer", scope)?,
+                    Temperature::MAX,
+                ))
+            }
+            ("PRINT_START_LHS", "AUTOMESH" | "AUTOPURGE" | "QUIETMODE", "0" | "1") => {
+                tokens.push(Token::Text(value.into()))
+            }
+            ("PRINT_START", "HOTEND", "[nozzle_temperature_initial_layer]") => {
+                tokens.push(Token::Heater(
+                    Expr::parse("nozzle_temperature_initial_layer", scope)?,
+                    Temperature::MAX,
+                ))
+            }
+            ("PRINT_START", "CHAMBER_MIN_TEMP", "[chamber_minimal_temperature]") => {
+                tokens.push(Token::Heater(
+                    Expr::parse("chamber_minimal_temperature", scope)?,
+                    Temperature::MAX,
+                ))
+            }
+            ("PRINT_START", "EXTRUDER", "[initial_no_support_extruder]") => tokens.push(
+                Token::Eval(Expr::parse("initial_no_support_extruder", scope)?),
+            ),
+            ("PRINT_START_LHS", "BED", _) => parameter(scope, key, value, tokens)?,
+            ("_SP_PRINT_START" | "PRINT_START_LHS", _, _) => return None,
+            _ => parameter(scope, key, value, tokens)?,
+        }
         rest = &tail[end..];
     }
     Some(())
@@ -116,6 +170,34 @@ fn parameter(scope: Scope, key: &str, value: &str, tokens: &mut Vec<Token>) -> O
                 && n.bytes().all(|b| b.is_ascii_digit())
                 && n.parse::<u16>().ok()? <= 3600 =>
         {
+            Token::Text(n.into())
+        }
+        ("BED_TEMPERATURE", "[bed_temperature_initial_layer]") => {
+            heater("bed_temperature_initial_layer", 300)?
+        }
+        ("EXTRUDER_TEMPERATURE", "[nozzle_temperature]") => nozzle("nozzle_temperature")?,
+        ("EXTRUDER_TEMPERATURE_INITIAL_LAYER", "[nozzle_temperature_initial_layer]") => {
+            nozzle("nozzle_temperature_initial_layer")?
+        }
+        ("KAMP_LEVELING", "0" | "1") => Token::Text(value.into()),
+        // Preserve the vendor's misspelled PURGE_LENGHT parameter.
+        (
+            "PURGE_LAYER_HEIGHT"
+            | "PURGE_PARKING_SPEED"
+            | "PURGE_LENGHT"
+            | "PURGE_SPEED"
+            | "PURGE_MATERIAL_QUANTITY",
+            n,
+        ) if n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u16>().is_ok() => {
+            Token::Text(n.into())
+        }
+        ("PRESSURE_ADVANCE" | "PRESSURE_ADVANCE_SMOOTH_TIME", n)
+            if n.bytes().all(|b| b.is_ascii_digit() || b == b'.') =>
+        {
+            let limit = if key == "PRESSURE_ADVANCE" { 2. } else { 1. };
+            if !(0.0..=limit).contains(&n.parse::<f64>().ok()?) {
+                return None;
+            }
             Token::Text(n.into())
         }
         ("MATERIAL", "[filament_type]") => Token::Keyword(Expr::parse("filament_type", scope)?),

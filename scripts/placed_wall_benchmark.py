@@ -36,7 +36,7 @@ def cases(rectangles):
             yield "cube", square_faces(-4, 4), mode, dict(seam_position=position)
 
 
-def measure(orca, inspect, folder, rectangles, rust_export=False):
+def measure(orca, inspect, folder, rectangles, rust_export=False, angles=(30, -40, 90, -127.5)):
     base = json.loads(Path("examples/seams.json").read_text())
     base["align_infill_direction_to_model"] = 1
     model, fixture, profile = (folder/name for name in ("model.stl", "placed.3mf", "settings.json"))
@@ -44,7 +44,7 @@ def measure(orca, inspect, folder, rectangles, rust_export=False):
         save(model, faces)
         opts = base | extra
         profile.write_text(json.dumps(opts | dict(wall_generator=mode)))
-        for angle in (30, -40, 90, -127.5):
+        for angle in angles:
             effective = angle if rust_export else build(fixture, faces, angle)
             cmd = [inspect, model, "--position-x=100", "--position-y=100",
                    f"--instance-rotation={effective}", "--profile", profile]
@@ -64,7 +64,8 @@ def measure(orca, inspect, folder, rectangles, rust_export=False):
             if name == "pocket":
                 role = "Internal solid infill"
             width = length = extrusion = distance = 0.
-            for a, b in zip(rust, ref):
+            worst = {}
+            for layer, (a, b) in enumerate(zip(rust, ref), 1):
                 if abs(a.z-b.z) > 1e-5:
                     raise ValueError("Z mismatch")
                 if name == "transition" and len({w for r, w, _, _ in a.beads if r == role}) < 3:
@@ -75,11 +76,17 @@ def measure(orca, inspect, folder, rectangles, rust_export=False):
                 length = max(length, abs(l/other_l-1)*100)
                 extrusion = max(extrusion, abs(filament([a], role)/filament([b], role)-1)*100)
                 if "seam_position" in extra:
-                    distance = max(distance, math.dist(seam(a), seam(b)))
+                    actual, expected = seam(a), seam(b)
+                    error = math.dist(actual, expected)
+                    if not worst or error > distance:
+                        distance = error
+                        worst = dict(layer=layer, rust_x=actual[0], rust_y=actual[1],
+                                     orca_x=expected[0], orca_y=expected[1])
             yield dict(case=name, mode=mode, angle=angle, role=role, width_pct=width,
                        length_pct=length, filament_pct=extrusion, seam=extra.get("seam_position", ""),
                        seam_mm=distance if "seam_position" in extra else "",
-                       passed=int(max(width, length, extrusion) <= 2.5 and distance <= .2))
+                       passed=int(max(width, length, extrusion) <= 2.5 and distance <= .2),
+                       **{k: worst.get(k, "") for k in ("layer", "rust_x", "rust_y", "orca_x", "orca_y")})
 
 
 def main():
@@ -90,10 +97,14 @@ def main():
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--rust-export", action="store_true", help="Use 3MF files written by Rust")
     parser.add_argument("--rectangles", action="store_true", help="Additional 2:1 and 1:2 seam tests")
+    parser.add_argument("--angles", nargs="+", type=float, default=(30, -40, 90, -127.5),
+                        help="Z rotations in degrees, applied to each shape")
     args = parser.parse_args()
+    if not all(map(math.isfinite, args.angles)):
+        parser.error("Expected finite angles")
     check_version(args.orca.resolve())
     with tempfile.TemporaryDirectory(dir="fixtures") as folder:
-        rows = list(measure(args.orca.resolve(), args.inspect, Path(folder).resolve(), args.rectangles, args.rust_export))
+        rows = list(measure(args.orca.resolve(), args.inspect, Path(folder).resolve(), args.rectangles, args.rust_export, args.angles))
     if args.csv:
         with args.csv.open("w", newline="") as stream:
             out = csv.DictWriter(stream, fieldnames=rows[0].keys())

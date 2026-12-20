@@ -210,6 +210,7 @@ pub fn controls(
                 (Interface::Rectilinear, "Rettilineo"),
                 (Interface::Interlaced, "Alternato ±45°"),
                 (Interface::Concentric, "Concentrico"),
+                (Interface::SpiralInset, "Spirale a rientrare"),
                 (Interface::Grid, "Griglia"),
             ] {
                 u.selectable_value(&mut s.interface, pattern, name);

@@ -147,36 +147,44 @@ impl Fill {
     }
 }
 
+/// Parametric span inside a rectangle. An empty span has enter >= leave.
+pub(super) fn box_interval(edge: geo::Line, bounds: Rect) -> (f64, f64) {
+    let lo = bounds.min();
+    let hi = bounds.max();
+
+    let a = edge.start;
+    let b = edge.end;
+    let mut enter: f64 = 0.;
+    let mut leave: f64 = 1.;
+    for (u, v, min, max) in [(a.x, b.x, lo.x, hi.x), (a.y, b.y, lo.y, hi.y)] {
+        if u.max(v) < min || u.min(v) > max {
+            return (0., 0.);
+        }
+        if u < min {
+            enter = enter.max((min - u) / (v - u));
+        }
+        if u > max {
+            enter = enter.max((max - u) / (v - u));
+        }
+        if v < min {
+            leave = leave.min((min - u) / (v - u));
+        }
+        if v > max {
+            leave = leave.min((max - u) / (v - u));
+        }
+    }
+    (enter, leave)
+}
+
 // A hole-free rectangular mask needs only four interval tests per
 // segment. Keep source order so forced spirals need no spatial index.
 pub(super) fn clip_box(line: &LineString, bounds: Rect) -> MultiLineString {
     let mut result = vec![];
     let mut row = vec![];
-    let lo = bounds.min();
-    let hi = bounds.max();
     for edge in line.lines() {
         let a = edge.start;
         let b = edge.end;
-        let mut enter: f64 = 0.;
-        let mut leave: f64 = 1.;
-        for (u, v, min, max) in [(a.x, b.x, lo.x, hi.x), (a.y, b.y, lo.y, hi.y)] {
-            if u.max(v) < min || u.min(v) > max {
-                leave = 0.;
-                break;
-            }
-            if u < min {
-                enter = enter.max((min - u) / (v - u));
-            }
-            if u > max {
-                enter = enter.max((max - u) / (v - u));
-            }
-            if v < min {
-                leave = leave.min((min - u) / (v - u));
-            }
-            if v > max {
-                leave = leave.min((max - u) / (v - u));
-            }
-        }
+        let (enter, leave) = box_interval(edge, bounds);
         if enter < leave {
             if row.is_empty() {
                 row.push(a + (b - a) * enter);

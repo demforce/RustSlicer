@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 
 from compare_reference import crosses, parse
-from corner_benchmark import export
+from corner_benchmark import export, middle_spans
 from fixtures import save, square_faces
 
 
@@ -41,13 +41,14 @@ def check(inspect, folder, loops, thickness, angle):
     return segments, gaps
 
 
-def run(inspect):
+def run(inspect, middle=False):
     cases = segments = gaps = 0
     with tempfile.TemporaryDirectory(dir="fixtures") as tmp:
         folder = Path(tmp).resolve()
         for loops in (1, 2, 3):
-            for i in [190, 200, 210, 220, 235, 245, 250]:
-                t = i*.01 + (loops-2)*.71416
+            spans = middle_spans(loops) if middle else (
+                i*.01 + (loops-2)*.71416 for i in [190, 200, 210, 220, 235, 245, 250])
+            for t in spans:
                 for angle in (0, 15, 30, 45, 75, 90):
                     try:
                         count, gap_count = check(inspect, folder, loops, t, angle)
@@ -64,4 +65,6 @@ def run(inspect):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inspect", type=Path, default=Path("target/release/examples/inspect"))
-    run(parser.parse_args().inspect)
+    parser.add_argument("--middle", action="store_true", help="check the split middle bead and adjacent spans")
+    args = parser.parse_args()
+    run(args.inspect, args.middle)

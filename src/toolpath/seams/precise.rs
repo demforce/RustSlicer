@@ -168,7 +168,7 @@ impl<'a> Modifiers<'a> {
             }
         }
         if !pinned.is_empty() {
-            inner_choices(band, pinned, |k, s, i| {
+            inner_choices(band, false, pinned, |k, s, i| {
                 let pin = if matches!(pins.get(&key(0, &outer[i])), Some(Pin::Nearest(_))) {
                     Pin::Follow(i)
                 } else {

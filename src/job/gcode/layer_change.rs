@@ -1,6 +1,6 @@
 //! Bounded interpolation for the offline simulator. Accept only complete
 //! templates in the supported language. No general expression evaluation,
-//! motion commands or unrestricted macro calls.
+//! unrestricted motion commands or arbitrary macro calls.
 mod change;
 pub(super) use change::ChangeTemplate;
 mod expr;
@@ -12,6 +12,9 @@ use std::{fmt::Write, sync::Arc};
 
 #[derive(Debug, Clone, Default)]
 pub struct LayerChanges {
+    // The path planner disables implicit retractions. Orca's script
+    // parameter still defaults to 0.8 unless explicitly set, even to zero.
+    pub(crate) has_retraction_length: bool,
     before: Template,
     after: Template,
     pause: Template,
@@ -74,10 +77,13 @@ enum Token {
     Eval(Expr),
     Fan(Expr),
     Heater(Expr, u16),
+    Axis(char, Expr, bool),
+    LegacyWidth,
     Report(lifecycle::Report),
     Bounds(lifecycle::Bounds, usize),
     Advance(Expr),
     Keyword(Expr),
+    Flag(Expr),
     Index,
     Number,
     Count,
@@ -301,7 +307,7 @@ impl LayerChanges {
             })
     }
 
-    pub(super) fn needs_check(&self) -> bool {
+    pub(crate) fn needs_check(&self) -> bool {
         !self.pauses.is_empty()
             || !self.custom_layers.is_empty()
             || self
@@ -467,7 +473,9 @@ impl Template {
         let mut seen_else = Vec::<bool>::new();
         let mut comments = Vec::<bool>::new();
         let mut skip_first = false;
-        for line in text.lines() {
+        let mut first_layer_path = false;
+        let mut lines = text.lines();
+        while let Some(line) = lines.next() {
             if line.chars().any(|c| c.is_control() && c != '\t') {
                 return None;
             }
@@ -479,6 +487,39 @@ impl Template {
             let comment = (layer || scope.lifecycle()) && line.starts_with(';');
             if !comment && !comments.is_empty() {
                 return None;
+            }
+            // Both the Vivedino lift and Anycubic purge must be the
+            // only motion block in this hook and run only on layer zero.
+            if scope == Scope::Before
+                && seen_else.is_empty()
+                && matches!(
+                    command,
+                    "{if layer_num <= 0}" | "{if layer_num == 0}" | "{if layer_num==0}"
+                )
+                && let Some(next) = lines.clone().next()
+                && matches!(next.trim(), "G91" | "M204 P500")
+            {
+                if first_layer_path {
+                    return None;
+                }
+                let block = if next.trim() == "G91" {
+                    lines.next()?;
+                    let lift = lines.next()?.trim();
+                    lifecycle::linear::first_lift(lift)?;
+                    if lines.next()?.trim() != "G90" || lines.next()?.trim() != "{endif}" {
+                        return None;
+                    }
+                    format!("G91\n{lift}\nG90\n")
+                } else {
+                    lifecycle::first_purge::compile(line, &mut lines)?
+                };
+                tokens.extend([
+                    Token::If(Expr::parse("layer_num == 0", scope)?),
+                    Token::Text(block),
+                    Token::End,
+                ]);
+                first_layer_path = true;
+                continue;
             }
             if let Some(directive) = command.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
                 // A few presets skip the redundant E reset on layer zero.
@@ -500,6 +541,7 @@ impl Template {
                                 | "M109"
                                 | "M104 T0"
                                 | "M109 T0"
+                                | "M109 T1"
                                 | "M140"
                                 | "M140 T0"
                                 | "M140 T1"
@@ -610,6 +652,11 @@ impl Template {
                 {
                     return None;
                 }
+                if scope == Scope::Start && close == ']' && name == "line_width" {
+                    tokens.push(Token::LegacyWidth);
+                    rest = next;
+                    continue;
+                }
                 if scope == Scope::File
                     && let Some(field) = lifecycle::Report::parse(name.trim())
                 {
@@ -715,6 +762,7 @@ impl Template {
                 }
                 _ if !active => continue,
                 Token::Report(field) => field.write(out, ctx.job),
+                Token::Flag(expr) => out.push(if test(expr)? { '1' } else { '0' }),
                 Token::Keyword(expr) => {
                     let Some(expr::Value::Text(word)) = expr.eval(ctx) else {
                         return Err("argomento di macro non testuale");
@@ -731,6 +779,25 @@ impl Template {
                 Token::Bounds(field, axis) => {
                     let mesh = ctx.job.bed_mesh().ok_or("limiti di stampa mancanti")?;
                     number(out, field.value(mesh, *axis)?);
+                }
+                Token::LegacyWidth => {
+                    let (width, percent) = ctx.motion.script_width();
+                    number(out, width);
+                    if percent {
+                        out.push('%');
+                    }
+                }
+                Token::Axis(axis, expr, start) => {
+                    let v = expr
+                        .eval(ctx)
+                        .and_then(|v| v.numeric())
+                        .filter(|v| lifecycle::linear::valid(*axis, *v, *start))
+                        .ok_or("parametro di movimento fuori intervallo")?;
+                    let offset = out.len();
+                    number(out, v);
+                    if out[offset..].contains('e') {
+                        return Err("notazione esponenziale nel movimento");
+                    }
                 }
                 Token::Fan(expr)
                 | Token::Eval(expr)

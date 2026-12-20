@@ -6,7 +6,17 @@ use super::{
 };
 use std::collections::BTreeMap;
 
-pub(super) type Roles = BTreeMap<u32, Option<SeamTarget>>;
+use crate::{mesh::SupportVolumeKind, profile::legacy};
+
+#[derive(Clone)]
+pub(super) enum Modifier {
+    Seam(SeamTarget),
+    Support(SupportVolumeKind),
+    Negative,
+    Infill(BTreeMap<String, String>),
+}
+
+pub(super) type Roles = BTreeMap<u32, Option<Modifier>>;
 
 fn target(s: &str) -> Result<SeamTarget, String> {
     Ok(match s {
@@ -46,11 +56,14 @@ pub(super) fn roles(data: &[u8], object: u32) -> Result<(Roles, Option<String>),
                 }
                 let role = match attr(tag, b"subtype")?.as_deref().unwrap_or("normal_part") {
                     "normal_part" => None,
+                    "negative_part" => Some(Modifier::Negative),
+                    "support_enforcer" => Some(Modifier::Support(SupportVolumeKind::Enforcer)),
+                    "support_blocker" => Some(Modifier::Support(SupportVolumeKind::Blocker)),
                     "modifier_part" => {
                         modifiers.push(key);
                         None
                     }
-                    s if s.starts_with("precise_seam_") => Some(target(s)?),
+                    s if s.starts_with("precise_seam_") => Some(Modifier::Seam(target(s)?)),
                     _ => return Err("Il progetto contiene una parte 3MF non supportata.".into()),
                 };
                 if roles.len() >= 4096 || roles.insert(key, role).is_some() {
@@ -58,19 +71,69 @@ pub(super) fn roles(data: &[u8], object: u32) -> Result<(Roles, Option<String>),
                 }
                 part = Some(key);
             }
-            (b"config/object/part", b"metadata")
-                if selected && attr(tag, b"key")?.as_deref() == Some("precise_seam_type") =>
-            {
+            (b"config/object/part", b"metadata") if selected => {
                 let key = part.ok_or("Parte 3MF mancante.")?;
+                let Some(name) = attr(tag, b"key")? else {
+                    return Ok(());
+                };
                 if modifiers.last() != Some(&key) {
-                    return Err("Ruolo del modificatore 3MF incoerente.".into());
+                    if name == "precise_seam_type" {
+                        return Err("Ruolo del modificatore 3MF incoerente.".into());
+                    }
+                    return Ok(());
                 }
-                roles.insert(key, Some(target(&required(tag, b"value")?)?));
+                if matches!(
+                    name.as_ref(),
+                    "name"
+                        | "matrix"
+                        | "source_file"
+                        | "source_object_id"
+                        | "source_volume_id"
+                        | "source_offset_x"
+                        | "source_offset_y"
+                        | "source_offset_z"
+                        | "source_in_inches"
+                        | "source_in_meters"
+                ) {
+                    return Ok(());
+                }
+                let value = required(tag, b"value")?;
+                let role = roles.get_mut(&key).unwrap();
+                if name == "precise_seam_type" && role.is_none() {
+                    *role = Some(Modifier::Seam(target(&value)?));
+                } else if crate::mesh::InfillVolume::OPTIONS.contains(&legacy::current(&name)) {
+                    if value.len() > crate::mesh::InfillVolume::value_limit(legacy::current(&name))
+                    {
+                        return Err("Parametro del modificatore troppo lungo.".into());
+                    }
+                    let Modifier::Infill(options) =
+                        role.get_or_insert_with(|| Modifier::Infill(BTreeMap::new()))
+                    else {
+                        return Err("Modificatore 3MF con ruoli misti.".into());
+                    };
+                    if options
+                        .insert(name.into_owned(), value.to_string())
+                        .is_some()
+                    {
+                        return Err("Parametro del modificatore duplicato.".into());
+                    }
+                } else if !(matches!(role, Some(Modifier::Seam(_)))
+                    || name == "extruder" && value == "0")
+                {
+                    return Err(format!(
+                        "Opzione del modificatore 3MF non supportata: {name}"
+                    ));
+                }
             }
             _ => {}
         }
         Ok(())
     })?;
+    for id in &modifiers {
+        if let Some(Some(Modifier::Infill(options))) = roles.get_mut(id) {
+            legacy::migrate_modifier(options);
+        }
+    }
     if modifiers.iter().any(|k| roles[k].is_none()) {
         return Err("Il 3MF contiene un modificatore non supportato.".into());
     }

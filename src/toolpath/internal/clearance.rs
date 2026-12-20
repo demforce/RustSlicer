@@ -1,12 +1,20 @@
 //! A round internal bridge may extend through several thin layers. Keep
 //! only the sparse and occupied regions in reach of the next bridge.
-use super::{Band, Region, Surface};
+use super::{Band, Process, Region, Surface};
 use crate::slice::Planes;
 use geo::BooleanOps;
 use std::{borrow::Cow, collections::VecDeque, rc::Rc};
 
 #[derive(Clone, Default)]
 pub(crate) struct Clearance {
+    pub(crate) shared: Option<Region>,
+    // The full upper outline still defines the shell. Only its actual
+    // post-perimeter interiors can receive an internal bridge.
+    pub(crate) painted_roof: Vec<Rc<super::Section>>,
+    // Footprint of the bridge ends on the physical perimeter below.
+    pub(crate) painted_landing: Option<Region>,
+    // The island and both ends must follow the same set of anchors.
+    pub(crate) painted_angle: Option<f64>,
     depth: f64,
     layers: VecDeque<(f64, Rc<Masks>)>,
 }
@@ -36,6 +44,35 @@ impl Clearance {
 
     pub fn active(&self) -> bool {
         self.depth > 0.
+    }
+
+    // A material boundary may split a sparse layer into islands too
+    // small for sparse infill. Reserve a landing on the lower layer
+    // using the upper material's own post-perimeter area.
+    pub(in crate::toolpath) fn small_roof(
+        &self,
+        next: &Band,
+        count: usize,
+        p: Process,
+        surface: Surface,
+    ) -> Option<Region> {
+        let last = next.index + 1 == count;
+        if surface.min_sparse_area <= 0.
+            || p.density == 0
+            || p.density == 100
+            || next.index < p.bottom
+            || (p.top > 0 && last)
+        {
+            return None;
+        }
+        let mut small = Region::empty();
+        for section in &self.painted_roof {
+            let selected = section.small_fill(&section.fill, surface, last);
+            if !selected.0.is_empty() {
+                small.0.extend(section.fill.intersection(&selected).0);
+            }
+        }
+        (!small.0.is_empty()).then_some(small)
     }
 
     pub fn record(

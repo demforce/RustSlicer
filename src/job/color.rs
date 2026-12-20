@@ -140,6 +140,13 @@ struct Section<'a> {
 }
 const COMPLEX: &str = "La segmentazione supera il limite di lavoro per le facce dipinte.";
 
+// Actual faces take priority over projected shells. Among overlapping
+// projections Orca subtracts assigned regions in ascending filament order
+// and restores the underlying material (zero) last.
+fn priority(step: usize, id: u8) -> (bool, bool, u8, usize) {
+    (step != 0, id == 0, id, step)
+}
+
 impl Section<'_> {
     fn sample(&self, p: Point2, work: &mut usize) -> Result<u8, String> {
         *work = work.checked_sub(1).ok_or(COMPLEX)?;
@@ -174,7 +181,7 @@ impl Section<'_> {
                 }
             }
         }
-        let mut best = (usize::MAX, side);
+        let mut best = None;
         for (dir, (delta, id)) in near.into_iter().enumerate() {
             // The unpainted surface also projects: it restores the original
             // role's material over a colored side wall.
@@ -189,13 +196,13 @@ impl Section<'_> {
             // Deeper projections are inset by one width plus one pitch on
             // each step, leaving the edge to its own perimeter material.
             if step < self.penetration[dir].max(1)
-                && step < best.0
+                && best.is_none_or(|(s, color)| priority(step, id) < priority(s, color))
                 && d + 1e-8 >= step as f64 * self.inset
             {
-                best = (step, id);
+                best = Some((step, id));
             }
         }
-        Ok(best.1)
+        Ok(best.map_or(side, |(_, id)| id))
     }
 
     fn trace(

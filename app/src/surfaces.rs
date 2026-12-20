@@ -61,6 +61,7 @@ fn pattern(u: &mut ui::Ui, value: &mut Pattern) {
         (Pattern::Rectilinear, "Rettilineo"),
         (Pattern::Aligned, "Rettilineo allineato"),
         (Pattern::Concentric, "Concentrico"),
+        (Pattern::SpiralInset, "Spirale a rientrare"),
     ];
     let choices = choices
         .into_iter()
@@ -79,7 +80,9 @@ fn face(u: &mut ui::Ui, face: &mut Face, direction: &mut Option<f64>, min: f64) 
     pattern(u, &mut face.pattern);
     if matches!(
         face.pattern,
-        Pattern::Concentric | Pattern::Plane(Plane::Archimedean | Plane::Octagram)
+        Pattern::Concentric
+            | Pattern::SpiralInset
+            | Pattern::Plane(Plane::Archimedean | Plane::Octagram)
     ) {
         u.horizontal_wrapped(|u| {
             for (v, s) in [
@@ -91,7 +94,7 @@ fn face(u: &mut ui::Ui, face: &mut Face, direction: &mut Option<f64>, min: f64) 
             }
         });
     }
-    if face.pattern != Pattern::Concentric {
+    if !matches!(face.pattern, Pattern::Concentric | Pattern::SpiralInset) {
         u.horizontal(|u| {
             let mut active = direction.is_some();
             if u.checkbox(&mut active, "Angolo fisso").changed() {
@@ -275,11 +278,14 @@ pub fn controls(
         ] {
             u.label(label);
             u.horizontal(|u| {
+                let max = if length.percent { f64::from(f32::MAX) } else { 1000. };
                 u.add(ui::DragValue::new(&mut length.value)
-                    .range(0.0..=1000.)
+                    .range(0.0..=max)
                     .speed(if length.percent { 1. } else { 0.1 }));
                 u.radio_value(&mut length.percent, true, "% passo");
-                u.radio_value(&mut length.percent, false, "mm");
+                if u.radio_value(&mut length.percent, false, "mm").changed() {
+                    length.value = length.value.min(1000.);
+                }
             });
         }
         u.small("Sotto 0,05 mm il massimo disattiva gli ancoraggi. I motivi incrociati possono ancora unire estremi vicini.");
@@ -369,14 +375,12 @@ pub fn controls(
         u.checkbox(&mut b.slowdown, "Rallenta sugli sbalzi");
         if b.slowdown {
             u.checkbox(&mut b.curled, "Rallenta sui perimetri arricciati")
-                .on_hover_text("Stima il sollevamento degli spigoli sugli strati precedenti. Interpola le velocità in base alla parte del cordone che sporge.");
-            let labels = if b.curled {
-                u.small("Interpolazione dal 10% di sbalzo alla velocità indicata per ciascuna soglia.");
-                ["25%", "50%", "75%", "87%"]
-            } else {
-                ["10–25%", "25–50%", "50–75%", "75–100%"]
-            };
-            for (band, rate) in labels
+                .on_hover_text("Tiene conto del sollevamento stimato degli spigoli sugli strati precedenti.");
+            u.small("Dal 10% di sbalzo la velocità varia gradualmente tra le soglie.");
+            if !b.curled {
+                u.small("Dall’87% al 100% si passa alla velocità dei ponti.");
+            }
+            for (band, rate) in ["25%", "50%", "75%", "87%"]
                 .into_iter()
                 .zip(&mut b.speeds)
             {
@@ -390,7 +394,7 @@ pub fn controls(
                     u.checkbox(&mut rate.percent, "Relativa");
                 });
             }
-            u.label("0 mantiene la velocità della parete.");
+            u.label("0 usa la velocità di riferimento della parete.");
         }
     });
     u.collapsing("Ponti interni", |u| {

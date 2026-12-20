@@ -1,4 +1,4 @@
-//! Speed planning for walls above a curling edge. Keep predictions separate
+//! Interpolate overhang speeds with optional curl prediction. Keep predictions separate
 //! from emitted moves: a seam gap or a speed split must not change the
 //! curvature used to predict the next layer.
 use super::{Band, Move, Paths, Point2, Role, Section, length, mix};
@@ -13,6 +13,7 @@ type Edge = GeomWithData<Line, f64>;
 
 #[derive(Default)]
 pub(crate) struct State {
+    predict_curl: bool,
     previous: RTree<Edge>,
     raised: bool,
     // Consecutive identical sections after all lift has decayed. Once
@@ -22,6 +23,13 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub fn new(predict_curl: bool) -> Self {
+        Self {
+            predict_curl,
+            ..Self::default()
+        }
+    }
+
     pub fn reusable(&self, band: &Band, ramp: usize) -> bool {
         self.stable >= 3
             && band.index >= ramp + 2
@@ -38,6 +46,7 @@ impl State {
         band: &Band,
         lower: Option<&Band>,
         motion: &Motion,
+        local: &crate::profile::Deposition,
     ) -> Result<(), String> {
         let boundary = lower.map(|b| {
             self.boundary
@@ -49,6 +58,7 @@ impl State {
             let input = paths.moves.split_off(start);
             paths.remaining += input.len();
             let mut probes = Probes::default();
+            let mut last_request = None;
             for mut m in input {
                 if !matches!(
                     m.role,
@@ -58,23 +68,44 @@ impl State {
                     paths.moves.push(m);
                     continue;
                 }
+                let local = if m.local_rate == 0 {
+                    local
+                } else {
+                    &paths.local_fill.rates[usize::from(m.local_rate) - 1]
+                };
+                if crate::bridge::WallCuts::for_layer(motion, local)
+                    != crate::bridge::WallCuts::Interpolate
+                {
+                    paths.charge(1)?;
+                    paths.moves.push(m);
+                    continue;
+                }
                 // During planning, bypass the discrete speed bands. G-code,
                 // timing and pressure advance all read the resulting limit.
                 m.curled_speed = u16::MAX;
-                let h = motion.surface.bead_height(m.role, m.width, band.thickness);
-                let rates = Rates::new(
-                    motion,
-                    &m,
-                    h,
-                    band.index + paths.raft_layers,
-                    band.section.options.scarf,
-                );
+                let predict = local.surface.external.curled;
+                let h = local.surface.bead_height(m.role, m.width, band.thickness);
+                let rates = Rates::new(motion, &m, h, band.index + paths.raft_layers, local);
+                // Bridge roles already use bridge cooling. If even the
+                // slowest endpoint cannot lower the commanded feed, a
+                // crossing of the supporting contour needs no extra move.
+                if !predict
+                    && matches!(m.role, Role::Overhang | Role::Bridge)
+                    && rates
+                        .values
+                        .iter()
+                        .all(|v| v.round() >= rates.requested - 1.)
+                {
+                    paths.charge(1)?;
+                    paths.moves.push(m);
+                    continue;
+                }
                 let samples = probes.samples(mask, &m, &rates, paths.remaining)?;
                 paths.charge(samples.len() - 1)?;
                 for pair in samples.windows(2) {
                     let [a, b] = [pair[0], pair[1]];
                     let mut part = m.section(a.t, b.t);
-                    let curl = if self.raised {
+                    let curl = if predict && self.raised {
                         self.influence(&part, h)
                     } else {
                         0.
@@ -85,7 +116,23 @@ impl State {
                         .min(rates.speed(curl));
                     if limit < rates.requested - 1. {
                         part.curled_speed = limit.max(1.) as u16;
+                        // The reference writer suppresses changes of at most
+                        // 1 mm/s relative to the last commanded feed in this
+                        // path. Returning to the nominal speed always wins.
+                        if !part.seam
+                            && !part.starts_path
+                            && last_request == Some(rates.requested)
+                            && let Some(prev) = paths.moves.last()
+                            && prev.role == part.role
+                            && prev.to == part.from
+                            && prev.width == part.width
+                            && prev.filament == part.filament
+                            && prev.curled_speed.abs_diff(part.curled_speed) <= 1
+                        {
+                            part.curled_speed = prev.curled_speed;
+                        }
                     }
+                    last_request = Some(rates.requested);
                     // Fan overlap accounts for both the physical overhang
                     // and the estimated lift. Speed takes the slower limit.
                     let unsupported = a.ratio.max(b.ratio) + curl;
@@ -97,12 +144,17 @@ impl State {
             }
         }
         let repeated = lower.is_some_and(|b| Rc::ptr_eq(&b.section, &band.section));
-        if !repeated || self.stable == 0 {
+        if !self.predict_curl {
+            // No lift carries over to the next layer. Reuse starts only
+            // once both the current and the replayed layer have support
+            // from the same section.
+            self.stable = if repeated { self.stable + 1 } else { 0 };
+        } else if !repeated || self.stable == 0 {
             self.predict(
                 band,
                 boundary.as_ref().map(|(_, m)| m),
                 paths.nominal,
-                motion.surface.external.detect_walls,
+                local.surface.external.detect_walls,
             )?;
             self.stable = usize::from(repeated && self.previous.iter().all(|e| e.data == 0.));
         } else {
@@ -171,11 +223,18 @@ struct Rates {
 }
 
 impl Rates {
-    fn new(motion: &Motion, m: &Move, h: f64, index: usize, scarf: crate::scarf::Scarf) -> Self {
+    fn new(
+        motion: &Motion,
+        m: &Move,
+        h: f64,
+        index: usize,
+        local: &crate::profile::Deposition,
+    ) -> Self {
+        let scarf = local.scarf;
         let area =
             bead_pitch(m.width, h) * h * m.scarf.map_or(1., |s| scarf.flow * f64::from(s.flow));
-        let (flow, requested) = motion.rate(m, index, h, area, m.scarf.map(|_| scarf.speed));
-        let mut reference = motion.speed[usize::from(m.role != Role::OuterWall)];
+        let (flow, requested) = motion.rate(local, m, index, h, area, m.scarf.map(|_| scarf.speed));
+        let mut reference = local.speed[usize::from(m.role != Role::OuterWall)];
         if motion.max_flow > 0. {
             reference = reference.min(motion.max_flow / (flow * motion.filament_area()));
         }
@@ -183,14 +242,14 @@ impl Rates {
             reference = reference.min(scarf.speed.resolve(reference));
         }
         let mut values = [reference; 6];
-        for (rate, slot) in motion.surface.external.speeds.iter().zip(&mut values[1..]) {
+        for (rate, slot) in local.surface.external.speeds.iter().zip(&mut values[1..]) {
             let speed = rate.resolve(reference);
             if speed >= 0.5 {
                 *slot = speed;
             }
         }
-        values[5] = if m.role == Role::Bridge {
-            motion.surface.bridge.base_speed
+        values[5] = if !local.surface.external.curled || m.role == Role::Bridge {
+            local.surface.bridge.base_speed
         } else {
             values[4]
         };

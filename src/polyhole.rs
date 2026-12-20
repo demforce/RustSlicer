@@ -1,8 +1,13 @@
 //! Convert a run of near-circular holes to circumscribed regular polygons.
 //! The first member anchors the radius and center so a small per-layer drift
 //! cannot propagate through the entire model.
+use crate::mesh::{InfillVolume, LayerRange};
 use crate::scarf::Amount;
-use geo::{Centroid, Coord, LineString, MultiPolygon, Polygon, Validation};
+use geo::{
+    BooleanOps, Centroid, Coord, Intersects, LineString, MultiLineString, MultiPolygon, Polygon,
+    Validation,
+};
+use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,6 +33,36 @@ impl Default for Polyholes {
 }
 
 impl Polyholes {
+    pub(crate) fn set(&mut self, key: &str, v: &str) -> Result<(), String> {
+        let invalid = || format!("Valore non valido per {key}: {v}");
+        match key {
+            "hole_to_polyhole" => self.enabled = crate::options::parse_flag(key, v)?,
+            "hole_to_polyhole_twisted" => self.twist = crate::options::parse_flag(key, v)?,
+            "hole_to_polyhole_max_edges" => self.max_edges = v.parse().map_err(|_| invalid())?,
+            "hole_to_polyhole_threshold" => {
+                self.threshold = Amount {
+                    value: v
+                        .strip_suffix('%')
+                        .unwrap_or(v)
+                        .parse()
+                        .map_err(|_| invalid())?,
+                    percent: v.ends_with('%'),
+                }
+            }
+            _ => return Err(invalid()),
+        }
+        self.validate()
+    }
+
+    pub(crate) fn overlay(mut self, options: &BTreeMap<String, String>) -> Result<Self, String> {
+        for &key in LayerRange::HOLE_OPTIONS {
+            if let Some(value) = options.get(key) {
+                self.set(key, value)?;
+            }
+        }
+        Ok(self)
+    }
+
     pub(crate) fn validate(self) -> Result<(), String> {
         if self.max_edges < 3 || !self.threshold.value.is_finite() || self.threshold.value < 0. {
             return Err("Parametri dei fori poligonali non validi.".into());
@@ -107,32 +142,140 @@ impl Circle {
     }
 }
 
+// A hole belongs to a print region only if that region retains the
+// complete closed contour. Looking at the centre would select modifiers
+// lying in empty space, and testing just the vertices misses narrow cuts.
+fn owner(
+    ring: &LineString,
+    base: Polyholes,
+    volumes: &[InfillVolume],
+    masks: &[(usize, MultiPolygon)],
+) -> Result<Option<Polyholes>, String> {
+    if masks.is_empty() {
+        return Ok(base.enabled.then_some(base));
+    }
+    let mut parts = Vec::new();
+    for (id, mask) in masks {
+        if !mask.intersects(ring) {
+            continue;
+        }
+        if parts.is_empty() {
+            parts.push((MultiLineString(vec![ring.clone()]), base, BTreeMap::new()));
+        }
+        let options = &volumes[*id].options;
+        for i in 0..parts.len() {
+            let (lines, config, settings) = &mut parts[i];
+            let inside = mask.clip(lines, false);
+            if inside.0.is_empty() {
+                continue;
+            }
+            let updated = config.overlay(options)?;
+            let mut keys = settings.clone();
+            for (key, value) in options {
+                if !LayerRange::HOLE_OPTIONS.contains(&key.as_str()) {
+                    keys.insert(key.as_str(), value.as_str());
+                }
+            }
+            if *config == updated && keys == *settings {
+                continue;
+            }
+            let outside = mask.clip(lines, true);
+            if outside.0.is_empty() {
+                *config = updated;
+                *settings = keys;
+            } else {
+                *lines = outside;
+                if parts.len() >= 256 {
+                    return Err("Troppe regioni sul bordo di un foro.".into());
+                }
+                parts.push((inside, updated, keys));
+            }
+        }
+    }
+    let Some((_, config, keys)) = parts.first() else {
+        return Ok(base.enabled.then_some(base));
+    };
+    Ok(
+        (config.enabled && parts.iter().all(|(_, c, k)| c == config && k == keys))
+            .then_some(*config),
+    )
+}
+
 struct Candidate {
     island: usize,
     hole: usize,
     circle: Circle,
+    config: Polyholes,
     confirmed: bool,
+}
+
+// PrintObject keeps only the first accepted run for a given hole ID.
+// Record its last layer so a gap in a modifier cannot restart that run.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct HoleId {
+    center: [i64; 2],
+    radius: i64,
+    tolerance: i64,
+    twist: bool,
+    max_edges: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct Runs(BTreeMap<HoleId, usize>);
+
+impl Runs {
+    fn accept(&mut self, candidate: &Candidate, layer: usize) -> bool {
+        let scale = |mm: f64| (mm * 1e6).round() as i64;
+        let Circle {
+            center,
+            radius,
+            tolerance,
+        } = candidate.circle;
+        let id = HoleId {
+            center: [scale(center.x), scale(center.y)],
+            radius: scale(radius),
+            tolerance: scale(tolerance),
+            twist: candidate.config.twist,
+            max_edges: candidate.config.max_edges,
+        };
+        let last = self.0.entry(id).or_insert(layer);
+        if layer > *last + 1 {
+            return false;
+        }
+        *last = layer;
+        true
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct Candidates(Vec<Candidate>);
 
 impl Candidates {
-    pub fn detect(material: &MultiPolygon, config: Polyholes, first: bool) -> Self {
+    pub fn detect(
+        material: &MultiPolygon,
+        base: Polyholes,
+        first: bool,
+        volumes: &[InfillVolume],
+        masks: &[(usize, MultiPolygon)],
+    ) -> Result<Self, String> {
         let mut found = Vec::new();
         for (island, p) in material.iter().enumerate() {
             for (hole, ring) in p.interiors().iter().enumerate() {
-                if let Some(circle) = Circle::detect(ring, config.threshold) {
+                if ring.0.len() > 9
+                    && let Some(config) = owner(ring, base, volumes, masks)?
+                    && let Some(circle) = Circle::detect(ring, config.threshold)
+                {
                     found.push(Candidate {
                         island,
                         hole,
                         circle,
+                        config,
                         confirmed: first,
                     });
                 }
             }
         }
-        Self(found)
+        Ok(Self(found))
     }
 
     pub fn link(&mut self, next: &mut Self) {
@@ -148,7 +291,10 @@ impl Candidates {
             {
                 current.confirmed = true;
                 other.confirmed = true;
+                // Orca builds one polygon sequence from the first
+                // section of each uninterrupted run.
                 other.circle = current.circle;
+                other.config = current.config;
             }
         }
     }
@@ -156,16 +302,20 @@ impl Candidates {
     pub fn replace(
         self,
         material: &mut MultiPolygon,
-        config: Polyholes,
         nozzle: f64,
         layer: usize,
+        runs: &mut Runs,
     ) -> Result<(), String> {
         if !self.0.iter().any(|c| c.confirmed) {
             return Ok(());
         }
-        for c in self.0.into_iter().filter(|c| c.confirmed) {
+        for c in self
+            .0
+            .into_iter()
+            .filter(|c| c.confirmed && runs.accept(c, layer))
+        {
             material.0[c.island]
-                .interiors_mut(|rings| rings[c.hole] = c.circle.polygon(config, nozzle, layer));
+                .interiors_mut(|rings| rings[c.hole] = c.circle.polygon(c.config, nozzle, layer));
         }
         // A low edge cap may push a vertex outside the part or into another
         // hole. Never plan a wall on a self-intersecting section.
@@ -223,10 +373,28 @@ mod tests {
 
     #[test]
     fn matching_survives_reordered_holes_without_accumulating_drift() {
-        let cfg = Polyholes::default();
-        let mut a = Candidates::detect(&plate(vec![bore(-3., 2.), bore(3., 1.)]), cfg, false);
-        let mut b = Candidates::detect(&plate(vec![bore(3., 1.), bore(-2.992, 2.)]), cfg, false);
-        let mut c = Candidates::detect(&plate(vec![bore(-2.984, 2.)]), cfg, false);
+        let cfg = Polyholes {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut a = Candidates::detect(
+            &plate(vec![bore(-3., 2.), bore(3., 1.)]),
+            cfg,
+            false,
+            &[],
+            &[],
+        )
+        .unwrap();
+        let mut b = Candidates::detect(
+            &plate(vec![bore(3., 1.), bore(-2.992, 2.)]),
+            cfg,
+            false,
+            &[],
+            &[],
+        )
+        .unwrap();
+        let mut c =
+            Candidates::detect(&plate(vec![bore(-2.984, 2.)]), cfg, false, &[], &[]).unwrap();
         a.link(&mut b);
         b.link(&mut c);
         assert!(a.0.iter().chain(&b.0).all(|candidate| candidate.confirmed));
@@ -236,11 +404,15 @@ mod tests {
 
     #[test]
     fn a_single_layer_bore_only_qualifies_at_the_plate() {
-        let cfg = Polyholes::default();
+        let cfg = Polyholes {
+            enabled: true,
+            ..Default::default()
+        };
         for first in [false, true] {
             let mut geometry = plate(vec![bore(0., 2.)]);
-            Candidates::detect(&geometry, cfg, first)
-                .replace(&mut geometry, cfg, 0.4, 0)
+            Candidates::detect(&geometry, cfg, first, &[], &[])
+                .unwrap()
+                .replace(&mut geometry, 0.4, 0, &mut Runs::default())
                 .unwrap();
             assert_eq!(
                 geometry.0[0].interiors()[0].0.len(),
@@ -253,15 +425,19 @@ mod tests {
             ..cfg
         };
         assert!(
-            Candidates::detect(&geometry, limit, true)
-                .replace(&mut geometry, limit, 0.4, 0)
+            Candidates::detect(&geometry, limit, true, &[], &[])
+                .unwrap()
+                .replace(&mut geometry, 0.4, 0, &mut Runs::default())
                 .is_err()
         );
     }
 
     #[test]
     fn convexity_and_midpoint_checks_reject_non_circular_profiles() {
-        let cfg = Polyholes::default();
+        let cfg = Polyholes {
+            enabled: true,
+            ..Default::default()
+        };
         let mut partial = bore(0., 2.);
         partial.0.drain(3..9);
         assert!(Circle::detect(&partial, cfg.threshold).is_none());

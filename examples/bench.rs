@@ -31,7 +31,7 @@ fn main() {
     let mut process = Process::default();
     let custom;
     let profile = match args[2].as_str() {
-        "profile" => {
+        "profile" | "export" => {
             custom = std::fs::read_to_string(args.get(4).expect("profile JSON path")).unwrap();
             Some(custom.as_str())
         }
@@ -47,9 +47,16 @@ fn main() {
         assert!(ignored.is_empty());
         motion
     });
+    // Build the job once so export measures the in-memory G-code writer.
+    let prepared = (args[2] == "export").then(|| {
+        Job::prepare_profile(&mesh, s, process, walls, profile.as_ref().unwrap().clone()).unwrap()
+    });
     let start = Instant::now();
     for _ in 0..repeats {
         match args[2].as_str() {
+            "export" => {
+                black_box(prepared.as_ref().unwrap().simulation_gcode());
+            }
             "load" => {
                 black_box(Model::from_bytes(black_box(&data)).unwrap());
             }
@@ -71,7 +78,7 @@ fn main() {
                 black_box(contours(&mesh, s.volume, s.position, s.height).unwrap());
             }
             _ => panic!(
-                "bench FILE load|job|walls|seams|hybrid|contours|profile REPEATS [profile.json]"
+                "bench FILE load|job|walls|seams|hybrid|contours|profile|export REPEATS [profile.json]"
             ),
         }
     }

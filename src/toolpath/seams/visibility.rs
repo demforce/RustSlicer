@@ -4,12 +4,18 @@
 use super::{cross, dot, sub};
 use crate::{
     mesh::{Mesh, Point, Triangle},
+    slice::Point2,
     toolpath::twister::Twister,
 };
 use std::{f64::consts::PI, sync::OnceLock};
 
+mod aperture;
 mod blockers;
+mod coverage;
+mod prism;
+use aperture::Aperture;
 use blockers::{Blockers, MAX_FACES, OFFSET, elevation};
+use coverage::{BINS, Coverage};
 
 fn rear_bias(rear: bool, normal: Point) -> f64 {
     if rear {
@@ -144,7 +150,22 @@ pub(super) struct Scene<'a> {
     ids: Vec<usize>,
     root: Node,
     sky: [Point; 25],
-    multipart: bool,
+    pub(super) multipart: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Flank {
+    origin: Point,
+    normal: Point,
+}
+
+impl Flank {
+    fn directions(self, sky: &[Point; 25]) -> [Point; 25] {
+        let normal = self.normal;
+        let tangent = unit([-normal[1], normal[0], 0.]);
+        let up = cross(normal, tangent);
+        sky.map(|[x, y, z]| along(along(normal.map(|d| d * x), tangent, y), up, z))
+    }
 }
 
 impl<'a> Scene<'a> {
@@ -169,6 +190,63 @@ impl<'a> Scene<'a> {
             sky,
             multipart,
         }
+    }
+
+    // Query only the triangles at a sweep vertex, using the same BVH
+    // as the visibility rays. Do not retain all triangle/layer pairs.
+    fn face_at(
+        &self,
+        node: &Node,
+        p: Point,
+        test: &impl Fn(&Triangle) -> bool,
+    ) -> Option<&Triangle> {
+        if (0..3).any(|i| p[i] < node.low[i] - 1e-6 || p[i] > node.high[i] + 1e-6) {
+            return None;
+        }
+        if let Some(children) = &node.children {
+            return children
+                .iter()
+                .find_map(|child| self.face_at(child, p, test));
+        }
+        self.ids[node.first..node.end]
+            .iter()
+            .map(|&id| &self.faces[id])
+            .find(|face| test(face))
+    }
+
+    pub(super) fn outgoing(&self, p: Point) -> Option<Point2> {
+        let segment = |face: &Triangle| crate::slice::facet_segment(face, 0., p[2], [0.; 2]);
+        let face = self.face_at(&self.root, p, &|face| {
+            segment(face).is_some_and(|[a, _]| super::length(a, [p[0], p[1]]) < 1e-6)
+        })?;
+        let [_, end] = segment(face)?;
+        let i = (0..3).find(|&i| face[i][2] < p[2] && face[(i + 1) % 3][2] > p[2])?;
+        let [a, b, c] = [face[i], face[(i + 1) % 3], face[(i + 2) % 3]];
+        let normal = cross(sub(b, a), sub(c, a));
+        if normal[2] >= 0. {
+            return None;
+        }
+        let opposite = |other: &Triangle| {
+            (0..3)
+                .find(|&i| other[i] == b && other[(i + 1) % 3] == a)
+                .map(|i| other[(i + 2) % 3])
+        };
+        let other = self.face_at(&self.root, [end[0], end[1], p[2]], &|t| {
+            opposite(t).is_some()
+        })?;
+        let d = opposite(other)?;
+        // Orca's TriangleMeshSlicer suppresses a triangulation edge
+        // only if *both* opposite vertices lie within one grid unit
+        // of the other plane. A tiny turn in XY alone is insufficient.
+        let other_normal = cross(sub(a, b), sub(d, b));
+        let near = |n: Point, v: Point| dot(n, v).abs() <= 1e-6 * dot(n, n).sqrt();
+        if dot(normal, other_normal) > 0.
+            && near(normal, sub(d, a))
+            && near(other_normal, sub(c, b))
+        {
+            return None;
+        }
+        Some(end)
     }
 
     pub(super) fn has_sloped_faces(&self) -> bool {
@@ -228,7 +306,7 @@ impl<'a> Scene<'a> {
         found
     }
 
-    pub fn exposure(&self, p: Point, outward: Point, nozzle: f64, rear: bool) -> f64 {
+    fn flank(&self, p: Point, outward: Point, nozzle: f64) -> Flank {
         // Search from the bead toward the skin. Use its actual tilted
         // normal on a slope. A compensated path may have no surface here.
         let mut hit = (2. * nozzle, 0);
@@ -244,14 +322,31 @@ impl<'a> Scene<'a> {
             };
             surface = along(p, outward, hit.0);
         }
-        let tangent = unit([-normal[1], normal[0], 0.]);
-        let up = cross(normal, tangent);
-        let origin = along(surface, normal, 0.01);
-        let free = self
-            .sky
+        Flank {
+            origin: along(surface, normal, 0.01),
+            normal,
+        }
+    }
+
+    fn flanks(&self, p: Point, arms: [Point2; 2], nozzle: f64) -> [Flank; 2] {
+        let flank = |[x, y]: Point2, sign: f64| {
+            let origin = [p[0] + x * 0.5 * nozzle, p[1] + y * 0.5 * nozzle, p[2]];
+            self.flank(origin, [sign * y, -sign * x, 0.], nozzle)
+        };
+        [flank(arms[0], -1.), flank(arms[1], 1.)]
+    }
+
+    pub fn exposure(&self, p: Point, arms: [Point2; 2], nozzle: f64, rear: bool) -> f64 {
+        let [a, b] = self.flanks(p, arms, nozzle);
+        0.5 * (self.flank_exposure(a, rear) + self.flank_exposure(b, rear))
+    }
+
+    fn flank_exposure(&self, flank: Flank, rear: bool) -> f64 {
+        let Flank { origin, normal } = flank;
+        let free = flank
+            .directions(&self.sky)
             .iter()
-            .filter(|&&[x, y, z]| {
-                let dir = along(along(normal.map(|d| d * x), tangent, y), up, z);
+            .filter(|&&dir| {
                 !self.trace(
                     &self.root,
                     &Ray::new(origin, dir),
@@ -337,18 +432,24 @@ impl Neighborhoods {
 
 const COUNT: usize = 30_000;
 
-// Only the unit random variates depend on the fixed seed. Share them
-// across reslices, never the positions, normals or visibility results.
-fn draws() -> &'static [[f64; 3]] {
-    static DRAWS: OnceLock<Box<[[f64; 3]]>> = OnceLock::new();
-    DRAWS.get_or_init(|| {
-        let mut stream = Twister::new(27_644_437);
-        let mut uniform = || stream.next() as f64 / (u64::MAX as f64 + 1.);
-        (0..COUNT)
-            .map(|_| [uniform(), uniform().sqrt(), uniform()])
-            .collect()
-    })
-}
+// The seed and sample count are common to every mesh. Store the uniform
+// variates in read-only memory, keeping the square root in the projection
+// so it rounds exactly as in the original runtime stream.
+static DRAWS: [[f64; 3]; COUNT] = {
+    const SCALE: f64 = 1. / (u64::MAX as f64 + 1.);
+    let mut stream = Twister::new(27_644_437);
+    let mut samples = [[0.; 3]; COUNT];
+    let mut i = 0;
+    while i < COUNT {
+        samples[i] = [
+            stream.next() as f64 * SCALE,
+            stream.next() as f64 * SCALE,
+            stream.next() as f64 * SCALE,
+        ];
+        i += 1;
+    }
+    samples
+};
 
 // A probe can only receive samples from within its search sphere.
 // Reject a triangle if the sphere misses its plane, or if the disk
@@ -375,15 +476,91 @@ impl Surface {
     fn reachable(&self, p: Point, radius_sq: f64) -> bool {
         let height = dot(sub(p, self.face[0]), self.normal);
         let disk = radius_sq - height * height;
-        disk >= 0.
-            && self.inward.iter().zip(self.face).all(|(&n, a)| {
-                let side = dot(sub(p, a), n);
-                side >= 0. || side * side <= disk
-            })
+        if disk < 0. {
+            return false;
+        }
+        let mut outside = false;
+        for (&n, a) in self.inward.iter().zip(self.face) {
+            let side = dot(sub(p, a), n);
+            if side < 0. {
+                if side * side > disk {
+                    return false;
+                }
+                outside = true;
+            }
+        }
+        // Near an acute corner a disk can reach both extended edge
+        // lines but miss the triangle. When the projection lies behind
+        // both edges at a vertex, that vertex is the nearest point.
+        if outside {
+            for i in 0..3 {
+                let a = self.face[i];
+                let v = sub(p, a);
+                if dot(v, sub(self.face[(i + 1) % 3], a)) <= 0.
+                    && dot(v, sub(self.face[(i + 2) % 3], a)) <= 0.
+                {
+                    return dot(v, v) <= radius_sq;
+                }
+            }
+        }
+        true
+    }
+}
+
+// Enclose the search spheres in one box. If the probes occupy only
+// a small part of the mesh, most draws can be rejected using just one
+// coordinate. Project onto the axis with the largest relative span.
+struct Window {
+    lo: Point,
+    hi: Point,
+}
+
+impl Window {
+    fn new() -> Self {
+        Self {
+            lo: [f64::INFINITY; 3],
+            hi: [f64::NEG_INFINITY; 3],
+        }
+    }
+
+    fn include(&mut self, p: Point, radius: f64) {
+        for (i, x) in p.into_iter().enumerate() {
+            self.lo[i] = self.lo[i].min(x - radius);
+            self.hi[i] = self.hi[i].max(x + radius);
+        }
+    }
+
+    fn local(&self, root: &Node) -> bool {
+        (0..3).any(|i| (self.hi[i] - self.lo[i]) * 2. < root.high[i] - root.low[i])
+    }
+
+    // In normalized coordinates the interval of interest is [-1, 1].
+    // These are the constant and the two barycentric coefficients.
+    fn project(&self, [a, b, c]: Triangle) -> Point {
+        let mut clip = [0.; 3];
+        let mut best = 0.;
+        for k in 0..3 {
+            let lo = a[k].min(b[k]).min(c[k]);
+            let hi = a[k].max(b[k]).max(c[k]);
+            let margin = 1e-7 + 64. * f64::EPSILON * lo.abs().max(hi.abs());
+            let span = self.hi[k] - self.lo[k] + 2. * margin;
+            let score = (hi - lo) / span;
+            if score > best {
+                best = score;
+                let scale = 2. / span;
+                clip = [
+                    (a[k] - self.lo[k] + margin) * scale - 1.,
+                    (b[k] - a[k]) * scale,
+                    (c[k] - a[k]) * scale,
+                ];
+            }
+        }
+        clip
     }
 }
 
 pub(super) struct Field {
+    aperture: Option<Aperture>,
     blockers: Vec<OnceLock<Box<Blockers>>>,
     samples: Neighborhoods,
     radius: f64,
@@ -405,7 +582,7 @@ impl Field {
             .collect();
         // A coarse index on cumulative surface area skips the binary
         // search when a stratum lies inside a single triangle.
-        const BINS: usize = 1024;
+
         let mut next = 0;
         let hints: [usize; BINS] = std::array::from_fn(|i| {
             let lower = i as f64 * f64::from(total) / BINS as f64;
@@ -463,27 +640,74 @@ impl Field {
         let mut samples = Neighborhoods::default();
         let mut active = false;
         let radius_sq = (radius + 1e-7).powi(2);
+        let mut window = Window::new();
+        // Bound both the number of tiles and the work of projecting
+        // probe disks. Dense meshes still use the original grid.
+        let bounded = probes
+            .size_hint()
+            .1
+            .is_some_and(|n| n.saturating_mul(scene.faces.len()) <= 65_536)
+            && scene.faces.len() <= 256;
+        let mut nearby = Vec::new();
         for p in probes {
+            window.include(p, radius + 1e-7);
             if recessed
                 .as_ref()
                 .is_none_or(|faces| faces.iter().any(|f| f.reachable(p, radius_sq)))
             {
+                if bounded {
+                    nearby.push(p);
+                }
                 samples.include(cell(p, radius));
                 active = true;
             }
         }
-        let random = if active { draws() } else { &[] };
-        for &[pick, u, v] in random {
+        let local = active && window.local(&scene.root);
+        // Only a bin wholly inside one face has a known projection.
+        // On a straddling bin the zero coefficients let all draws through.
+        let clips = local.then(|| {
+            let mut clips = vec![[0.; 3]; BINS];
+            for (i, &id) in hints.iter().enumerate() {
+                let end = (i + 1) as f64 * f64::from(total) / BINS as f64;
+                if f64::from(areas[id]) > end {
+                    clips[i] = window.project(scene.faces[id]);
+                }
+            }
+            clips
+        });
+        let coverage = planes
+            .as_ref()
+            .filter(|_| active && bounded && !local)
+            .map(|info| Coverage::new(scene.faces, info, &nearby, radius, &hints, &areas));
+        let random = if active { DRAWS.as_slice() } else { &[] };
+        for (i, &[pick, u, v]) in random.iter().enumerate() {
+            if coverage.as_ref().is_some_and(|m| !m.contains(i)) {
+                continue;
+            }
+            let bin = ((pick * BINS as f64) as usize).min(BINS - 1);
+            let u = u.sqrt();
+            let x = u * (1. - v);
+            let y = u * v;
+            if let Some(clips) = &clips {
+                let [offset, b, c] = clips[bin];
+                if (offset + b * x + c * y).abs() > 1. {
+                    continue;
+                }
+            }
             let area = pick * f64::from(total);
-            let start = hints[((pick * BINS as f64) as usize).min(BINS - 1)];
+            let start = hints[bin];
             let index = if f64::from(areas[start]) > area {
                 start
             } else {
                 (start + areas[start..].partition_point(|&v| f64::from(v) <= area))
                     .min(areas.len() - 1)
             };
+
             let [a, b, c] = scene.faces[index];
-            let point = along(along(a, sub(b, a), u * (1. - v)), sub(c, a), u * v);
+            let point = along(along(a, sub(b, a), x), sub(c, a), y);
+            if local && (0..3).any(|i| point[i] < window.lo[i] || point[i] > window.hi[i]) {
+                continue;
+            }
             let bin = cell(point, radius);
             let Some(bucket) = samples.bucket(bin) else {
                 continue;
@@ -513,6 +737,10 @@ impl Field {
             [r * c, r * s, height]
         });
         Self {
+            aperture: planes
+                .as_ref()
+                .filter(|_| active && scene.faces.len() <= 256)
+                .and_then(|p| Aperture::new(scene, p, |n| Self::orient(directions, n))),
             blockers,
             samples,
             radius,
@@ -522,6 +750,9 @@ impl Field {
     }
 
     fn oriented(&self, normal: Point) -> [Point; 15] {
+        Self::orient(self.directions, normal)
+    }
+    fn orient(directions: [Point; 15], normal: Point) -> [Point; 15] {
         let axis = if normal[0].abs() > 0.99 {
             [0., 1., 0.]
         } else {
@@ -529,13 +760,19 @@ impl Field {
         };
         let y = unit(cross(normal, axis));
         let x = cross(y, normal);
-        self.directions
-            .map(|[a, b, c]| along(along(normal.map(|d| d * c), x, a), y, b))
+        directions.map(|[a, b, c]| along(along(normal.map(|d| d * c), x, a), y, b))
     }
 
     fn trace(&self, scene: &Scene, sample: &Sample) -> f64 {
         let normal = sample.normal;
         let origin = along(sample.position, normal, OFFSET);
+        if let Some(visible) = self
+            .aperture
+            .as_ref()
+            .and_then(|a| a.visible(scene, sample.face, origin))
+        {
+            return visible as f64 / 25. + rear_bias(self.rear, normal);
+        }
         let blockers = self.blockers.get(sample.face).map(|b| {
             b.get_or_init(|| {
                 Box::new(Blockers::new(
@@ -616,6 +853,91 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_nonplanar_facet_joint_can_split_a_sloping_wall() {
+        let a = [0., 0., 0.];
+        let b = [4., 0., 0.];
+        let c = [4., -1., 1.];
+        for (error, expected) in [(0., None), (1e-6, None), (2e-6, Some([2., -0.5]))] {
+            let d = [0., -1. + error, 1.];
+            let faces = [[a, b, c], [a, c, d]];
+            let scene = Scene::from_faces(&faces, false);
+            assert_eq!(scene.outgoing([0., d[1] * 0.5, 0.5]), expected);
+        }
+    }
+
+    #[test]
+    fn embedded_draws_match_the_runtime_seam_stream() {
+        let mut stream = Twister::new(27_644_437);
+        for &sample in &DRAWS {
+            for value in sample {
+                assert_eq!(value, stream.next() as f64 / (u64::MAX as f64 + 1.));
+            }
+        }
+    }
+
+    #[test]
+    fn projected_window_keeps_boundary_samples_at_large_offsets() {
+        for origin in [-1e6, 0., 1e6] {
+            for axis in 0..3 {
+                let mut area = Window::new();
+                area.include([origin; 3], 0.125);
+                let mut a = [origin; 3];
+                let mut b = a;
+                let mut c = a;
+                a[axis] -= 200.;
+                b[axis] += 200.;
+                c[(axis + 1) % 3] += 1e-6;
+                let [offset, u, v] = area.project([a, b, c]);
+                for t in [-0.125, 0., 0.125] {
+                    let x = 0.25 + t / 400.;
+                    let y = 0.5;
+                    assert!((offset + u * x + v * y).abs() <= 1.);
+                }
+                assert!(offset.abs() > 1.);
+                assert!((offset + u).abs() > 1.);
+            }
+        }
+    }
+
+    #[test]
+    fn local_sampling_retains_the_exact_exposure_of_a_full_window() {
+        // The small faces straddle the area bins of the two long walls.
+        // Include both extremes in the reference to disable the local cut.
+        let mut faces = Vec::new();
+        for (z, span) in [(0., 15.), (0.25, 0.08), (0.5, 14.)] {
+            let a = [-span, -1., z];
+            let b = [span, -1., z];
+            let c = [span, 1., z];
+            let d = [-span, 1., z];
+            faces.extend([[a, b, c], [c, d, a]]);
+        }
+        let probes: Vec<_> = (-8..=8)
+            .flat_map(|x| (0..=4).map(move |z| [x as f64 / 12., 0.03, z as f64 / 8.]))
+            .collect();
+        let scene = Scene::from_faces(&faces, false);
+        for rear in [false, true] {
+            let small = Field::new(&scene, rear, probes.iter().copied());
+            let full = Field::new(
+                &scene,
+                rear,
+                probes
+                    .iter()
+                    .copied()
+                    .chain([scene.root.low, scene.root.high]),
+            );
+            let size = |f: &Field| f.samples.buckets.iter().map(Vec::len).sum::<usize>();
+            assert!(size(&small) > 0 && size(&small) < size(&full));
+            let mut occluded = false;
+            for &p in &probes {
+                let reference = full.exposure(&scene, p);
+                occluded |= reference < 1.;
+                assert_eq!(small.exposure(&scene, p), reference);
+            }
+            assert!(occluded);
+        }
+    }
+
+    #[test]
     fn probe_sphere_can_reach_an_edge_but_miss_the_adjacent_plane_patch() {
         let face = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
         let tri = Surface::new(face, [0., 0., 1.]);
@@ -623,6 +945,16 @@ mod tests {
         assert!(tri.reachable([-0.15, 0.3, -0.2], 0.251_f64.powi(2)));
         assert!(!tri.reachable([-0.15, 0.3, 0.2], 0.249_f64.powi(2)));
         assert!(!tri.reachable([0.7, 0.7, 0.], 0.25_f64.powi(2)));
+    }
+
+    #[test]
+    fn probe_beyond_a_sharp_tip_must_reach_the_vertex() {
+        let face = [[0., 0., 0.], [7., 0., 0.], [7., 2., 0.]];
+        let tri = Surface::new(face, [0., 0., 1.]);
+        // Both extended lines pass within the search radius.
+        assert!(!tri.reachable([-0.27, 0.1, 0.], 0.24_f64.powi(2)));
+        assert!(tri.reachable([-0.18, 0.1, 0.], 0.24_f64.powi(2)));
+        assert!(tri.reachable([1., -0.1, 0.], 0.24_f64.powi(2)));
     }
 
     #[test]

@@ -339,3 +339,178 @@ fn scarf_and_vase_have_only_one_z_ramp() {
             .all(|m| !m.contoured())
     );
 }
+
+fn zone(y: [f64; 2], options: &[(&str, &str)]) -> orca_rust_core::mesh::InfillVolume {
+    orca_rust_core::mesh::InfillVolume {
+        faces: support::stock(3., false)
+            .triangles()
+            .iter()
+            .map(|t| t.map(|[x, b, z]| [x, y[0] + b * (y[1] - y[0]) / 8., z]))
+            .collect(),
+        options: options
+            .iter()
+            .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+            .collect(),
+    }
+}
+
+fn variable_layers(job: &Job, role: Role) -> Vec<usize> {
+    job.layers()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            l.moves
+                .iter()
+                .any(|m| m.role == role && m.contoured())
+                .then_some(i)
+        })
+        .collect()
+}
+
+#[test]
+fn shared_walls_and_top_select_their_own_contour_profiles() {
+    let run = |volumes| {
+        let mut mesh = roof(1., 0.1, 0.);
+        mesh.set_infill_volumes(volumes).unwrap();
+        let (s, p, w, m) = config(json!({"zaa_enabled":0})).unwrap();
+        Job::prepare_profile(&mesh, s, p, w, m).unwrap()
+    };
+    let half = zone([0., 4.], &[("zaa_enabled", "1")]);
+    let upper = zone([4., 8.], &[("zaa_enabled", "true")]);
+    let dense = zone(
+        [0., 4.],
+        &[("zaa_enabled", "1"), ("sparse_infill_density", "15%")],
+    );
+    let partial = run(vec![half.clone()]);
+    let both = run(vec![half, upper]);
+    let denser = run(vec![dense]);
+    let global = job(1., 0.1, json!({}));
+    for role in [Role::OuterWall, Role::Top] {
+        assert!(variable_layers(&partial, role).is_empty());
+        assert!(!variable_layers(&global, role).is_empty());
+        assert_eq!(variable_layers(&both, role), variable_layers(&global, role));
+    }
+    assert_eq!(
+        variable_layers(&denser, Role::OuterWall),
+        variable_layers(&global, Role::OuterWall)
+    );
+    assert!(variable_layers(&denser, Role::Top).is_empty());
+}
+
+#[test]
+fn height_range_can_enable_contouring_and_a_volume_can_turn_it_back_off() {
+    let mut mesh = roof(1., 0.1, 0.);
+    mesh.set_layer_ranges(vec!["1.2,1.4,0.2,zaa_enabled=1,zaa_min_z=0.025,zaa_minimize_perimeter_height=0,zaa_dont_alternate_fill_direction=0".parse().unwrap()]).unwrap();
+    let run = |mesh: &orca_rust_core::mesh::Mesh| {
+        let (s, p, w, m) = config(json!({"zaa_enabled":0})).unwrap();
+        Job::prepare_profile(mesh, s, p, w, m).unwrap()
+    };
+    let ranged = run(&mesh);
+    assert_eq!(variable_layers(&ranged, Role::OuterWall), vec![6]);
+    assert_eq!(variable_layers(&ranged, Role::Top), vec![6]);
+    mesh.set_infill_volumes(vec![zone([0., 8.], &[("zaa_enabled", "0")])])
+        .unwrap();
+    assert!(
+        run(&mesh)
+            .layers()
+            .iter()
+            .flat_map(|l| &l.moves)
+            .all(|m| !m.contoured())
+    );
+}
+
+#[test]
+fn full_modifier_matches_global_sampling_flow_and_direction() {
+    for (slope, minimum, angle, fixed) in [
+        (0.1, 0.025, 35, 1),
+        (0.1, 0.05, 0, 0),
+        (0.5, 0.05, 0, 1),
+        (0., 0.05, 35, 0),
+    ] {
+        let base = if slope == 0. { 2. } else { 1. };
+        let global = job(
+            base,
+            slope,
+            json!({"zaa_min_z":minimum,"zaa_minimize_perimeter_height":angle,"zaa_dont_alternate_fill_direction":fixed}),
+        );
+        let mut mesh = roof(base, slope, 0.);
+        let mut volume = zone(
+            [0., 8.],
+            &[
+                ("zaa_enabled", "1"),
+                ("zaa_min_z", &minimum.to_string()),
+                ("zaa_minimize_perimeter_height", &angle.to_string()),
+                ("zaa_dont_alternate_fill_direction", &fixed.to_string()),
+            ],
+        );
+        for point in volume.faces.iter_mut().flatten() {
+            point[2] *= 2.;
+        }
+        mesh.set_infill_volumes(vec![volume]).unwrap();
+        let (s, p, w, m) = config(json!({"zaa_enabled":0})).unwrap();
+        let local = Job::prepare_profile(&mesh, s, p, w, m).unwrap();
+        for role in [Role::OuterWall, Role::Top] {
+            assert_eq!(
+                variable_layers(&local, role),
+                variable_layers(&global, role)
+            );
+            close(local.distance(role), global.distance(role));
+        }
+        close(local.usage().length, global.usage().length);
+        let deposition = |job: &Job| {
+            job.simulation_gcode()
+                .lines()
+                .filter(|l| l.starts_with("G1 X") && l.contains(" E"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let (a, b) = (deposition(&local), deposition(&global));
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(b) {
+            assert_eq!(x, &y);
+        }
+    }
+}
+
+#[test]
+fn invalid_local_contour_values_are_rejected_before_sampling() {
+    let mut mesh = roof(1., 0.1, 0.);
+    for pair in [
+        ("zaa_enabled", "2"),
+        ("zaa_min_z", "NaN"),
+        ("zaa_min_z", "-0.01"),
+        ("zaa_minimize_perimeter_height", "91"),
+        ("zaa_dont_alternate_fill_direction", "maybe"),
+    ] {
+        assert!(
+            mesh.set_infill_volumes(vec![zone([0., 8.], &[pair])])
+                .is_err()
+        );
+    }
+    mesh.set_infill_volumes(vec![zone(
+        [0., 8.],
+        &[("zaa_enabled", "1"), ("zaa_min_z", "0.21")],
+    )])
+    .unwrap();
+    let (s, p, w, m) = config(json!({"zaa_enabled":0})).unwrap();
+    assert!(Job::prepare_profile(&mesh, s, p, w, m).is_err());
+}
+
+#[test]
+fn hollow_planar_ramp_anchors_each_exposed_strip_under_the_next_wall() {
+    // At 0.2 mm layers the 12 x 8 mm roof exposes three millimetres
+    // per step. Orca 2.5.4 also covers the wall pitch on the inner side.
+    let mut faces = support::stock(1., false).triangles().to_vec();
+    for p in faces.iter_mut().flatten() {
+        if p[2] > 0. {
+            p[2] += p[0] * 0.1;
+        }
+        p[0] *= 1.5;
+    }
+    for generator in ["classic", "arachne"] {
+        let (s, p, w, m) = config(json!({"zaa_enabled":0,"wall_generator":generator})).unwrap();
+        let j = Job::prepare_profile(&support::from_faces(faces.clone()), s, p, w, m).unwrap();
+        let top = j.distance(Role::Top);
+        assert!((top - 231.984).abs() < 0.1, "{generator}: {top}");
+    }
+}

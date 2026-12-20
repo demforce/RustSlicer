@@ -15,6 +15,8 @@ const TYPES: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
 <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
 <Default Extension="config" ContentType="application/xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Default Extension="txt" ContentType="text/plain"/>
 </Types>"#;
 const RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
 <Relationship Target="/3D/3dmodel.model" Id="rel1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
@@ -38,10 +40,21 @@ const BOX: [[usize; 3]; 12] = [
 
 impl Mesh {
     /// Export the source mesh with the given editable pose and bed offset.
-    /// No printer settings, profiles, toolpaths or other project data are embedded.
+    /// Includes the object height profile, without printer presets or toolpaths.
     pub fn to_3mf(&self, pose: Pose, position: [f64; 2]) -> Result<Vec<u8>, String> {
-        let count = self.seam_boxes().len();
-        if count > 4094 || self.face_count() + count * BOX.len() > MAX_FACES {
+        let count = self.seam_boxes().len()
+            + self.support_volumes().len()
+            + self.negative_volumes().len()
+            + self.infill_volumes().len();
+        let mask_faces = self
+            .support_volumes()
+            .map(|(_, faces)| faces.len())
+            .chain(self.negative_volumes().map(<[_]>::len))
+            .chain(self.infill_volumes().iter().map(|v| v.faces.len()))
+            .sum::<usize>();
+        if count > 4094
+            || self.face_count() + self.seam_boxes().len() * BOX.len() + mask_faces > MAX_FACES
+        {
             return Err("Troppe parti o facce per il 3MF.".into());
         }
         let placement = Placement { pose, xy: position };
@@ -83,6 +96,18 @@ impl Mesh {
         }
         zip.start_file("Metadata/model_settings.config", options)?;
         self.write_roles(&mut zip, root)?;
+        if !self.brim_points().is_empty() {
+            zip.start_file(super::brim::PATH, options)?;
+            super::brim::write(&mut zip, self, matrices.0)?;
+        }
+        if !self.layer_ranges().is_empty() {
+            zip.start_file(super::ranges::PATH, options)?;
+            super::ranges::write(&mut zip, self.layer_ranges())?;
+        }
+        if let Some(profile) = self.layer_height_profile() {
+            zip.start_file(super::HEIGHTS, options)?;
+            writeln!(zip, "object_id=1|{profile}")?;
+        }
         let archive = zip.finish_into_readable()?;
         if archive
             .decompressed_size()
@@ -133,6 +158,7 @@ impl Mesh {
             self.triangles(),
             self.seam_map(),
             self.facet_map(crate::mesh::PaintTarget::Support),
+            self.facet_map(crate::mesh::PaintTarget::FuzzySkin),
             self.filament_map(),
         )?;
         for (i, (_, corners)) in self.seam_boxes().enumerate() {
@@ -141,6 +167,24 @@ impl Mesh {
                 out,
                 i + 2,
                 &faces,
+                &SeamMap::default(),
+                &SeamMap::default(),
+                &SeamMap::default(),
+                &Default::default(),
+            )?;
+        }
+        for (i, faces) in self
+            .support_volumes()
+            .map(|(_, f)| f)
+            .chain(self.negative_volumes())
+            .chain(self.infill_volumes().iter().map(|v| v.faces.as_slice()))
+            .enumerate()
+        {
+            object(
+                out,
+                i + 2 + self.seam_boxes().len(),
+                faces,
+                &SeamMap::default(),
                 &SeamMap::default(),
                 &SeamMap::default(),
                 &Default::default(),
@@ -183,6 +227,40 @@ impl Mesh {
                 i + 1
             )?;
         }
+        for (i, (kind, _)) in self.support_volumes().enumerate() {
+            use crate::mesh::SupportVolumeKind;
+            let subtype = match kind {
+                SupportVolumeKind::Enforcer => "support_enforcer",
+                SupportVolumeKind::Blocker => "support_blocker",
+            };
+            writeln!(
+                out,
+                r#"<part id="{}" subtype="{subtype}"><metadata key="name" value="Supporto {}"/></part>"#,
+                i + 2 + self.seam_boxes().len(),
+                i + 1
+            )?;
+        }
+        for i in 0..self.negative_volumes().len() {
+            writeln!(
+                out,
+                r#"<part id="{}" subtype="negative_part"><metadata key="name" value="Sottrazione {}"/></part>"#,
+                i + 2 + self.seam_boxes().len() + self.support_volumes().len(),
+                i + 1
+            )?;
+        }
+        for (i, v) in self.infill_volumes().iter().enumerate() {
+            let id = root - self.infill_volumes().len() + i;
+            writeln!(
+                out,
+                r#"<part id="{id}" subtype="modifier_part"><metadata key="name" value="Riempimento {}"/>"#,
+                i + 1
+            )?;
+            for (key, value) in &v.options {
+                let value = quick_xml::escape::escape(value);
+                writeln!(out, r#"<metadata key="{key}" value="{value}"/>"#)?;
+            }
+            writeln!(out, "</part>")?;
+        }
         writeln!(
             out,
             r#"</object><plate><metadata key="plater_id" value="1"/><model_instance>
@@ -210,6 +288,7 @@ fn object(
     faces: &[Triangle],
     paint: &SeamMap,
     supports: &SeamMap,
+    fuzzy_skin: &SeamMap,
     colors: &crate::mesh::FilamentMap,
 ) -> io::Result<()> {
     writeln!(out, r#"<object id="{id}" type="model"><mesh><vertices>"#)?;
@@ -239,7 +318,11 @@ fn object(
             digits += code.len();
             write!(out, r#" paint_color="{code}""#)?;
         }
-        for (name, paint) in [("paint_seam", paint), ("paint_supports", supports)] {
+        for (name, paint) in [
+            ("paint_seam", paint),
+            ("paint_supports", supports),
+            ("paint_fuzzy_skin", fuzzy_skin),
+        ] {
             if paint.uniform(i) != Some(crate::mesh::SeamPaint::Clear) {
                 code.clear();
                 paint.write_code(i, &mut code);
@@ -279,6 +362,7 @@ impl Mesh {
             out,
             1,
             faces,
+            &SeamMap::default(),
             &SeamMap::default(),
             &SeamMap::default(),
             &Default::default(),

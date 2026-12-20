@@ -5,6 +5,7 @@ mod dynamics;
 mod flow;
 mod fuzzy;
 mod heads;
+mod heights;
 mod material;
 mod paint;
 mod probing;
@@ -15,18 +16,35 @@ mod supports;
 mod surfaces;
 mod temperature;
 mod travel;
+mod volumes;
 use eframe::{App, NativeOptions, egui as ui};
 use orca_rust_core::{
     job::{Infill, Role, Settings},
+    mesh::{OrientMode, SupportVolumeKind},
     scarf::Scope,
     slice::{LayerHeights, Volume},
     walls::{Generator, Seam, Sequence, WallSettings},
 };
-use orca_rust_desktop::Session;
+use orca_rust_desktop::{Session, VolumeRole, volume_meshes};
 use std::{fs::File, io::Read, path::Path};
 
 const COLLISION: ui::Color32 = ui::Color32::from_rgb(255, 172, 78);
 const ACCENT: ui::Color32 = ui::Color32::from_rgb(89, 224, 190);
+fn volume_color(role: VolumeRole) -> ui::Color32 {
+    match role {
+        VolumeRole::Support(kind) => support_color(kind),
+        VolumeRole::Negative => ui::Color32::from_rgb(188, 151, 255),
+        VolumeRole::Infill => ui::Color32::from_rgb(83, 194, 237),
+    }
+}
+
+fn support_color(kind: SupportVolumeKind) -> ui::Color32 {
+    match kind {
+        SupportVolumeKind::Enforcer => ui::Color32::LIGHT_GREEN,
+        SupportVolumeKind::Blocker => ui::Color32::LIGHT_RED,
+    }
+}
+
 const INPUT_LIMIT: u64 = 64 * 1024 * 1024;
 
 const LEGEND: [(Role, &str, ui::Color32); 20] = [
@@ -188,16 +206,27 @@ fn wall_controls(u: &mut ui::Ui, w: &mut WallSettings, other_ratios: bool) {
             });
         };
         number("Ugello (mm)", &mut w.nozzle, 0.1, WallSettings::MAX_NOZZLE);
-        number("Dettaglio min. (%)", &mut w.min_feature_size, 0., 100.);
-        number("Linea min. (%)", &mut w.min_bead_width, 1., 150.);
+        let max_feature = WallSettings::max_feature_percent(w.nozzle);
+        number(
+            "Dettaglio min. (%)",
+            &mut w.min_feature_size,
+            0.,
+            max_feature,
+        );
+        number("Linea min. (%)", &mut w.min_bead_width, 0., max_feature);
         number(
             "Primo strato (%)",
             &mut w.initial_layer_min_bead_width,
-            1.,
-            150.,
+            0.,
+            max_feature,
         );
         number("Fattore lunghezza", &mut w.min_length_factor, 0., 25.);
-        number("Transizione (%)", &mut w.wall_transition_length, 0., 500.);
+        number(
+            "Transizione (%)",
+            &mut w.wall_transition_length,
+            0.,
+            WallSettings::MAX_TRANSITION_PERCENT,
+        );
         number("Angolo limite (°)", &mut w.wall_transition_angle, 1., 59.);
         number("Segmento (mm)", &mut w.wall_maximum_resolution, 0.005, 0.5);
         number(
@@ -210,13 +239,16 @@ fn wall_controls(u: &mut ui::Ui, w: &mut WallSettings, other_ratios: bool) {
             "Filtro transizione (%)",
             &mut w.wall_transition_filter_deviation,
             0.,
-            100.,
+            WallSettings::MAX_TRANSITION_PERCENT,
         );
         number("Filtro vuoti (mm)", &mut w.filter_out_gap_fill, 0., 1e6);
         if other_ratios {
             number("Flusso interstizi", &mut w.gap_fill_flow_ratio, 0.01, 3.);
         }
-        u.add(ui::Slider::new(&mut w.wall_distribution_count, 1..=10).text("Distribuzione"));
+        u.horizontal(|u| {
+            u.label("Distribuzione");
+            u.add(ui::DragValue::new(&mut w.wall_distribution_count).range(1..=i32::MAX));
+        });
         u.checkbox(&mut w.gap_fill, "Riempi interstizi");
     });
     u.collapsing("Ordine e giunzioni", |u| {
@@ -377,6 +409,9 @@ struct Studio {
     flow_drafts: flow::Drafts,
     solid_draft: Option<String>,
     seam_draft: Option<Vec<orca_rust_core::mesh::SeamBox>>,
+    volume_editor: volumes::Editor,
+    height_editor: heights::Editor,
+    brim_editor: adhesion::Editor,
     rotation_draft: Option<[String; 2]>,
 }
 impl Studio {
@@ -409,12 +444,18 @@ impl Studio {
             flow_drafts: Default::default(),
             solid_draft: None,
             seam_draft: None,
+            volume_editor: Default::default(),
+            height_editor: Default::default(),
+            brim_editor: Default::default(),
             rotation_draft: None,
         }
     }
     fn open_input(&mut self) {
         self.session.clear();
         self.seam_draft = None;
+        self.volume_editor = Default::default();
+        self.height_editor = Default::default();
+        self.brim_editor = Default::default();
         self.paint = paint::Editor::default();
         self.layer = 0;
         self.preview = false;
@@ -425,7 +466,7 @@ impl Studio {
         });
         self.status = Some(match result {
             Ok(true) => (
-                "3MF caricato con geometria, colori e giunzioni. Resta attivo il profilo corrente."
+                "3MF caricato con geometria e annotazioni. Resta attivo il profilo corrente."
                     .into(),
                 false,
             ),
@@ -679,7 +720,12 @@ impl Studio {
                     self.preview = false;
                 }
                 let sel = ui::Button::selectable(self.preview, "2  Anteprima");
-                if u.add_enabled(self.session.job().is_some(), sel).clicked() {
+                if u.add_enabled(
+                    self.session.job().is_some() && !self.volume_editor.pending(),
+                    sel,
+                )
+                .clicked()
+                {
                     self.preview = true;
                 }
                 u.separator();
@@ -747,6 +793,21 @@ impl Studio {
                     }
                     if let Some(mesh) = self.session.mesh() {
                         u.small(format!("{} triangoli", mesh.face_count()));
+                        if !mesh.infill_volumes().is_empty() {
+                            u.colored_label(volume_color(VolumeRole::Infill), format!("Riempimento ({})", mesh.infill_volumes().len()));
+                        }
+                        if mesh.negative_volumes().len() > 0 {
+                            u.colored_label(volume_color(VolumeRole::Negative),format!("Sottrai ({})",mesh.negative_volumes().len()));
+                        }
+                        if mesh.support_volumes().len() > 0 {
+                            u.small("Volumi sul modello");
+                            for (kind, label) in [(SupportVolumeKind::Enforcer, "Forza"), (SupportVolumeKind::Blocker, "Escludi")] {
+                                let count = mesh.support_volumes().filter(|(k, _)| *k == kind).count();
+                                if count > 0 {
+                                    u.colored_label(support_color(kind), format!("{label} ({count})"));
+                                }
+                            }
+                        }
                     }
                     u.separator();
                     let mut s = self.session.settings();
@@ -765,8 +826,29 @@ impl Studio {
                                     u.add(ui::DragValue::new(angle).range(-360.0..=360.).suffix("°"));
                                 }
                             });
+                            u.label("Orientamento automatico");
+                            u.small("Ricalcola le rotazioni dal modello originale. Dopo la rotazione verifica la posizione sul piatto.");
+                            u.horizontal_wrapped(|u| {
+                                for (label,mode) in [("Riduci area supporti",OrientMode::Area),("Riduci volume supporti",OrientMode::Volume)] {
+                                    if u.button(label).clicked(){
+                                        match self.session.auto_orientation(mode){
+                                            Ok(choice)=>pose=choice.pose,
+                                            Err(e)=>self.status=Some((e,true)),
+                                        }
+                                    }
+                                }
+                            });
                             if u.button("Azzera tutte le rotazioni").clicked() {
                                 pose = Default::default();
+                            }
+                        });
+                        u.collapsing("Volumi e modificatori", |u| {
+                            if self.volume_editor.controls(u, &mut self.session) {
+                                changed = true;
+                                self.paint.open = false;
+                            }
+                            if self.volume_editor.pending() {
+                                self.preview = false;
                             }
                         });
                         u.collapsing("Giunzione precisa", |u| {
@@ -775,7 +857,7 @@ impl Studio {
                                 Err(e)=>self.status=Some((e,true)),
                             }
                         });
-                        if u.toggle_value(&mut self.paint.open, "Dipingi giunzioni, supporti o filamenti").changed() {
+                        if u.toggle_value(&mut self.paint.open, "Dipingi il modello").changed() {
                             self.preview=false;
                         }
                         if self.session.pose() != pose {
@@ -860,6 +942,14 @@ impl Studio {
                     dimension_controls(u, &mut dimensions);
                     let mut heights = self.session.heights();
                     layer_height_controls(u, &mut heights);
+                    if self.session.mesh().is_some() {
+                        u.collapsing("Altezza variabile degli strati", |u| {
+                            match self.height_editor.controls(u,&mut self.session) {
+                                Ok(applied)=>changed|=applied,
+                                Err(e)=>self.status=Some((e,true)),
+                            }
+                        });
+                    }
                     let mut process = self.session.process();
                     ui::Grid::new("process").show(u, |u| {
                         for (label, val, range) in [
@@ -972,7 +1062,11 @@ impl Studio {
                     u.checkbox(&mut ratios, "Flussi specifici per ruolo");
                     let mut support = self.session.support();
                     let mut adhesion = self.session.adhesion();
-                    adhesion::controls(u, &mut adhesion, support.raft_layers > 0);
+                    match adhesion::controls(u, &mut adhesion, support.raft_layers > 0,&mut self.brim_editor,&mut self.session) {
+                        Ok(true)=>{self.preview=false;self.layer=0;self.status=None;}
+                        Ok(false)=>{}
+                        Err(e)=>self.status=Some((e,true)),
+                    }
                     supports::controls(u, &mut support, ratios, &mut surface.speed,self.session.walls().nozzle);
                     surfaces::controls(u, &mut surface, ratios, process);
                     let mut walls = self.session.walls();
@@ -1028,8 +1122,14 @@ impl Studio {
                         self.layer = 0;
                         self.status = None;
                     }
+                    if self.volume_editor.pending() {
+                        u.small("Applica o annulla la modifica in Volumi e modificatori.");
+                    }
+                    if self.height_editor.pending() {
+                        u.small("Applica o scarta la bozza in Altezza variabile degli strati.");
+                    }
                     if u.add_enabled(
-                        self.session.mesh().is_some(),
+                        self.session.mesh().is_some() && !self.height_editor.pending() && !self.volume_editor.pending(),
                         ui::Button::new("Affetta modello"),
                     )
                     .clicked()
@@ -1055,14 +1155,14 @@ impl Studio {
                     }
                     u.heading("3  Esporta");
                     if let Some(source) = self.session.source_mesh() {
-                        u.small("3MF con geometria, posizione, colori e giunzioni. Il profilo di stampa resta separato.");
+                        u.small("Il 3MF conserva geometria, posizione, colori, giunzioni, altezze variabili, volumi e modificatori di riempimento. I preset restano separati.");
                         u.text_edit_singleline(&mut self.model_output);
                         let pending = self.seam_draft.as_ref().is_some_and(|boxes|
                             boxes.iter().copied().ne(source.seam_boxes().map(|(spec, _)| spec)));
                         if pending {
                             u.small("Applica i volumi in Giunzione precisa prima di salvare.");
                         }
-                        if u.add_enabled(!pending, ui::Button::new("Salva nuovo 3MF")).clicked() {
+                        if u.add_enabled(!pending && !self.height_editor.pending() && !self.volume_editor.pending(), ui::Button::new("Salva nuovo 3MF")).clicked() {
                             self.status = Some(match self.session.save_3mf(Path::new(self.model_output.trim())) {
                                 Ok(()) => ("Modello 3MF salvato.".into(), false),
                                 Err(e) => (e, true),
@@ -1083,6 +1183,7 @@ impl Studio {
                     }
                     u.text_edit_singleline(&mut self.output);
                     if let Some(job) = self.session.job()
+                        && !self.volume_editor.pending()
                         && u.button(if job.uses_3mf() {"Salva .gcode.3mf"}else{"Salva G-code"}).clicked()
                     {
                         let result = job.save_simulation(Path::new(self.output.trim()));
@@ -1467,6 +1568,26 @@ impl Studio {
                     ));
                 }
             }
+            let mask_faces = volume_meshes(m)
+                .map(|(_, faces)| faces.len())
+                .sum::<usize>();
+            let stride = mask_faces.div_ceil(10_000).max(1);
+            for (i, (kind, faces)) in volume_meshes(m).enumerate() {
+                let selected = i == self.volume_editor.selected();
+                let stroke = ui::Stroke::new(if selected { 1.8 } else { 1. }, volume_color(kind));
+                for face in faces.iter().step_by(stride) {
+                    p.add(ui::Shape::closed_line(face.map(transform).to_vec(), stroke));
+                }
+                if selected {
+                    p.text(
+                        transform(faces[0][0]),
+                        ui::Align2::LEFT_BOTTOM,
+                        format!("Volume {}", i + 1),
+                        ui::FontId::proportional(14.),
+                        volume_color(kind),
+                    );
+                }
+            }
             for (i, (spec, corners)) in m.seam_boxes().enumerate() {
                 let points = corners.map(transform);
                 for (j, &from) in points.iter().enumerate() {
@@ -1502,8 +1623,57 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
-    mod support {
+    pub(super) mod support {
         include!("../../tests/support/mod.rs");
+    }
+
+    #[test]
+    fn prepare_shows_both_support_masks_on_the_rotated_mesh() {
+        use orca_rust_core::mesh::Pose;
+        let mut mesh = support::stock(2., false);
+        let faces = support::stock(1., false).triangles().to_vec();
+        let other = faces
+            .iter()
+            .map(|t| t.map(|[x, y, z]| [x + 5., y, z]))
+            .collect();
+        mesh.set_support_volumes(vec![
+            (SupportVolumeKind::Enforcer, faces),
+            (SupportVolumeKind::Blocker, other),
+        ])
+        .unwrap();
+        let pose = Pose {
+            instance_z: 90.,
+            ..Default::default()
+        };
+        let mut studio = Studio::new();
+        studio
+            .session
+            .import(&mesh.to_3mf(pose, [45., 45.]).unwrap())
+            .unwrap();
+        let ctx = ui::Context::default();
+        let data = ui::RawInput {
+            screen_rect: Some(ui::Rect::from_min_size(
+                ui::Pos2::ZERO,
+                ui::vec2(1130., 735.),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(data, |c| studio.render(c));
+        for kind in [SupportVolumeKind::Enforcer, SupportVolumeKind::Blocker] {
+            let count = output
+                .shapes
+                .iter()
+                .filter(|s| {
+                    let ui::Shape::Path(path) = &s.shape else {
+                        return false;
+                    };
+                    path.closed
+                        && path.points.len() == 3
+                        && path.stroke.color == ui::epaint::ColorMode::Solid(support_color(kind))
+                })
+                .count();
+            assert_eq!(count, 12);
+        }
     }
 
     #[test]

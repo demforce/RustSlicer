@@ -2,6 +2,7 @@
 //! Accumulate a running hull so a tall draft shield needs no slice history.
 pub(crate) mod belt;
 mod brim;
+mod painted;
 use super::{Band, EPS, LIMIT, Paths, Region, Track, length, mix, supports, walls};
 use crate::{
     adhesion::{Adhesion, Brim},
@@ -20,14 +21,25 @@ use geo::{
 #[derive(Default)]
 pub(crate) struct Footprint {
     depth: usize,
+    discs: Vec<painted::Disc>,
     model: Option<Region>,
     supports: Option<Region>,
     hull: Vec<Coord>,
 }
 
 impl Footprint {
-    pub fn new(motion: &Motion) -> Self {
+    pub fn new(motion: &Motion, mesh: &crate::mesh::Mesh, [dx, dy]: Point2) -> Self {
+        let mut discs = vec![];
+        if motion.adhesion.brim == Brim::Painted {
+            for p in mesh.brim_points() {
+                let [x, y, z] = p.position;
+                if z <= mesh.base() + 1e-6 {
+                    discs.push((Point::new(x + dx, y + dy), p.radius));
+                }
+            }
+        }
         Self {
+            discs,
             // Print::has_skirt uses the height even with zero actual loops.
             depth: if motion.probing.enabled {
                 motion
@@ -50,6 +62,9 @@ impl Footprint {
     pub fn observe(&mut self, band: &Band, a: Adhesion, raised: bool, follow_brim: bool) {
         let material = band.section.outline();
         if band.index == 0 && !raised && a.brim != Brim::Off && a.flow > 0. {
+            if follow_brim && band.section.before_foot.is_some() && !self.discs.is_empty() {
+                painted::project(&mut self.discs, material, &band.section.material);
+            }
             self.model = Some(if follow_brim {
                 band.section.material.clone()
             } else {
@@ -118,27 +133,46 @@ impl Footprint {
             } else {
                 vec![model]
             };
+            let mut discs = vec![vec![]; groups.len()];
+            for disc in self.discs.drain(..) {
+                let id = if separate {
+                    owners
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| {
+                            Euclidean
+                                .distance(&disc.0, *a)
+                                .total_cmp(&Euclidean.distance(&disc.0, *b))
+                        })
+                        .unwrap()
+                        .0
+                } else {
+                    0
+                };
+                discs[id].push(disc);
+            }
             let mut budget = paths.remaining;
             for (id, group) in groups.iter().enumerate() {
-                let mut area = brim::area(
+                let mut mask = brim::area(
                     group,
+                    &discs[id],
                     self.supports.as_ref(),
                     s,
                     motion,
                     layers.last().unwrap().z,
                     pitch,
-                )?;
+                );
                 if separate {
-                    area = area.difference(&claimed);
-                    claimed = claimed.union(&area);
+                    mask.claim(&mut claimed);
                 }
+                let area = &mask.region;
                 if individual {
                     envelopes[id] = area.union(&owners[id]).convex_hull();
                 }
                 if self.depth > 0 {
                     self.include(area.iter().flat_map(|p| p.exterior().0.iter().copied()));
                 }
-                let loops = brim::loops(area, pitch, budget)?;
+                let loops = brim::loops(mask, pitch, budget)?;
                 budget = budget
                     .checked_sub(loops.iter().map(|l| l.0.len()).sum())
                     .ok_or(LIMIT)?;

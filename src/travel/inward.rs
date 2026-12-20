@@ -5,14 +5,15 @@ use crate::{
     job::{Move, Role},
     medial::{length, mix},
     slice::Point2,
-    walls::{Sequence, WallSettings},
+    travel::WallWipe,
 };
 use geo::{Closest, ClosestPoint, Intersects, Line, Point};
 use rstar::{PointDistance, RTree, primitives::GeomWithData};
 
 pub(super) struct Support {
     inner: RTree<GeomWithData<Line, usize>>,
-    options: WallSettings,
+    nozzle: f64,
+    settings: std::collections::BTreeMap<usize, WallWipe>,
 }
 
 fn shift(p: Point2, v: Point2, d: f64) -> Point2 {
@@ -31,8 +32,21 @@ fn join(p: Point2, a: Point2, b: Point2, offset: f64) -> Option<Point2> {
 }
 
 impl Support {
-    pub(super) fn for_layer(moves: &[Move], options: WallSettings) -> Option<Self> {
-        if !options.wipe_inward || options.wipe_inward_distance.value == 0. {
+    pub(super) fn for_layer(
+        moves: &[Move],
+        nozzle: f64,
+        options: impl Fn(&Move) -> WallWipe,
+    ) -> Option<Self> {
+        let settings: std::collections::BTreeMap<_, _> = moves
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.seam && m.role == Role::OuterWall)
+            .filter_map(|(i, m)| {
+                let w = options(m);
+                w.inward.map(|_| (i, w))
+            })
+            .collect();
+        if settings.is_empty() {
             return None;
         }
         let inner = RTree::bulk_load(
@@ -43,7 +57,11 @@ impl Support {
                 .map(|(i, m)| GeomWithData::new(Line::new(m.from, m.to), i))
                 .collect(),
         );
-        (inner.size() > 0).then_some(Self { inner, options })
+        (inner.size() > 0).then_some(Self {
+            inner,
+            nozzle,
+            settings,
+        })
     }
 
     pub(super) fn targets(
@@ -62,18 +80,18 @@ impl Support {
         {
             return None;
         }
-        let opts = self.options;
+        let opts = self.settings.get(&start)?;
         let seam = first.from;
         let last = wall.last()?;
         let sign = if first.material_right { -1. } else { 1. };
         let incoming = normal(last.to, seam, sign).or_else(|| normal(last.from, seam, sign))?;
         let outgoing = normal(seam, first.to, sign)?;
-        let reach = opts.nozzle.max(first.width);
+        let reach = self.nozzle.max(first.width);
         let point = Point::from(last.to);
         let mut available = None;
         // An inner line from a nearby island across air must not justify an
         // offset. Require a neighbour on the solid side of the seam.
-        let inner_first = opts.sequence == Sequence::InnerOuter;
+        let inner_first = opts.inner_first;
         for edge in self.inner.nearest_neighbor_iter(&point) {
             if edge.distance_2(&point) > reach * reach * 2.25 {
                 break;
@@ -92,7 +110,7 @@ impl Support {
         let neighbour: Point2 = available?;
         let spacing = length(last.to, neighbour);
         let offset = opts
-            .wipe_inward_distance
+            .inward?
             .resolve(first.width)
             .min(first.width * if inner_first { 1. } else { 0.5 })
             .min(spacing);
@@ -112,8 +130,13 @@ impl Support {
             remaining,
         };
         let direction = sub(neighbour, last.to).map(|v| v / spacing);
-        if remaining < offset {
-            return local.follow(Stroke::Translate(direction));
+        // The loop exit may have consumed part of the connector. Even
+        // a short wipe can then reach the translated point and fail the
+        // clearance check. Try the clipped corner offset in that case.
+        if remaining < offset
+            && let Some(path) = local.follow(Stroke::Translate(direction))
+        {
+            return Some(path);
         }
         if let Some(path) = local.follow(Stroke::Offset(incoming)) {
             return Some(path);

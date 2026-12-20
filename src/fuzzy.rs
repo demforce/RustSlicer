@@ -2,6 +2,9 @@
 //! overhangs, trimming seams and calculating volumetric flow.
 mod gradients;
 mod noise;
+mod paint;
+mod regions;
+pub(crate) use paint::{Paint, Selection};
 
 use crate::{
     bridge::Mask,
@@ -15,6 +18,8 @@ use std::f64::consts::{FRAC_PI_4, TAU};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Off,
+    /// Apply texture only on painted external walls (Orca setting `none`).
+    Painted,
     External,
     Hole,
     All,
@@ -124,12 +129,14 @@ fn anchor(path: &Track, y: f64) -> f64 {
 
 pub(crate) struct Texture {
     cfg: Fuzzy,
+    regions: Vec<(Fuzzy, Mask)>,
     classic: bool,
     layer: usize,
     center: Point2,
     z: f64,
     correction: f64,
     supported: Option<Mask>,
+    pub paint: Option<std::rc::Rc<Selection>>,
 }
 
 impl Texture {
@@ -148,11 +155,13 @@ impl Texture {
         }
         Some(Self {
             cfg,
+            regions: Vec::new(),
             classic: w.generator == Generator::Classic,
             layer,
             center,
             z,
             correction: height * (1. - FRAC_PI_4),
+            paint: None,
             supported: lower.map(|p| Mask::new(&p.buffer(width + cfg.thickness))),
         })
     }
@@ -160,28 +169,30 @@ impl Texture {
     // Overhang reversal applies to the whole stack. Orca only forces
     // this when contour texturing is on, including for selected holes.
     pub fn reverse_stack(&self, path: &Track) -> bool {
-        match self.cfg.scope {
-            Scope::External => !path.is_hole(),
+        let hole = path.is_hole();
+        self.configs().any(|cfg| match cfg.scope {
+            Scope::External => !hole,
             Scope::All | Scope::AllWalls => true,
-            Scope::Off | Scope::Hole => false,
-        }
+            Scope::Off | Scope::Painted | Scope::Hole => false,
+        })
     }
 
-    pub fn apply(&self, path: &mut Track, depth: usize, remaining: usize) -> Result<(), String> {
-        let cfg = self.cfg;
-        let selected = match cfg.scope {
-            Scope::Off => false,
-            Scope::External => depth == 0 && !path.is_hole(),
-            Scope::Hole => depth == 0 && path.is_hole(),
-            Scope::All => depth == 0,
-            Scope::AllWalls => true,
+    fn sample(
+        &self,
+        path: &mut Track,
+        cfg: Fuzzy,
+        depth: usize,
+        remaining: usize,
+        loop_closed: bool,
+    ) -> Result<(), String> {
+        let paint = if cfg.scope == Scope::Painted {
+            self.paint.as_deref()
+        } else {
+            None
         };
-        if !selected {
-            return Ok(());
-        }
         let closed = path.closed();
         let ripple = cfg.noise == Noise::Ripple;
-        let mode = if ripple || self.classic && closed {
+        let mode = if ripple || self.classic && loop_closed {
             Mode::Displacement
         } else {
             cfg.mode
@@ -211,7 +222,11 @@ impl Texture {
         };
         // Arachne evaluates its junctions before reorienting loops for
         // printing. Our closed tracks already have material on the left.
-        let direction = if closed && !self.classic { -1. } else { 1. };
+        let direction = if loop_closed && !self.classic {
+            -1.
+        } else {
+            1.
+        };
         let mut samples = Samples {
             out: Track {
                 points: Vec::new(),
@@ -224,6 +239,7 @@ impl Texture {
         };
         let mut arc = 0.;
         let mut cuts = Vec::new();
+        let mut spans = Vec::new();
         let mut textured = false;
         for (pair, &w) in path.points.windows(2).zip(&path.widths) {
             let (a, b) = (pair[0], pair[1]);
@@ -234,22 +250,35 @@ impl Texture {
             let normal = [(a[1] - b[1]) / d, (b[0] - a[0]) / d];
             cuts.clear();
             cuts.extend([0., 1.]);
+            if let Some(selection) = paint {
+                selection.spans(a, b, d, w, &mut spans);
+                for &(lo, hi) in &spans {
+                    cuts.extend([lo, hi]);
+                }
+            }
             if let Some(mask) = &self.supported {
                 mask.cuts(Line::new(a, b), &mut cuts);
+            }
+            if cuts.len() > 2 {
                 cuts.sort_unstable_by(f64::total_cmp);
             }
+            let mut painted = spans.iter().peekable();
             for cut in cuts.windows(2) {
                 let (lo, hi) = (cut[0].max(0.), cut[1].min(1.));
                 if hi - lo < 1e-10 {
                     continue;
                 }
                 let end = arc + d * hi;
-                // Pin both ends of each unsupported interval. Keep the
-                // sampling grid continuous across supported corners.
-                if self
-                    .supported
-                    .as_ref()
-                    .is_some_and(|mask| !mask.contains(mix(a, b, (lo + hi) * 0.5)))
+                let mid = (lo + hi) * 0.5;
+                while painted.next_if(|span| span.1 < mid).is_some() {}
+                let smooth = paint.is_some() && painted.peek().is_none_or(|span| span.0 > mid);
+                // Keep unpainted and unsupported intervals on the original
+                // contour, including the endpoints of each interval.
+                if smooth
+                    || self
+                        .supported
+                        .as_ref()
+                        .is_some_and(|mask| !mask.contains(mix(a, b, mid)))
                 {
                     samples.append(mix(a, b, lo), w)?;
                     samples.append(mix(a, b, hi), w)?;

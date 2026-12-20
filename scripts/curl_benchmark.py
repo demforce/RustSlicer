@@ -39,11 +39,11 @@ def details(data, layer):
 def series(args, folder, layers):
     base = json.loads(Path('examples/curl.json').read_text())
     # Orca's CLI accepts a scalar for the first index of a vector option.
-    options = dict(base, slowdown_for_curled_perimeters=1)
+    options = dict(base, slowdown_for_curled_perimeters=int(not args.no_curl))
     profile = folder/'profile.json'
-    profile.write_text(json.dumps(base))
-    off = folder/'off.json'
-    off.write_text(json.dumps(dict(base, slowdown_for_curled_perimeters=0)))
+    profile.write_text(json.dumps(options))
+    control = folder/'control.json'
+    control.write_text(json.dumps(dict(base, slowdown_for_curled_perimeters=int(args.no_curl))))
     for count in ((8, 16, 32) if args.facets else (4,)):
         for a in (2, 5):
             for delta in (.12, .18, .22, .28, .32, .38, .43):
@@ -59,16 +59,16 @@ def series(args, folder, layers):
                                orca_ms=median(times), orca_moves=len(ref[2]),
                                orca_seconds=sum(ref[1].values()), orca_filament_mm=sum(m[-1] for m in ref[2]))
                     sources = {"orca": ref}
-                    disabled = None
+                    opposite = None
                     for key, exe in [('', args.inspect), ('before_', args.baseline)]:
                         if not exe:
                             continue
                         cmd = [exe, fixture, f'--wall-generator={mode}', '--profile']
                         if args.baseline:
-                            raw, _ = run([*cmd, off])
-                            if disabled is not None and raw != disabled:
-                                raise ValueError(f'Off switch changed G-code for {row}')
-                            disabled = raw
+                            raw, _ = run([*cmd, control])
+                            if opposite is not None and raw != opposite:
+                                raise ValueError(f'G-code changed with the opposite curl setting for {row}')
+                            opposite = raw
                         times, previous = [], None
                         for _ in range(args.repeats):
                             raw, elapsed = run([*cmd, profile])
@@ -97,6 +97,8 @@ if __name__ == '__main__':
     p.add_argument('--layers', type=Path, help='JSON with layer times and ordered speeds by role')
     p.add_argument('--strict', action='store_true')
     p.add_argument('--facets', action='store_true')
+    p.add_argument('--no-curl', action='store_true',
+                   help='Measure overhang speeds without predicted lift in both slicers')
     p.add_argument('--repeats', type=int, default=1)
     args = p.parse_args()
     if args.repeats < 1:

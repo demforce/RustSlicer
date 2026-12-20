@@ -1,4 +1,17 @@
 //! Geometry shared by narrow frame walls and solid fill around bores.
+pub(super) mod bore;
+mod middle;
+pub(super) mod outer;
+pub(super) use middle::split;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layout {
+    Separate,
+    // Opposing external walls built together in sweep order.
+    OuterPair,
+    Pair,
+    Split,
+}
 use super::{Sequence, Track, WallSettings};
 use geo::{Coord, Polygon};
 use std::f64::consts::SQRT_2;
@@ -19,6 +32,85 @@ pub(crate) struct Corner {
 impl Corner {
     pub fn at(&self, x: f64, y: f64) -> Coord {
         self.origin + self.u * x + self.v * y
+    }
+}
+
+/// Equal-width right-angle strip, expressed in the frame of the outside corner.
+pub(crate) struct Elbow {
+    pub(crate) corner: Corner,
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) span: f64,
+}
+
+impl Elbow {
+    pub(crate) fn fit(ring: &geo::LineString) -> Option<Self> {
+        if ring.0.len() != 7 {
+            return None;
+        }
+        // A rotated binary STL stores each bed coordinate as f32.
+        // Allow independent rounding of the corners within one tenth
+        // of a G-code coordinate increment.
+        let tolerance = 0.0001;
+        (0..6).find_map(|i| {
+            let at = |j: usize| ring.0[(i + j) % 6];
+            let u = at(1) - at(0);
+            let v = at(5) - at(0);
+            let (x, y) = (norm(u), norm(v));
+            let span = norm(at(2) - at(1));
+            if x.min(y) <= span
+                || span < TOL
+                || (u.x * v.x + u.y * v.y).abs() > tolerance * x.min(y)
+            {
+                return None;
+            }
+            let corner = Corner {
+                origin: at(0),
+                u: u / x,
+                v: v / y,
+            };
+            if norm(at(2) - corner.at(x, span)) > tolerance
+                || norm(at(3) - corner.at(span, span)) > tolerance
+                || norm(at(4) - corner.at(span, y)) > tolerance
+            {
+                return None;
+            }
+            Some(Self { corner, x, y, span })
+        })
+    }
+
+    pub(super) fn classic_gap(&self, spacing: f64, correction: f64, minimum: f64) -> Option<Track> {
+        let track = self.medial_line(spacing, correction, spacing * 0.5)?;
+        let radius = (self.span - spacing) * (2. - SQRT_2);
+        (track.length() >= minimum.max(4. * radius)).then_some(track)
+    }
+
+    // Solid infill ends a radius from each cap. The perimeter gap
+    // instead starts at the edge of the adjacent perimeter bead.
+    // The bend is supported by both outer edges and the inner vertex.
+    // End the straight portions at the tangent points, and let the width
+    // ramp follow the diameter of the largest disk at the corner.
+    pub(crate) fn medial_line(&self, spacing: f64, correction: f64, cap: f64) -> Option<Track> {
+        let free = self.span - spacing;
+        let trim = 0.5 * spacing;
+        let half = 0.5 * self.span;
+        let tangent = trim + free;
+        let radius = free * (2. - SQRT_2);
+        let peak = trim + radius;
+        let width = free + correction;
+        let point = |x, y, w| (self.corner.at(x, y).into(), w);
+        let mut points = [
+            point(self.x - cap, half, width),
+            point(tangent, half, width),
+            point(peak, peak, 2. * radius + correction),
+            point(half, tangent, width),
+            point(half, self.y - cap, width),
+        ];
+        // Process the medial line in sweep order before travel planning.
+        if points[0].0 < points[4].0 {
+            points.reverse();
+        }
+        super::solid_track(&points)
     }
 }
 
@@ -215,4 +307,49 @@ pub(super) fn single(
     }
     path.ramp(path.points[0], flat, flat);
     Some(path)
+}
+
+/// Medial axis of the strip left between two Classic wall loops. At
+/// each turn the disk touches both outer edges and the inner vertex.
+/// Group flow in sweep order before projecting the start onto the loop.
+pub(super) fn classic_gap(
+    mut corners: [Corner; 4],
+    span: f64,
+    free: f64,
+    correction: f64,
+    opts: WallSettings,
+) -> Option<Track> {
+    sweep_order(&mut corners, true);
+    let half = span * 0.5;
+    let tangent = half + free * 0.5;
+    let radius = free * (2. - SQRT_2);
+    let peak = tangent - (free - radius);
+    let mut points = Vec::with_capacity(13);
+    for (i, c) in corners.iter().enumerate() {
+        points.push((c.at(peak, peak).into(), 2. * radius + correction));
+        points.push((c.at(half, tangent).into(), free + correction));
+        // The next incoming tangent lies on the same straight edge.
+        let next = corners[(i + 1) % 4].at(tangent, half);
+        points.push((next.into(), free + correction));
+    }
+    points.push(points[0]);
+    let track = super::taper::solid_track(&points)?;
+    (track.length() >= opts.filter_out_gap_fill).then_some(track)
+}
+
+fn sweep_order(corners: &mut [Corner; 4], clockwise: bool) {
+    let first = (0..4)
+        .min_by(|&i, &j| {
+            let (a, b) = (corners[i].origin, corners[j].origin);
+            a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y))
+        })
+        .unwrap();
+    corners.rotate_left(first);
+    let c = &corners[0];
+    if (c.u.x * c.v.y > c.u.y * c.v.x) != clockwise {
+        corners[1..].reverse();
+        for corner in corners {
+            std::mem::swap(&mut corner.u, &mut corner.v);
+        }
+    }
 }

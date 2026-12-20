@@ -28,6 +28,35 @@ target/release/examples/inspect fixtures/process.stl \
   --walls 2 --density 20 --pattern grid --angle 30 --top 3 --bottom 2 > process.simulation.gcode
 ```
 
+## Bambu Lab A1 per FDM
+
+I [preset A1 integrati](src/profile/presets/a1.json) funzionano senza scaricare un catalogo esterno. Nell’app apri **Profilo JSON… → Libreria di preset locali → Carica Bambu Lab A1**. Se una libreria è già aperta, svuotala prima di caricare quella integrata. La bozza resta invariata fino a quando premi **Sostituisci la bozza con i preset scelti**. Premi quindi **Applica bozza alla simulazione FFF**, centra il modello sul piatto e affettalo.
+
+La selezione iniziale usa un ugello da 0,4 mm, il processo Standard da 0,20 mm e Bambu PLA Basic. Cambia stampante per scegliere un altro ugello. Lascia processo e filamento su **Predefinito** per seguire le preferenze della macchina o usa **Cerca coppie processo e filamento**. Il volume è 256 × 256 × 256 mm. Il piatto indicato dal catalogo è **Textured PEI Plate**. Puoi cambiarlo nelle impostazioni di temperatura o con `curr_bed_type`.
+
+| Ugello | Processo iniziale | Processi | Filamenti compatibili dichiarati |
+|---|---|---:|---:|
+| 0,2 mm | 0,10 mm Standard | 8 | 47 |
+| 0,4 mm | 0,20 mm Standard | 10 | 86 |
+| 0,6 mm | 0,30 mm Strength | 6 | 86 |
+| 0,8 mm | 0,40 mm Standard | 5 | 86 |
+
+Ogni profilo di filamento può comparire in più righe. In totale sono disponibili 144 filamenti distinti. Da terminale, dopo aver compilato gli esempi, puoi usare
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --bambu-a1 --center-on-bed > a1.simulation.gcode
+target/release/examples/inspect fixtures/cantilever.stl --bambu-a1 --orient 1 --center-on-bed > a1-orient.simulation.gcode
+target/release/examples/inspect fixtures/hole.stl --bambu-a1 --printer-variant 0.6 --center-on-bed --filament-settings-id "Generic PLA @BBL A1" > a1-hole.simulation.gcode
+target/release/examples/preset_check --list-presets --bambu-a1
+echo '{"printer_variant":"0.4"}' | target/release/examples/preset_check --bambu-a1
+```
+
+Per orientare un pezzo, apri **Ruota geometria → Orientamento automatico**. Scegli **Riduci area supporti** oppure **Riduci volume supporti**. Il calcolo parte dalla geometria originale e sostituisce le rotazioni correnti, comprese quelle del 3MF. Ricontrolla la posizione sul piatto, le quote dei modificatori e l’anteprima. La scelta non attiva la generazione dei supporti.
+
+Da terminale, `--orient 1` usa i criteri della CLI di OrcaSlicer. `--orient area` e `--orient volume` usano quelli dell’app, compresa la soglia degli sbalzi del profilo. Se la macchina ha una ventola ausiliaria attiva con direzione nota, l’app può girare gli sbalzi verso la ventola. Il preset standard della A1 lascia questa correzione disattivata.
+
+[Prove di confronto FDM](docs/verification.md#bambu-lab-a1-per-fdm). Il simulatore conserva anche i campi dei preset che non sa eseguire. Le sequenze complete di avvio, fine, cambio filamento e timelapse della A1 richiedono ulteriore lavoro. **Non inviare il risultato alla stampante.**
+
 ## Più oggetti sullo stesso piatto
 
 Per provare due cubi e una staffa, genera gli STL e compila gli esempi come sopra. Il [file di esempio](examples/planning/plate.json) contiene il profilo comune e la lista ordinata degli oggetti.
@@ -69,15 +98,15 @@ target/release/examples/paint examples/seams.3mf > seams-paint.json
 ```
 
 - Il lettore riconosce una sola istanza stampabile con una o più parti, anche in documenti interni separati. Conserva la posizione XY e la rotazione sul piatto. Come per lo STL, la base torna a Z = 0. Se il modello è fuori dal piatto locale, puoi spostarlo con i controlli X e Y.
-- **Dipingi giunzioni, supporti o filamenti** → **Giunzioni** mostra le annotazioni importate, incluse le porzioni di triangolo. **Giunzione precisa** permette di modificare i volumi rettangolari allineati agli assi del modello. In `inspect` gli eventuali volumi indicati sulla riga di comando precedono quelli del file. `--seam-paint` sostituisce la pittura incorporata.
-- La simulazione mantiene il profilo attivo. I profili di macchina, materiale e processo, il G-code e le anteprime del progetto non vengono caricati. Non sono gestiti progetti con più istanze stampabili, sottrazioni, modificatori di processo o volumi di giunzione di forma arbitraria.
+- **Dipingi il modello** → **Giunzioni** mostra le annotazioni importate, incluse le porzioni di triangolo. **Giunzione precisa** permette di modificare i volumi rettangolari allineati agli assi del modello. In `inspect` gli eventuali volumi indicati sulla riga di comando precedono quelli del file. `--seam-paint` sostituisce la pittura incorporata.
+- La simulazione mantiene il profilo attivo. I profili di macchina, materiale e processo, il G-code e le anteprime del progetto non vengono caricati. Non sono gestiti progetti con più istanze stampabili, modificatori di processo diversi dal [riempimento locale](#riempimento-locale) e dalle [pareti per volume](#pareti-per-volume) o volumi di giunzione di forma arbitraria.
 - Le modifiche nell’app non riscrivono il 3MF. **Salva nuovo JSON** conserva la pittura delle giunzioni per successive aperture dello stesso modello. Il secondo comando sopra estrae la pittura senza modificarla. Il file JSON non comprende i volumi.
 
 Vedi [come sono letti i componenti](docs/parity.md#importazione-3mf) e [i confronti con OrcaSlicer](docs/verification.md#importazione-3mf).
 
 ## Dipingere i filamenti
 
-In **Prepara** apri **Dipingi giunzioni, supporti o filamenti** → **Filamenti**. Scegli un numero da 1 a 32 e trascina sulle facce visibili. Il tasto destro ripristina il materiale assegnato alla funzione. **Annulla** conserva fino a 16 tratti per modalità. Il selettore colora facce intere e mostra anche le suddivisioni importate. **Salva nuovo 3MF** mantiene sia i colori sia le giunzioni. Affetta di nuovo per vedere i percorsi colorati. Le tinte identificano i numeri dei filamenti e sono indicative.
+In **Prepara** apri **Dipingi il modello** → **Filamenti**. Scegli un numero da 1 a 32 e trascina sulle facce visibili. Il tasto destro ripristina il materiale assegnato alla funzione. **Annulla** conserva fino a 16 tratti per modalità. Il selettore colora facce intere e mostra anche le suddivisioni importate. **Salva nuovo 3MF** mantiene sia i colori sia le giunzioni. Affetta di nuovo per vedere i percorsi colorati. Le tinte identificano i numeri dei filamenti e sono indicative.
 
 Per riprodurre il caso delle due superfici usa il cubo generato con `python3 scripts/fixtures.py fixtures`. Scegli un nuovo nome se il file 3MF esiste già.
 
@@ -99,6 +128,21 @@ Nel [file delle facce](examples/planning/paint-faces.json) le chiavi partono da 
 Il [piano dei materiali](examples/planning/paint-materials.json) deve comprendere tutti i filamenti utilizzati. In `materiali.json`, `painted_mm3_by_slot` misura i volumi dipinti prima di risolvere le miscele e `layers[].model_mm3_by_slot` contiene i volumi fisici di tutto il modello. Entrambi usano gli indici a partire da zero. Il filamento 2 corrisponde quindi a T1.
 
 **Solo simulazione.** La [proiezione dei colori](docs/verification.md#pittura-dei-filamenti) alimenta l’anteprima e il piano materiali. Il G-code resta a utensile singolo.
+
+### Profondità del colore per regione
+
+Apri **Prepara → Volumi e modificatori → Materiali** e scegli **Colore dalla superficie superiore** o **Colore dalla superficie inferiore**. Negli intervalli di altezza trovi le stesse chiavi in **Profondità del colore**. Il numero di strati include la faccia dipinta. Zero usa il numero di strati del guscio nella regione. Un valore maggiore può colorare anche il riempimento rado.
+
+Per esempio, con un guscio superiore da due strati, un volume impostato a quattro può estendere la pittura a quattro strati su tutta la superficie superiore. Un secondo volume impostato a uno non riduce la profondità. La [proiezione del colore](docs/verification.md#profondità-del-colore-per-regione) usa il massimo fra le regioni del modello per ciascun verso. Per limitare l’area dipinta, seleziona le facce da colorare.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --paint-color examples/planning/paint-faces.json \
+  --top 2 --bottom 2 --density 100 \
+  --layer-range 0.4,1.6,0.2,top_color_penetration_layers=4 \
+  --material-plan examples/planning/paint-materials.json > colore-locale.json
+```
+
+Quando i colori proiettati dall’alto e dal basso si sovrappongono, la faccia esterna conserva il suo colore. All’interno prevale il filamento dipinto con il numero più basso. Nella [simulazione dei ponti interni](docs/verification.md#ponti-interni-fra-filamenti-e-proiezioni-sovrapposte) il ponte può appoggiarsi a un riempimento rado di un altro filamento. Per simulare anche la [seconda passata a 90°](docs/verification.md#cornici-dipinte-e-secondo-strato-di-ponte) al cambio di colore, imposta `enable_extra_bridge_layer` su `internal_bridge_only` oppure `apply_to_all`.
 
 ### Gusci e incastri fra materiali
 
@@ -251,6 +295,67 @@ Se manca spazio, il pezzo resta pieno e il piano mostra `hollowing.generated` ug
 
 **L’anteprima non aggiunge fori di drenaggio.** Le cavità chiuse possono intrappolare resina liquida. La stima del consumo copre la resina esposta. Vedi [confronto con OpenVDB e limiti](docs/verification.md#svuotamento-sla).
 
+## Altezza variabile degli strati
+
+In **Prepara** apri **Altezza variabile degli strati**. Scegli un valore fra 0 (dettagli fini) e 1 (velocità) e premi **Calcola profilo adattivo**. Il grafico mostra lo spessore in funzione della quota Z. Con **Leviga** puoi attenuare le variazioni usando un raggio da 1 a 10 punti. **Mantieni minimi** impedisce di aumentare gli spessori esistenti.
+
+Per definire le quote a mano scegli **Crea profilo manuale** oppure **Modifica profilo**. Il pulsante **+** inserisce un punto fra due righe. Due punti alla stessa quota descrivono un cambio netto. Tra quote distinte lo spessore varia linearmente. Premi **Applica al modello**, poi **Affetta modello** per aggiornare l’anteprima. **Salva nuovo 3MF** conserva la curva applicata.
+
+Per provare una parete inclinata e un cubo da 2 mm usa i modelli generati con `python3 scripts/fixtures.py fixtures`.
+
+```sh
+target/release/examples/inspect fixtures/slope.stl --adaptive-layer-height 0.25 --smooth-layer-height 3 --keep-min 1 --export-3mf slope-adaptive.3mf
+target/release/examples/inspect slope-adaptive.3mf > slope.simulation.gcode
+target/release/examples/inspect fixtures/cube.stl --layer-height-profile '0;0.2;0.2;0.2;0.2;0.1;1;0.1;1;0.25;2;0.25' > steps.simulation.gcode
+```
+
+La sequenza contiene coppie di quota e spessore in millimetri. Sul cubo si ottengono un primo strato da 0,2 mm, otto da 0,1 mm e quattro da 0,25 mm. Con `--layer-height-profile off` puoi rimuovere una curva importata. Se la prima altezza o la quota finale del profilo sono incompatibili con il processo e la posa, la simulazione avvisa e usa gli intervalli Z disponibili o lo spessore nominale. Vedi [verifica delle quote Z](docs/verification.md#altezza-variabile-degli-strati).
+
+### Intervalli Z e pennello
+
+In **Altezza variabile degli strati** apri **Intervalli Z** e premi **Aggiungi intervallo**. Imposta i due estremi rispetto alla base del pezzo e lo spessore in millimetri. Seleziona **Pareti** per cambiare il numero di perimetri. Da **Aggiungi opzione** puoi cambiare anche larghezze, ordine e direzione delle pareti oppure scegliere densità, motivo e direzione del riempimento. Con **−** rimuovi il valore locale e ripristini quello del profilo. Conferma con **Applica intervalli**. Se hai già applicato una curva, questa determina gli spessori. Le impostazioni locali di pareti, riempimento, superfici, velocità e flusso restano valide. Per tornare agli spessori degli intervalli, usa **Rimuovi profilo**.
+
+Per disegnare la curva apri una bozza manuale o adattiva. Regola ampiezza e intensità del pennello, poi trascina sul grafico. Il tasto sinistro riduce lo spessore, il destro lo aumenta. Con **Maiusc** premuto, il sinistro ripristina lo spessore nominale e il destro leviga la curva. Il primo strato rimane fisso. Il pennello ignora i tratti centrati dentro o immediatamente a ridosso di un intervallo. Applica la bozza prima di affettare o salvare il 3MF.
+
+Sul cubo alto 2 mm il primo comando usa due pareti e strati da 0,1 mm fra Z 0,4 e 1,2 mm. Il secondo riduce lo spessore attorno a Z 1 mm su un altro esemplare.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --layer-range '0.4,1.2,0.1,wall_loops=2,inner_wall_line_width=110%' --export-3mf intervalli.3mf
+target/release/examples/inspect fixtures/cube.stl --height-brush 'decrease,1,2,0.03' --export-3mf pennello.3mf
+```
+
+Per rinforzare solo la parte centrale del cubo, usa il 30% di Gyroid da 0,4 a 1,2 mm e lascia il resto vuoto. Il 3MF conserva le opzioni locali. Quando lo riapri, indica anche il profilo generale per lasciare visibili i quattro strati con riempimento.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --layer-range '0.4,1.2,0.2,sparse_infill_density=30%,sparse_infill_pattern=gyroid,sparse_infill_line_width=110%' --export-3mf rinforzo.3mf
+target/release/examples/inspect rinforzo.3mf --sparse-infill-density 0% --top-shell-layers 0 --bottom-shell-layers 0 > rinforzo.gcode
+```
+
+In **Aggiungi opzione → Velocità e flusso** puoi rallentare la parete esterna solo in corrispondenza di un dettaglio. Questo esempio imposta 27 mm/s e il 10% di flusso in più tra 0,4 e 1,2 mm. Sul cubo cambiano i quattro strati che terminano a Z 0,6, 0,8, 1,0 e 1,2 mm. Dal successivo la parete torna a 40 mm/s e al flusso normale. Il 3MF conserva le modifiche locali. Ricarica anche il profilo generale, che abilita i rapporti di flusso aggiuntivi.
+
+```sh
+printf '%s\n' '{"outer_wall_speed":40,"set_other_flow_ratios":1,"slow_down_for_layer_cooling":0}' > parete.json
+target/release/examples/inspect fixtures/cube.stl --profile parete.json --layer-range '0.4,1.2,0.2,outer_wall_speed=27,outer_wall_flow_ratio=1.1' --export-3mf parete.3mf
+target/release/examples/inspect parete.3mf --profile parete.json > parete.gcode
+```
+
+In **Aggiungi opzione → Superfici e stiratura** puoi cambiare anche la finitura di un dettaglio. Sul cubo alto 2 mm, questo esempio orienta il fondo a 45° con densità 85%. Negli ultimi 0,4 mm dimezza lo spessore degli strati e riempie la superficie superiore con anelli dall’esterno verso il centro. La stiratura si applica solo all’ultimo dei 12 strati.
+
+```sh
+printf '%s\n' '{"sparse_infill_density":"25%","top_shell_layers":3,"bottom_shell_layers":3,"ironing_type":"no ironing","min_layer_height":0.07}' > facce.json
+target/release/examples/inspect fixtures/cube.stl --profile facce.json --layer-range '0,0.4,0.2,bottom_layer_direction=45,bottom_surface_density=85%' --layer-range '1.6,2,0.1,top_surface_pattern=concentric,top_surface_fill_order=inward,ironing_type=topmost,ironing_spacing=0.15,ironing_flow=10%' --export-3mf facce.3mf
+target/release/examples/inspect facce.3mf --profile facce.json > facce.gcode
+```
+
+Per collegare gli anelli del tetto in una spirale scegli **Spirale a rientrare**. Con `inward` la testina parte dal bordo. Con `outward` o `default` parte dal centro. Al 100% il motore varia la larghezza vicino al centro anche con pareti Classic. Al 55% mantiene la larghezza costante e distanzia gli anelli. [Confronto con OrcaSlicer](docs/verification.md#spiral-inset) e [prove su cilindri e cornici](docs/verification.md#spiral-inset-su-cilindri-e-cornici).
+
+```sh
+printf '%s\n' '{"wall_loops":2,"top_surface_pattern":"spiralinset","top_surface_density":"55%","top_surface_fill_order":"outward"}' > spirale.json
+target/release/examples/inspect fixtures/cube.stl --profile spirale.json > spirale.gcode
+```
+
+Ripeti `--layer-range` per aggiungere intervalli. Con `--layer-range off` elimini quelli letti fino a quel punto. Per il pennello usa `increase`, `decrease`, `restore` o `smooth`, seguiti da quota, ampiezza (1,5–10 mm) e intensità (0,0001–1 mm). I tratti si applicano nell’ordine indicato, dopo l’eventuale calcolo adattivo e la levigatura globale. Consulta [opzioni e limiti](docs/parity.md#intervalli-z-e-pennello) e [confronto con OrcaSlicer](docs/verification.md#intervalli-z-e-pennello).
+
 ## Salvare un modello 3MF
 
 Dopo aver dipinto le giunzioni o i filamenti, oppure modificato la posa, in **Esporta** indica un nuovo percorso con estensione `.3mf` e premi **Salva nuovo 3MF**. Puoi salvare anche prima dello slicing. Se ci sono modifiche in sospeso ai volumi, premi prima **Applica e mostra sul modello** in **Giunzione precisa**. Il salvataggio conserva l’anteprima corrente e non sovrascrive i file esistenti.
@@ -263,9 +368,9 @@ target/release/examples/inspect cube-painted.3mf --instance-rotation=-40 --posit
 target/release/examples/inspect seams-export.3mf --profile examples/seams.json > seams-export.simulation.gcode
 ```
 
-Con `--export-3mf` il comando scrive soltanto il modello e termina. Il 3MF contiene la mesh di origine, la posa, i colori, le giunzioni dipinte e i volumi applicati in ordine di priorità. Per ottenere gli stessi percorsi dopo la riapertura, carica separatamente lo stesso profilo. Le compensazioni dimensionali e il ritiro del materiale si applicano allo slicing.
+Con `--export-3mf` il comando scrive soltanto il modello e termina. Il 3MF contiene la mesh di origine, la posa, il profilo di altezza variabile, i colori, le giunzioni dipinte e i volumi applicati in ordine di priorità. Per ottenere gli stessi percorsi dopo la riapertura, carica separatamente lo stesso profilo. Le compensazioni dimensionali e il ritiro del materiale si applicano allo slicing.
 
-L’esportazione crea un nuovo archivio. Profili, comandi macchina, anteprime e altri dati del progetto di origine restano esclusi. Un lettore che ignora i ruoli delle parti di OrcaSlicer può mostrare i volumi di giunzione come solidi. Controlla la geometria nell’anteprima dello slicer di destinazione.
+L’esportazione crea un nuovo archivio. Preset di stampa, comandi macchina, anteprime e altri dati del progetto di origine restano esclusi. Un lettore che ignora i ruoli delle parti di OrcaSlicer può mostrare i volumi di giunzione e di supporto come solidi. Controlla la geometria nell’anteprima dello slicer di destinazione.
 
 Vedi [come sono scritti i componenti](docs/parity.md#esportazione-3mf) e [le prove di riapertura](docs/verification.md#esportazione-3mf).
 
@@ -381,6 +486,7 @@ Il motore elabora una mesh chiusa e orientata da uno STL ASCII o binario oppure 
 | `--extruder-bed-exclude-volumes` | Volumi usati in `per_extruder`. Nel JSON anche un elenco con una sola stringa | Stringa vuota |
 | `--position-x`, `--position-y` | Traslazione in mm dopo le rotazioni e la compensazione del materiale | Posizione 3MF o 0 mm |
 | `--center-on-bed` | Centra il pezzo nell’area utile. Incompatibile con la posizione esplicita e con `--arrange=1` | Disattivato |
+| `--orient` | 0 conserva le rotazioni, 1 sceglie la base, `area` o `volume` stimano i supporti come nell’app. Per un solo modello FDM. Se attivo esclude le rotazioni manuali e precede la disposizione | 0 |
 | `--arrange` | 1 dispone il pezzo con margine intorno a `best_object_pos`, al centro per impostazione predefinita, senza cambiare orientamento. 0 conserva la posizione | 0 |
 | `--rotate-x`, `--rotate-y`, `--rotate` | Rotazione della geometria sugli assi X, Y, Z in gradi. Un valore esplicito di `--rotate` sostituisce `preferred_orientation` | Per STL 0° o valore del profilo su Z |
 | `--instance-rotation` | Rotazione della parte sul piatto, in gradi intorno a Z | Angolo 3MF o 0° |
@@ -397,7 +503,7 @@ Il motore elabora una mesh chiusa e orientata da uno STL ASCII o binario oppure 
 | `--seam-left`, `--seam-center`, `--seam-right` | Volume in coordinate del modello, `xmin,ymin,zmin,xmax,ymax,zmax` in mm. Ripetibili | Nessun volume |
 | `--seam-enforced`, `--seam-blocked`, `--seam-neutral` | Zone di preferenza in coordinate del modello, stesso formato dei volumi precisi | Nessuna zona |
 | `--paint-color` | JSON delle facce da aggiornare, con indice da zero e numero del filamento da 1 a 32 | Conserva i colori del modello |
-| `--export-3mf` | Percorso di un nuovo 3MF con geometria, colori e giunzioni | Nessuna esportazione 3MF |
+| `--export-3mf` | Percorso di un nuovo 3MF con geometria, colori e annotazioni per giunzioni, supporti e superficie ruvida | Nessuna esportazione 3MF |
 | `--seam-paint` | File JSON di pittura associato al modello di origine | Pittura 3MF se presente |
 | `--seam-gap` | mm o % dell'ugello | 10% |
 | `--gap-fill` | 0 o 1, interruttore locale | 1 |
@@ -409,9 +515,34 @@ Il motore elabora una mesh chiusa e orientata da uno STL ASCII o binario oppure 
 
 Puoi impostare separatamente il numero di strati solidi superiori e inferiori anche nell’app. Per riempire dal basso un modello fino a 999 strati, come nei profili HueForge, usa `--bottom 999 --top 0 --density 0`. Il motore considera solo gli strati presenti nel modello, fino al limite di 5.000 strati fisici. Le due superfici possono sovrapporsi senza raddoppiare il riempimento. Vedi [confronto con OrcaSlicer](docs/verification.md#strati-solidi-profondi-e-limiti-dei-preset).
 
-Il generatore adattivo recupera le nervature sottili con un percorso mediano. Su `slot.stl` assorbe lo spazio residuo in due passate da 0,55 mm. Classic mantiene la larghezza nominale e, con densità positiva, aggiunge una passata centrale fino alle due estremità dell’interstizio. Il filtro `--filter-out-gap-fill` esclude i percorsi più corti della soglia in mm negli interstizi Classic e sulle superfici solide. Gli interstizi fra pareti sono indipendenti dalla selezione delle superfici con `--gap-fill-target`. Per individuare gli interstizi nelle superfici, il motore sottrae l'impronta di ogni passata con la larghezza effettiva del cordone. Elimina i frammenti di interstizio con spostamento inferiore a 0,001 mm su entrambi gli assi. Con densità zero rimangono pareti e superfici richieste. Al 100% tutti gli strati sono pieni.
+Il generatore adattivo recupera le nervature sottili con un percorso mediano. Su `slot.stl` assorbe lo spazio residuo in due passate da 0,55 mm. Classic mantiene la larghezza nominale e, con densità positiva, aggiunge una passata centrale fino alle due estremità dell’interstizio. Sulle [nervature rastremate](docs/verification.md#interstizi-classic-nelle-nervature-rastremate) Classic varia la larghezza della linea centrale e la interrompe dove trova spazio un’altra parete. Se `detect_narrow_internal_solid_infill` è attivo, il [solido interno](docs/verification.md#solido-interno-nelle-nervature-rastremate) può seguire la punta con anelli a larghezza variabile e mantenere le passate parallele nella parte larga. Il filtro `--filter-out-gap-fill` esclude i percorsi più corti della soglia in mm negli interstizi Classic e sulle superfici solide. Gli interstizi fra pareti sono indipendenti dalla selezione delle superfici con `--gap-fill-target`. Per individuare gli interstizi nelle superfici, il motore sottrae l'impronta di ogni passata con la larghezza effettiva del cordone. Elimina i frammenti di interstizio con spostamento inferiore a 0,001 mm su entrambi gli assi. Con densità zero rimangono pareti e superfici richieste. Al 100% tutti gli strati sono pieni.
 
-Su una nervatura rastremata a lati diritti, Arachne può passare da uno a quattro cordoni al variare dello spessore. Con un solo giro, `transition.stl` lascia una piccola zona da riempire all’estremità larga. Con due giri di parete, la nervatura inizia con una linea esterna, si divide in due linee e aggiunge una linea interna verso l’estremità larga. Per vedere come cambia il punto d’ingresso, modifica **Transizione (%)** nell’app o genera due simulazioni.
+Su una [nervatura a T o a croce](docs/verification.md#incroci-sottili-con-arachne) con bracci ortogonali da un solo cordone, Arachne calcola il raccordo fra i bracci. La traversa e lo stelo di una T possono avere spessori diversi. Per una croce il calcolo richiede quattro bracci dello stesso spessore. Se al centro entrano due cordoni, il motore può tracciare un [piccolo anello](docs/verification.md#anello-al-centro-di-una-croce-arachne). La lunghezza della transizione e il filtro decidono dove iniziano le due passate e se mantenerle.
+
+Con tre pareti richieste per lato e riempimento allo 0%, nella [cornice da 2 mm](docs/verification.md#interstizi-e-parete-centrale-nelle-cornici) di `hole.stl` la terza coppia di pareti si sovrapporrebbe. Classic inserisce una linea di interstizio chiusa fra le due coppie già presenti. Arachne traccia una parete centrale che si divide agli angoli. Per confrontare i due percorsi puoi generare le simulazioni seguenti.
+
+```sh
+for modo in classic arachne
+do
+  target/release/examples/inspect fixtures/hole.stl --wall-generator "$modo" --wall-loops 3 --sparse-infill-density 0% --top-shell-layers 0 --bottom-shell-layers 0 --seam-gap 0% > "cornice-$modo.simulation.gcode"
+done
+```
+
+Per controllare le pareti interne di un foro quadrato, prova `fixtures/hole.stl` con due perimetri. In Classic, con `wall_sequence` impostato su `inner wall/outer wall`, la stampa inizia dal foro. Invertendo l’ordine, comincia dal contorno esterno. In Arachne i raccordi interni delle cornici rettangolari allineate agli assi seguono i punti di transizione della larghezza. Puoi provare larghezze diverse solo fra due quote.
+
+```sh
+target/release/examples/inspect fixtures/hole.stl --wall-generator arachne --wall-loops 1 --sparse-infill-density 0% --top-shell-layers 0 --bottom-shell-layers 0 --seam-gap 0% --layer-range '0.2,1.4,0.15,wall_loops=2,outer_wall_line_width=0.46,inner_wall_line_width=0.42' > foro.simulation.gcode
+```
+
+Il [confronto con OrcaSlicer](docs/verification.md#pareti-interne-e-giunzioni-dei-fori-rettangolari) distingue la corrispondenza delle larghezze da quella degli estremi XY in ordine di stampa.
+
+Su una cornice rettangolare come `hole.stl`, con Arachne e `detect_narrow_internal_solid_infill` attivo, [il cordone centrale si divide negli angoli](docs/verification.md#riempimento-a-tre-linee-intorno-ai-fori). Con tre linee sui lati, le due adiacenti alle pareti conservano la larghezza nominale. Negli angoli più ampi il motore aggiunge una breve passata dove rimane spazio fra i due rami.
+
+Su una nervatura Arachne a cordone singolo puoi controllare [il verso delle passate e i ritorni](docs/verification.md#verso-delle-pareti-aperte-e-ritorni-fra-strati). Con `detect_overhang_wall` attivo, la nervatura orizzontale di `rib.stl` parte da sinistra sul primo strato e da destra sui successivi. Disattivando il rilevamento, parte sempre da sinistra. Se un’estremità sporge nel vuoto, con il rilevamento attivo la passata inizia dal lato appoggiato.
+
+Su una nervatura rastremata a lati diritti, Arachne adatta il numero di cordoni allo spessore e ai giri richiesti con `wall_loops`. Con tre giri, per esempio, la sezione può passare da uno a sei cordoni. Per ripartire la variazione di larghezza su più linee interne, aumenta `wall_distribution_count`. Sopra `wall_transition_angle` il motore usa lo spessore massimo per calcolare i contorni dei cunei ripidi. Nei punti in cui un cordone si divide in due, `wall_maximum_resolution` e `wall_maximum_deviation` regolano la semplificazione del raccordo prima del calcolo del flusso. Vedi il [confronto su 158 configurazioni](docs/verification.md#nervature-rastremate-con-più-pareti) e le [prove di risoluzione e spessore](docs/verification.md#raccordi-e-posizionamento-delle-nervature).
+
+Con un solo giro, `transition.stl` lascia una piccola zona da riempire all’estremità larga. Con due giri di parete, la nervatura inizia con una linea esterna, si divide in due linee e aggiunge una linea interna verso l’estremità larga. Per vedere come cambia il punto d’ingresso, modifica **Transizione (%)** nell’app o genera due simulazioni.
 
 ```sh
 target/release/examples/inspect fixtures/transition.stl --walls 2 --wall-transition-length 50% > short.simulation.gcode
@@ -420,7 +551,15 @@ target/release/examples/inspect fixtures/transition.stl --walls 2 --wall-transit
 
 La transizione al 200% ritarda di 0,51 mm l’inizio della terza linea rispetto a quella al 50% con le impostazioni di partenza. Vedi [confronto su 41 casi](docs/verification.md#nervature-rastremate).
 
+Con **Transizione (%)** a zero, le due estremità del raccordo coincidono sull’asse della nervatura. Possono restare due passate ravvicinate sulla punta. L’orientamento sul piatto influisce sul percorso, come in OrcaSlicer 2.5.4. Controlla l’anteprima delle larghezze prima di stampare. Vedi le [prove con transizione a zero](docs/verification.md#transizione-arachne-a-zero).
+
+Per vedere dove si divide una parete, prova una nervatura lunga 20 mm che si allarga da 1,65 a 2,35 mm lungo X, con tre giri, larghezza 0,4 mm, strati da 0,2 mm e transizione a zero. Nel [confronto con OrcaSlicer](docs/verification.md#biforcazioni-sulla-griglia-arachne) il terzo giro inizia a 13,47 mm dall’estremità stretta. Ruotando il pezzo, il rilevamento degli sbalzi può cambiare la larghezza in ingresso alla biforcazione dal secondo strato.
+
+Quando le pareti interne si toccano, il riempimento può separarsi in due zone. In anteprima, controlla il secondo strato di una nervatura da 0,28 a 2,35 mm lunga 20 mm con due giri di parete e ugello da 0,4 mm. Una linea copre la zona stretta e un anello segue il bordo della zona larga. Vedi il [confronto dei riempimenti](docs/verification.md#riempimento-fra-pareti-a-transizione-zero).
+
 Per una cornice rettangolare sottile Arachne può tracciare un’unica parete continua. Sugli angoli adatta la larghezza allo spazio fra il bordo esterno e lo spigolo del foro. Prova `fixtures/thin-wall.stl` con [seams.json](examples/seams.json). Il [confronto su 200 cornici](docs/verification.md#cornici-a-parete-singola) misura separatamente la posizione della giunzione e la quantità di filamento.
+
+Con `wall_loops=1` Arachne può tracciare due perimetri distinti, uno sul bordo esterno e uno attorno al foro. Nelle [cornici sottili](docs/verification.md#angoli-delle-cornici-sottili) con lati paralleli agli assi i due cordoni si allargano sui rettilinei e lasciano spazio al riempimento negli angoli più ampi. La soglia dipende anche da `wall_transition_length`. Aumentando lo spessore della cornice si ottiene una fascia continua di riempimento.
 
 Con Arachne e `detect_narrow_internal_solid_infill` attivo, il solido interno di una cornice rettangolare stretta può dividersi agli angoli. Il calcolo usa il raccordo dell’ultima parete attorno al foro. Su `hole.stl` con [flow.json](examples/flow.json), al secondo strato la linea da 0,529 mm si divide in due rami che arrivano a 0,450 mm. Disattiva il rilevamento per confrontare le passate rettilinee. La [prova su 39 cornici](docs/verification.md#solido-interno-attorno-ai-fori) misura anche le differenze di flusso.
 
@@ -443,6 +582,8 @@ Con Arachne, **Fattore lunghezza** (`min_length_factor`) filtra le linee aperte 
 
 ## Superficie ruvida
 
+Per usare più trame sullo stesso oggetto puoi [modificare la rugosità per volume o per altezza](#rugosità-locale).
+
 In **Superficie ruvida (Fuzzy skin)** puoi scegliere le pareti e il motivo. Per provare le onde, apri `fixtures/cube.stl` e applica [fuzzy.json](examples/fuzzy.json). Il primo strato resta liscio. Dal secondo strato compaiono 12 onde lungo il contorno. La fase avanza di un quarto di periodo ogni due strati, contando anche il primo.
 
 ```sh
@@ -452,13 +593,24 @@ target/release/examples/inspect fixtures/hole.stl --fuzzy-skin hole --fuzzy-skin
 
 | Chiave del profilo | Valori |
 |---|---|
-| `fuzzy_skin` | `disabled_fuzzy` o `none` per disattivare, `external` per il contorno, `hole` per i fori, `all` per entrambi, `allwalls` per includere i giri interni |
+| `fuzzy_skin` | `disabled_fuzzy` per disattivare anche le aree dipinte, `none` per le sole zone dipinte, `external` per il contorno, `hole` per i fori, `all` per entrambi, `allwalls` per includere i giri interni |
 | `fuzzy_skin_first_layer` | Include il primo strato, disattivato di norma |
 | `fuzzy_skin_mode` | `displacement` sposta i punti, `extrusion` varia la larghezza, `combined` varia entrambe. I perimetri chiusi Classic e il motivo ondulato usano lo spostamento |
 | `fuzzy_skin_thickness`, `fuzzy_skin_point_distance` | Ampiezza da 0 a 2 mm e passo medio da 0,01 a 5 mm. Predefiniti 0,2 e 0,3 mm. Sotto 0,001 mm di ampiezza la texture è inattiva |
 | `fuzzy_skin_noise_type` | `classic` casuale, `perlin`, `billow`, `ridgedmulti`, `voronoi`, `ripple` ondulato |
 | `fuzzy_skin_scale`, `fuzzy_skin_octaves`, `fuzzy_skin_persistence` | Scala da 0,1 a 500 mm, da 1 a 10 ottave, persistenza da 0,01 a 1. Voronoi usa solo la scala. Ridged Multi usa scala e ottave |
 | `fuzzy_skin_ripples_per_layer`, `fuzzy_skin_ripple_offset`, `fuzzy_skin_layers_between_ripple_offset` | Onde per giro, sfasamento da 0 a 100% e strati per fase. Predefiniti 15, 50% e 1 |
+
+Per dare aderenza soltanto a una parte del modello, in **Prepara** apri **Dipingi il modello** → **Superficie ruvida** e scegli **Usa solo le zone dipinte**. Trascina il pennello sulla parete e usa il tasto destro per cancellare. Puoi dipingere anche dentro un foro. Il salvataggio in 3MF conserva il disegno. Quando riapri la mesh, scegli **Solo zone dipinte** nel profilo per applicarlo.
+
+Da terminale puoi selezionare le prime due facce del cubo e conservare la selezione in un file separato.
+
+```sh
+target/release/examples/paint fixtures/cube.stl --target=fuzzy-skin --plane=xz --enforce=4,1,4,1,10,1,2 > ruvida.json
+target/release/examples/inspect fixtures/cube.stl --fuzzy-skin none --fuzzy-skin-paint ruvida.json > ruvida.simulation.gcode
+```
+
+Con `external` o `hole` la pittura estende la selezione del profilo. La gomma rimuove il colore locale. I giri più interni richiedono `allwalls`. Le superfici orizzontali non trasferiscono il colore sulle pareti.
 
 Usa un'ampiezza contenuta sui dettagli sottili. Alcuni motivi, in particolare Voronoi, possono spostare i punti oltre l'ampiezza nominale. Controlla l'anteprima per individuare incroci tra le pareti. Il motore rifiuta i percorsi fuori piatto e mantiene il limite di un milione di movimenti.
 
@@ -500,8 +652,8 @@ I pannelli **Superficie superiore**, **Superficie inferiore**, **Solido interno 
 | Chiavi del profilo | Effetto e valori locali |
 |---|---|
 | `top_shell_thickness`, `bottom_shell_thickness` | Spessore minimo in mm oltre al vincolo sul numero di strati. Con zero strati il relativo guscio è disabilitato |
-| `top_surface_pattern`, `bottom_surface_pattern`, `internal_solid_infill_pattern` | `monotonicline`, `monotonic`, `rectilinear`, `alignedrectilinear`, `concentric`, `hilbertcurve`, `archimedeanchords`, `octagramspiral`. Le linee monotone restano separate |
-| `top_surface_fill_order`, `bottom_surface_fill_order` | Ordine per anelli concentrici, corde di Archimede e spirale a otto punte, `default`, `inward` o `outward` |
+| `top_surface_pattern`, `bottom_surface_pattern`, `internal_solid_infill_pattern` | `monotonicline`, `monotonic`, `rectilinear`, `alignedrectilinear`, `concentric`, `spiralinset`, `hilbertcurve`, `archimedeanchords`, `octagramspiral`. Le linee monotone restano separate |
+| `top_surface_fill_order`, `bottom_surface_fill_order` | Ordine per anelli concentrici, Spiral Inset, corde di Archimede e spirale a otto punte, `default`, `inward` o `outward` |
 | `center_of_surface_pattern` | Origine delle curve superiori e inferiori sulla singola superficie (`each_surface`), sul modello (`each_model`) o sull'assieme (`each_assembly`) |
 | `symmetric_infill_y_axis` | Specchia i tre motivi a zig zag rispetto all’asse Y. Predefinito 0 |
 | `infill_shift_step` | Traslazione per coppia di strati in `crosszag` e nella fascia esterna di `lockedzag`, da 0 a 10 mm. Predefinita 0,4 mm |
@@ -805,6 +957,10 @@ target/release/examples/inspect fixtures/incline.stl --profile examples/contour.
 | `zaa_minimize_perimeter_height` | 35° | Abbassa il bordo delle pareti sulle facce più inclinate della soglia. Zero disattiva la correzione. |
 | `zaa_dont_alternate_fill_direction` | 0 | A 1 sospende l’alternanza automatica di 90° con il profilo Z attivo. Angoli espliciti e sequenze di rotazione restano disponibili. |
 
+Per cambiare queste quattro impostazioni su una parte del modello, apri **Prepara → Volumi e modificatori → Modifica → Profilo Z**. Puoi anche impostarle negli intervalli di altezza. Per esempio, con il profilo Z disattivato nel processo, aggiungi `--layer-range 1.2,1.4,0.2,zaa_enabled=1,zaa_min_z=0.025` per attivarlo sul settimo strato del provino da 0,2 mm.
+
+La quota minima di sezione fra le regioni abilitate vale per tutto il pezzo dopo il primo strato. Il percorso della parete condivisa segue la regione più densa. A parità di densità prevale la prima. Per vedere come cambia la superficie superiore consulta le [prove sulle due rampe](docs/verification.md#profilo-z-per-volume-e-intervallo-di-altezza).
+
 Il primo strato del modello rimane piano anche sopra un raft. La modalità vaso disattiva il profilo Z e i tratti con giunzione a rampa conservano la propria pendenza. Sulle punte sottili verifica l’avviso relativo agli strati con dettagli esclusi. La simulazione non controlla le collisioni fra corpo dell’ugello e modello.
 
 ## Ponti esterni e sbalzi
@@ -828,9 +984,9 @@ target/release/examples/inspect fixtures/shelf.stl --walls 2 --unsupported-wall-
 | `thick_bridges`, `bridge_density`, `bridge_flow` | Sezione esterna circolare o appiattita, densità esterna dal 10% al 125%, fattore di flusso comune ai due tipi di ponte. Il fattore modifica la sezione del cordone prima del calcolo di E |
 | `enable_extra_bridge_layer` | `disabled`, `external_bridge_only`, `internal_bridge_only`, `apply_to_all`. La seconda passata esterna mantiene la direzione, quella interna la ruota di 90° |
 | `detect_overhang_wall`, `enable_overhang_speed` | Rilevamento dei tratti senza appoggio e rallentamento degli sbalzi parziali. La velocità del ponte limita i tratti di parete completamente sospesi |
-| `slowdown_for_curled_perimeters` | Stima il sollevamento delle pareti esterne e interpola le velocità. Richiede `enable_overhang_speed`. Disattivato di default e in modalità vaso |
+| `slowdown_for_curled_perimeters` | Aggiunge la stima del sollevamento delle pareti esterne al calcolo delle velocità. Richiede `enable_overhang_speed`. Disattivato di default e in modalità vaso |
 | `extra_perimeters_on_overhangs` | Riempie gli sbalzi non adatti a un ponte con perimetri ancorati. Disattivato di default. Richiede `detect_overhang_wall` e almeno una parete. Funziona con Arachne e Classic |
-| `overhang_1_4_speed` … `overhang_4_4_speed` | Limiti a partire dal 10%, 25%, 50% e 75% di sbalzo, in mm/s o in % della velocità esterna. Lo zero mantiene la velocità della parete |
+| `overhang_1_4_speed` … `overhang_4_4_speed` | Velocità al 25%, 50%, 75% e 87% di sbalzo, in mm/s o in % del riferimento della parete. Lo zero usa il riferimento |
 | `set_other_flow_ratios`, `overhang_flow_ratio` | Attiva **Flussi specifici per ruolo** per applicare i moltiplicatori a pareti, sbalzi, interstizi, riempimento sparso, solido interno e primo strato. Come in OrcaSlicer la selezione è disattivata di default. I profili locali precedenti che impostano questi rapporti devono abilitarla |
 | `overhang_reverse`, `overhang_reverse_threshold`, `overhang_reverse_internal_only` | Inverte gli anelli sugli strati pari oltre la soglia in mm o % della larghezza, con opzione per le sole pareti interne. Soglia zero o rilevamento disattivato estendono l'inversione a tutti gli strati pari |
 | `unsupported_wall_last` | Posticipa gli anelli interamente sospesi. Le pareti isolate vengono dopo il riempimento |
@@ -839,11 +995,19 @@ target/release/examples/inspect fixtures/shelf.stl --walls 2 --unsupported-wall-
 
 Apri `curl.stl` generato da [fixtures.py](scripts/fixtures.py) e carica [curl.json](examples/curl.json). In **Ponti esterni e sbalzi** trovi **Rallenta sugli sbalzi** e **Rallenta sui perimetri arricciati**. La parete si allarga di 0,28 mm per lato a ogni strato per poi proseguire in verticale. Nel G-code simulato del secondo strato la testa percorre ogni lato a 44 mm/s e rallenta a 35 mm/s agli angoli. Al nono strato i due tratti vicini alla giunzione scendono a 25 mm/s. La velocità risale gradualmente sulla parte verticale mentre l’effetto stimato si attenua.
 
-Con questa opzione attiva le quattro velocità diventano punti di interpolazione al 25%, 50%, 75% e 87% di sporgenza del cordone. Fino al 10% vale la velocità richiesta. Le percentuali di velocità si riferiscono alla parete del ruolo corrente tenendo conto della portata massima. Lo zero equivale al 100% del riferimento. La velocità della parete sospesa resta limitata anche dall’ultima soglia. Per confrontare i due metodi sullo stesso modello aggiungi `--slowdown-for-curled-perimeters=0` dopo il profilo. La [verifica](docs/verification.md#velocità-sui-perimetri-arricciati) confronta comandi simulati. La stima geometrica non misura il sollevamento reale del materiale.
+Con **Rallenta sugli sbalzi** la velocità varia gradualmente tra le quattro soglie, anche se la stima dell’arricciamento è spenta. Fino al 10% di sbalzo vale la velocità richiesta. Le percentuali si riferiscono alla parete del ruolo corrente tenendo conto della portata massima. Un valore risolto inferiore a 0,5 mm/s usa il 100% del riferimento. Senza stima del sollevamento, tra l’87% e il 100% si passa alla velocità dei ponti. Con la stima attiva, per le pareti si mantiene il quarto valore fino al 100%. Lungo lo stesso percorso le variazioni di velocità fino a 1 mm/s vengono ignorate. Quando la velocità calcolata torna entro 1 mm/s da quella nominale, si ripristina il valore nominale. Sulle [pareti inclinate Classic](docs/verification.md#cuciture-classic-sulle-pareti-inclinate) il punto di partenza può cadere fra due vertici.
+
+Per confrontare i due metodi sullo stesso modello aggiungi `--slowdown-for-curled-perimeters=0` dopo il profilo. Con questa impostazione la velocità torna subito al valore nominale quando la parete è di nuovo sostenuta. Le [prove sugli sbalzi](docs/verification.md#interpolazione-delle-velocità-sugli-sbalzi) confrontano il G-code simulato con OrcaSlicer. La stima geometrica non misura il sollevamento reale del materiale.
 
 ### Ponti sui fori lamati
 
 Con [counterbore.json](examples/counterbore.json) apri `counterbore.stl` oppure `square-counterbore.stl`. Il recesso inferiore da 8 mm si restringe a 3 mm sopra Z = 1,2 mm. Al settimo strato il profilo appoggia la parete sul bordo della lamatura e traccia due fasce di ponte a 90°. All’ottavo riprende la parete del foro piccolo.
+
+Sul modello quadrato imposta `solid_infill_direction` a 45°. Con `detect_narrow_internal_solid_infill` attivo, osserva il secondo strato. Le passate più lunghe restano diagonali. Le serie di linee corte lungo i lati del foro lasciano posto a percorsi concentrici. Disattiva il rilevamento e riaffetta per confrontare i due riempimenti. Vedi [misure e limiti](docs/verification.md#pieno-diagonale-attorno-ai-fori).
+
+Con le pareti Arachne segui la passata centrale sul lato del foro fino alla curva. Nei [raccordi del pieno diagonale](docs/verification.md#larghezza-del-pieno-nei-raccordi) il motore divide la linea in due e, quando rimane abbastanza spazio, aggiunge una passata corta al centro. La suddivisione dipende dallo spazio tra le pareti e dal diametro dell’ugello.
+
+Con un [modificatore di densità su metà del modello](docs/verification.md#ponti-interni-sopra-le-lamature), confronta gli strati 7 e 8. La membrana modifica il foro solo al settimo. All’ottavo il ponte interno può proseguire oltre il bordo della lamatura fino al materiale di appoggio.
 
 In **Ponti esterni e sbalzi → Ponti sui fori lamati** scegli il trattamento per Arachne o Classic. Nel JSON e nella CLI la chiave è `counterbore_hole_bridging`.
 
@@ -1014,7 +1178,30 @@ printf '[[1,0],[0,1],[0,1]]\n' | target/release/examples/estimate --order exampl
 - Con `toolchange_ordering=cyclic`, la stringa `toolchange_cyclic_order` può indicare ad esempio `2,1`. I filamenti omessi seguono in ordine crescente. Per applicare il ciclo anche al primo strato usa `toolchange_cyclic_first_layer=1`. Il cubo ha un solo materiale di parete esterna. Il riordino fra più materiali di adesione con `first_layer_print_sequence` si può provare su liste esplicite con `--order`.
 - `other_layers_print_sequence_nums=1` e `other_layers_print_sequence=[3,7,2,1]` impongono il secondo filamento prima del primo dal terzo al settimo strato inclusi. Più intervalli vanno concatenati in gruppi di uguale lunghezza. Prevale l’ultimo applicabile. Ogni elemento delle sequenze numeriche è compreso fra 0 e 16, estremi di strato inclusi, come nella CLI 2.5.4.
 - `flush_into_infill`, `flush_into_support` e `flush_into_objects` consentono di usare rispettivamente riempimento sparso, supporti automatici e l’intero oggetto. In `layers[].selections[]`, `assigned_mm3` conta i percorsi interi e `credited_mm3` la quota che riduce lo spurgo. `model_mm3_by_slot` ripartisce il volume estruso nello strato, inclusi supporti e adesione.
-- La simulazione riguarda una sola regione. Il rapporto non modifica il G-code, non comanda gli utensili e non genera i movimenti XY della torre. Vedi [confronti e limiti](docs/verification.md#ordine-dei-filamenti-e-destinazione-dello-spurgo).
+- Il piano può includere più regioni del modello. Il G-code simulato resta a utensile singolo e non contiene i movimenti XY della torre. Vedi [confronti e limiti](docs/verification.md#ordine-dei-filamenti-e-destinazione-dello-spurgo).
+
+### Filamenti per volume e intervallo di altezza
+
+Nella scheda **Materiali** di **Prepara → Volumi e modificatori** attiva solo le voci da cambiare. Scegli il numero di filamento a partire da 1. Usa 0 per mantenere la scelta ereditata. Salva il 3MF per conservare i valori. Le stesse voci sono disponibili in **Intervalli di altezza → Materiali**.
+
+| Percorso | Chiave |
+|---|---|
+| Parete esterna e pareti in sbalzo | `outer_wall_filament_id` |
+| Pareti interne | `inner_wall_filament_id` |
+| Riempimento rado | `sparse_infill_filament_id` |
+| Pieno interno e ponti | `internal_solid_filament_id` |
+| Superficie superiore e stiratura | `top_surface_filament_id` |
+| Superficie inferiore | `bottom_surface_filament_id` |
+
+Per esempio, [materials.json](examples/planning/materials.json) assegna la parete esterna al secondo filamento. Sul cubo con strati da 0,2 mm questo comando la riporta al primo dal terzo al settimo strato.
+
+```sh
+target/release/examples/inspect fixtures/cube.stl --density 100 --bottom 3 --top 3 \
+  --layer-range 0.4,1.4,0.2,outer_wall_filament_id=1 \
+  --material-plan examples/planning/materials.json > piano-locale.json
+```
+
+Nel JSON, `layers[].order` e `model_mm3_by_slot` numerano i filamenti da zero. La pittura ha la precedenza sulla selezione locale. Il piano segnala i filamenti utilizzati che mancano nella mappa o non hanno una ricetta di miscelazione valida. La [verifica con OrcaSlicer](docs/verification.md#filamenti-per-regione) confronta anche i volumi di materiale.
 
 ### Miscele e gradienti
 
@@ -1305,9 +1492,21 @@ I due campi di testo del profilo JSON accettano fino a 4.096 byte ciascuno. `bef
 | Dopo il cambio | `[curr_accumulated_mass]`, `[previous_layer_mass]` con alias `[curr_layer_mass]`, `[curr_y_acceleration_limit]`. Gli identificativi `current_nozzle_id`, `current_filament_id` e `most_used_physical_extruder_id` valgono zero |
 | Tabelle | `{interpolate_table(layer_z, (0,4000), (2,2000))}` interpola linearmente. Sono ammessi anche `extruded_weight_total` come ingresso e coppie numeriche non negative ordinate per ascissa. L’intervallo deve coprire gli strati in cui la tabella viene usata |
 
-Il simulatore accetta commenti, messaggi M117/M118, azzeramento G92 E0 incondizionato in modalità relativa e alcuni formati di M201, M73 L, M991 S0 P e SET_PRINT_STATS_INFO. Se incontra una riga o una variabile non supportata conserva l’intero campo nel JSON e lo segnala fra quelli inattivi. Il linguaggio completo delle macro, le chiamate esterne e i percorsi personalizzati restano esclusi. Vedi [verifica sul carico](docs/verification.md#carico-del-piatto-mobile).
+Il simulatore accetta commenti, messaggi M117/M118, azzeramento G92 E0 in modalità relativa (anche dopo il primo strato con `{if layer_num != 0}`) e alcuni formati di M201, M73 L, M991 S0 P e SET_PRINT_STATS_INFO. Se incontra una riga o una variabile non supportata conserva l’intero campo nel JSON e lo segnala fra quelli inattivi. Il linguaggio completo delle macro, le chiamate esterne e i percorsi personalizzati restano esclusi. Vedi [verifica sul carico](docs/verification.md#carico-del-piatto-mobile).
 
 Prima e dopo il cambio strato sono disponibili anche `_BEFORE_LAYER_CHANGE`, `_AFTER_LAYER_CHANGE Z={layer_z}`, `_ON_LAYER_CHANGE LAYER={layer_num + 1}`, `TIMELAPSE_TAKE_FRAME` e `DEFECT_DETECTION_DETECT`. Per riportare insieme il numero totale e quello corrente usa `SET_PRINT_STATS_INFO TOTAL_LAYER={total_layer_count} CURRENT_LAYER={layer_num+1}`. Il primo strato ha indice zero.
+
+In `before_layer_change_gcode` puoi sollevare la testina prima del primo percorso con il [blocco dei profili Vivedino](docs/verification.md#sollevamento-iniziale-e-parcheggio-con-segno-positivo).
+
+```gcode
+{if layer_num <= 0}
+G91
+G1 Z+10 F1200
+G90
+{endif}
+```
+
+Il blocco può comparire una sola volta, fuori da altre condizioni. Accetta anche `layer_num == 0`. Z e F devono essere numeri positivi espliciti entro i limiti del [parcheggio](#parcheggio-a-fine-stampa). Gli altri assi restano fermi. La simulazione non verifica lo spazio libero sopra la testina.
 
 ### Avvio, fine e fotografie
 
@@ -1323,12 +1522,12 @@ target/release/examples/inspect fixtures/cube.stl --profile examples/lifecycle.j
 |---|---|
 | `file_start_gcode` | Commenti e messaggi dopo l’avviso di simulazione. `{print_time_total_sec}` usa la stima del movimento. Sono disponibili anche le componenti `print_time_day`, `print_time_hour`, `print_time_minute`, `print_time_sec`, la lunghezza in metri `used_filament_length`, il peso in grammi `total_weight` e il costo `total_cost` |
 | `machine_start_gcode` | Inizio del lavoro. Un comando M104/M109, M140/M190 o M141/M191 nel ramo effettivamente emesso sostituisce la richiesta automatica iniziale per l’ugello, il piatto o la camera. Con RepRapFirmware vale anche G10 S per l’ugello |
-| `filament_start_gcode`, `filament_end_gcode` | Una stringa o una lista con una sola stringa. All’avvio del filamento `layer_num` vale −1 e `layer_z` vale 0. Alla fine valgono l’ultimo indice e la quota stampata |
+| `filament_start_gcode`, `filament_end_gcode` | Una stringa o una lista con un solo script attivo. All’avvio del filamento `layer_num` vale −1 e `layer_z` vale 0. Alla fine valgono l’ultimo indice e la quota stampata |
 | `machine_end_gcode` | Segue la fine del filamento. Se specificato, anche vuoto, sostituisce lo spegnimento predefinito dell’ugello |
 | `time_lapse_gcode`, `timelapse_type`, `farthest_point_timelapse` | In modalità tradizionale (`0`, anche `2` per i vecchi profili) su CoreXY si può inserire una foto nel percorso in prossimità del punto più lontano dall’origine. Su una macchina generica resta anche la chiamata ordinaria. Per distinguere le due usa `{if timelapse_inline_photo}`. Il tipo `1` disabilita la scelta del punto più lontano. Su i3 la chiamata avviene prima del riempimento o alla fine delle estrusioni |
 | `enable_wrapping_detection`, `wrapping_detection_gcode`, `wrapping_detection_layers`, `head_wrap_detect_zone` | Senza torre il controllo attivo richiama lo script a ogni strato. Per limitarlo usa `{if layer_num < wrapping_detection_layers}`. La variabile `in_head_wrap_detect_zone` segnala se il poligono di controllo interseca il contorno stimato dell’ingombro |
 
-Sono ammessi commenti, M117/M118, condizioni `if`, `elsif`, `else`, `endif`, comandi termici e alcune forme di controllo delle ventole e di pressure advance. Per le foto sono ammessi anche `TIMELAPSE_TAKE_FRAME`, `M240` e `M971 S11 C11 O0`. I movimenti, l’homing o una macro sconosciuta, anche in un ramo inattivo, disattivano tutto il campo. Un’espressione attiva con valore fuori intervallo blocca la preparazione. Il limite è 16 KiB per script e per singola espansione, 16 MiB complessivi per questi eventi. Nessun dispositivo viene azionato. Vedi [confronto e limiti](docs/verification.md#script-di-avvio-e-acquisizione).
+Sono ammessi commenti, M117/M118, condizioni `if`, `elsif`, `else`, `endif`, comandi termici e alcune forme di controllo delle ventole e di pressure advance. Per le foto sono ammessi anche `TIMELAPSE_TAKE_FRAME`, `M240` e `M971 S11 C11 O0`. I movimenti fuori dallo [spurgo iniziale](#spurgo-prima-del-primo-strato) e dal [parcheggio finale](#parcheggio-a-fine-stampa) e le macro sconosciute, anche in un ramo inattivo, disattivano tutto il campo. Un’espressione attiva con valore fuori intervallo blocca la preparazione. Il limite è 16 KiB per script e per singola espansione, 16 MiB complessivi per questi eventi. Nessun dispositivo viene azionato. Vedi [confronto e limiti](docs/verification.md#script-di-avvio-e-acquisizione).
 
 Il simulatore può scrivere una chiamata Klipper di avvio e una di fine con parametri controllati. Ecco un esempio di profilo da importare.
 
@@ -1355,11 +1554,258 @@ M900 K0.07
 {endif}
 ```
 
-I confronti `=~` e `!~` verificano l’intero testo di `printer_notes`, `printer_model` o `filament_type` negli script di avvio e fine. Per cercare un frammento usa `.*` ai due lati. Sono disponibili `and` e `or` anche al cambio strato. Le espressioni regolari sono limitate al sottoinsieme di `regex-lite`, con un massimo di 512 byte per espressione. Un modello non valido rende inattivo l’intero campo.
+I confronti `=~` e `!~` verificano l’intero testo di `printer_notes`, `printer_model`, `print_preset` o `filament_type` negli script di avvio e fine. Per cercare un frammento usa `.*` ai due lati. Sono disponibili `and` e `or` anche al cambio strato. Le espressioni regolari sono limitate al sottoinsieme di `regex-lite`, con un massimo di 512 byte per espressione. Un modello non valido rende inattivo l’intero campo.
 
 Per i vecchi profili Prusa, solo una riga di avvio filamento `M900 K` contrassegnata da `; Filament gcode LA 1.0` ammette un intero da 0 a 200. I comandi moderni mantengono il limite da 0 a 2. La forma Klipper `SET_PRESSURE_ADVANCE EXTRUDER=extruder SMOOTH_TIME=0.04` accetta da 0 a 1 secondo. Questi parametri vengono riportati nel G-code simulato. Non cambiano il calcolo del flusso.
 
 Al cambio strato sono ammessi anche M104, M109, M140, M190, M141 e M191 con parametro S e le forme M104 T0 e M109 T0. Ogni temperatura attiva viene verificata prima dell’esportazione. Il simulatore continua a produrre i normali comandi automatici per il secondo strato. Per esempi e limiti vedi il [confronto degli script dei produttori](docs/verification.md#pressure-advance-e-temperature-negli-script).
+
+### Condizioni nei commenti e zone del piatto
+
+Per scegliere una zona riscaldata in `layer_change_gcode` puoi usare i limiti del piatto e del primo strato. Le coppie `print_bed_min`, `print_bed_max`, `print_bed_size` e le equivalenti `first_layer_print_min`, `first_layer_print_max`, `first_layer_print_size` usano l’indice 0 per X e 1 per Y. Ad esempio, per riscaldare la zona T0 se la stampa inizia a sinistra di X = 400 mm puoi scrivere
+
+```gcode
+{if first_layer_print_min[0] < 400}
+M140 T0 S[bed_temperature_initial_layer_single]
+{endif}
+```
+
+Le zone ammesse sono T0–T3. Le righe che iniziano con `;` mantengono le proprie condizioni separate da quelle dei comandi. Un comando di ventola commentato rimane un commento anche se la condizione è vera.
+
+Negli script di avvio senza movimenti, M82 e M83 devono concordare con la modalità di estrusione del lavoro. Nelle macro LH puoi scegliere `QUIETMODE={if print_preset =~ /.*Quiet.*/ }1{else}0{endif}` in base al nome del processo. All’avvio filamento puoi impostare temperature esplicite come `M104 S210 T1` con suffisso T0, T1 o T2. Il simulatore emette i comandi e genera i percorsi per un solo estrusore. Vedi le [prove sui profili dei produttori](docs/verification.md#condizioni-nei-commenti-e-zone-del-piatto).
+
+### Spurgo prima del primo strato
+
+In `machine_start_gcode` puoi simulare il riscaldamento, il ritorno all’origine e lo spurgo con movimenti lineari. Questo esempio imposta temporaneamente l’estrusione relativa per tracciare una linea prima del modello.
+
+```gcode
+G90
+M83
+M140 S[bed_temperature_initial_layer_single]
+M104 S150
+G4 S10
+G28
+G1 Z5 F240
+G1 X2 Y10 F3000
+M190 S[bed_temperature_initial_layer_single]
+M109 S[nozzle_temperature_initial_layer]
+G1 Z0.28 F240
+G92 E0
+G1 Y140 E10 F1500
+G92 E0
+```
+
+Dopo lo script di avvio e quello del filamento, il simulatore emette G90 e G21, poi ripristina M83 oppure M82 con G92 E0 secondo `use_relative_e_distances`. Le temperature già gestite nello script sostituiscono i comandi automatici corrispondenti. La stima del tempo comprende i movimenti e le pause esplicite. Il consumo del modello esclude lo spurgo personalizzato.
+
+Di norma G28 precede i movimenti G0/G1. Fanno eccezione alcune sequenze di livellamento e il doppio ritorno all’origine di Sovol Zero descritti sotto. Alcuni profili affidano il ritorno all’origine al firmware. Per lo spurgo generico senza G28 servono G90 e M83 prima del movimento, M109 prima del primo parametro E e almeno un movimento con E. I limiti dei parametri sono quelli del [parcheggio](#parcheggio-a-fine-stampa), con E da −200 a 200. I comandi di avvio non verificano il reale raggiungimento della temperatura, la corsa degli assi o le collisioni. Il G-code è destinato alla sola simulazione. Vedi le [prove di avvio](docs/verification.md#spurgo-prima-del-primo-strato).
+
+### Pulizia e spurgo all’avvio
+
+Puoi adattare coordinate e velocità dei percorsi di [pulizia e spurgo](docs/verification.md#pulizia-e-spurgo-allavvio) conservando l’ordine dei movimenti, gli assi di ciascuna riga e il verso di estrusione. Il simulatore riconosce le passate sulla spazzola iQ TiQ2, le due linee Pragostroj e i percorsi Chuanying X1 e Flashforge Adventurer 5M. Conserva le differenze fra M104, che avvia il riscaldamento, e M109, che attende la temperatura. Non inserisce G28 nei percorsi che presuppongono una macchina già posizionata.
+
+In alcuni avvii Qidi puoi specificare un’origine negativa di E tra −200 mm e zero escluso. Ecco un esempio per X-CF Pro.
+
+```gcode
+G28
+M140 S[bed_temperature_initial_layer_single]
+M190 S[bed_temperature_initial_layer_single]
+M109 S[nozzle_temperature_initial_layer]
+G92 E-19
+G0 Y5 Z0.3 F3600
+G1 X5 E0 F2400
+```
+
+`G92 E-19` fissa la coordinata senza muovere il motore. Con E assoluto, la riga successiva che specifica E0 fa avanzare il filamento di 19 mm. Con E relativo, E0 lascia fermo il motore. La modalità scelta per i percorsi del pezzo viene impostata dopo lo script. `G90 E0` nei profili X1 e Adventurer cambia la modalità degli assi senza azzerare E.
+
+Il profilo MK3S verifica modello, diametro e versione firmware prima di `G28 W` e `G80`. Puoi usare `filament_settings_id[initial_tool]` nelle condizioni con espressioni regolari per selezionare la linea di spurgo. MK3S e Sidewinder X1 usano `M221 S{if layer_height<0.075}100{else}95{endif}`. In questo esempio lo script emette il 100% sotto 0,075 mm e il 95% dalla soglia in poi. Il simulatore conserva il comando nel G-code senza applicare il fattore del firmware alle quantità calcolate per il modello.
+
+Sono ammesse anche la sequenza di controllo delle ventole Geeetech Thunder, la lettura del profilo Klipper `BED_MESH_PROFILE LOAD=default` prima di M190 e G28 e la velocità finale di Anycubic Chiron dopo lo spurgo e il reset di E. Il simulatore non legge una mesh dalla stampante.
+
+### Spurgo relativo Sovol
+
+I profili SV06 High Speed, SV06 ACE, SV06 Plus ACE, SV07 e SV08 passano a `G91` e `M83` prima delle tre passate. Puoi controllare il [percorso simulato](docs/verification.md#spurgo-relativo-sovol) nel G-code di avvio. Il ritorno usa due segmenti della stessa lunghezza dei precedenti, con X negativo. L’ugello sale di 5 mm prima di spostarsi e scende di 4,8 o 5 mm. Dopo la sincronizzazione finale `M400`, il programma ripristina le coordinate assolute e la modalità di estrusione selezionata per il pezzo.
+
+Nei profili ACE il valore massimo di Y del piatto determina la lunghezza delle passate. Se il piatto va da −20 a 220 mm in Y, `X-{print_bed_max[1] / 6}` produce `X-36.6667`. Il simulatore controlla l’intera sequenza prima e dopo la sostituzione delle variabili.
+
+Sono supportati anche il sollevamento iniziale MagicMaker, il secondo azzeramento di Z dopo `Z_TILT_ADJUST` di FlyingBear e il livellamento di Artillery Genius Pro e Sidewinder X2. In `M900 W[line_width] H[layer_height] D[filament_diameter]` le parentesi quadre conservano il formato della larghezza, inclusi lo zero automatico e le percentuali. La simulazione non aziona la stampante.
+
+### Spurgo e temperature prima dello strato
+
+Nella simulazione dei profili Anycubic Kobra S1 Max, cerca il blocco con `M204 P500` prima del primo strato. Le due passate parallele di spurgo compaiono solo una volta. Quando due movimenti consecutivi usano la stessa velocità, il secondo può omettere il parametro `F`.
+
+Sui profili Raise3D Pro3 e Pro3 Plus **Right**, `M109 T1` indica quale ugello riscaldare. La simulazione usa le temperature dell’unico materiale selezionato. Il comando non cambia utensile. Pro3 richiede l’estrusione relativa perché lo script azzera E. Vedi il [confronto dei cambi di strato](docs/verification.md#spurgo-e-temperature-prima-dello-strato).
+
+Per stimare la durata di un G-code Klipper usa `target/release/examples/estimate --klipper < riferimento.gcode`. Lo stimatore tiene conto della velocità in curva e del tratto minimo a velocità costante. Il tempo effettivo dipende anche dal firmware e dalle macro installate sulla macchina.
+
+### Riscaldamento e pulizia tramite firmware
+
+Puoi controllare nel G-code di simulazione [le temperature di attesa e di stampa](docs/verification.md#riscaldamento-e-pulizia-tramite-firmware). Su Meltingplot MBL, con ugello a 220 °C e `standby_temperature_delta` di −12 °C, vedrai `G10 P0 R208 S220`. CHX usa invece `G10 P0 S220` seguito da `M568 P0 R208 S220 A2`. Per rileggere i tempi di un file di riferimento usa `target/release/examples/estimate --reprapfirmware < riferimento.gcode`. Per i file Klipper è disponibile `--klipper`.
+
+Su Artillery Sidewinder X3 la pulizia avviene dopo il riscaldamento a `temperature_vitrification` e prima di raggiungere la temperatura del primo strato. Le macro LONGER ricevono la velocità di spostamento in mm/s. Il simulatore conserva le chiamate alle macro nel file esportato. I movimenti interni al firmware e il tempo necessario alla loro esecuzione restano sconosciuti.
+
+L’avvio DeltaMaker include una discesa relativa di 40 mm dopo il secondo azzeramento. È una sequenza specifica di questa macchina, destinata alla sola simulazione. La chiusura Anycubic Vyper solleva l’ugello fino a 30 mm sopra il pezzo, limitando la quota all’altezza di stampa prima di applicare l’offset Z. Quando il pezzo raggiunge il limite, il comando di sollevamento resta senza coordinate.
+
+### Spurgo e calibrazione Qidi
+
+Nel G-code di simulazione puoi controllare [dove inizia lo spurgo](docs/verification.md#spurgo-e-calibrazione-qidi) dei profili Qidi. Q1 Pro e X-Plus 4 calcolano il percorso dai limiti del piatto e del primo strato. Nei profili comuni Q e X3, con un primo strato di 0,2 mm e un ugello di 0,4 mm, il tratto di 85 mm estrude 3,4 mm di filamento. Al termine la retrazione di 0,4 mm viene recuperata per intero.
+
+Q2 e Q2C generano due linee di calibrazione con portate alternate. Ender-3 V4 ne genera una. **Usa questi percorsi solo in simulazione.** La pulizia Q2 raggiunge Z = −0,1 mm e quella Q2C scende di 0,3 mm rispetto al primo strato. Con il primo strato a 0,2 mm anche Q2C scende sotto lo zero. Il simulatore conserva questi comandi solo nelle sequenze previste e non verifica la posizione reale del piatto.
+
+Se un avvio riporta `[chamber_temperatures]`, il campo resta inattivo. Per provare la variante valida usa `[chamber_temperature]` in entrambe le occorrenze in una copia del profilo. Il file originale resta invariato.
+
+### Offset di origine e macro RepRap
+
+Il simulatore riconosce le [sequenze Dremel e Flashforge](docs/verification.md#offset-di-origine-e-macro-reprap) che richiamano gli offset con `M132`. Conserva l’ordine dei movimenti, le attese e le impostazioni del motore. Non accede alla memoria della stampante.
+
+Su CONSTRUCT3D puoi verificare i limiti della griglia di sondaggio in `M557 P5`. Per esempio, con un primo strato da 94 a 106 mm su entrambi gli assi, un margine di 1,5 mm e spazio sufficiente sul piatto, il comando diventa `M557 P5 X92.5:107.5 Y92.5:107.5`. La chiusura del modello XL deseleziona l’utensile con `T-1` dopo l’ultimo spostamento.
+
+Le chiamate `M98` supportate sono l’avvio Vivedino con temperatura, materiale, ugello e limiti del primo strato e la chiusura Meltingplot dopo il sollevamento in Z. I nomi delle macro sono fissi. Il simulatore scrive le chiamate nel G-code senza aprire o eseguire i file esterni.
+
+Per stimare un file di riferimento RepRapFirmware usa `target/release/examples/estimate --reprapfirmware < riferimento.gcode`. In questa modalità i limiti di velocità di `M203` sono espressi in millimetri al minuto.
+
+### Livellamento prima dello spurgo
+
+Nel campo `machine_start_gcode` puoi inserire `G29` dopo il ritorno all’origine e prima dell’estrusione. Per esempio, il profilo Ender-3 V2 Neo contiene questa sequenza.
+
+```gcode
+G28
+G29
+M420 S1
+G92 E0
+G1 Z2.0 F3000
+```
+
+Come OrcaSlicer 2.5.4, il simulatore aggiunge 260 secondi alla durata per il primo G29 di un lavoro. La stima cambia anche se due script generano gli stessi percorsi del modello. Per un profilo Bambu Lab la stima include la pausa solo quando il G-code di riferimento abilita la misura con M622 J1 prima di G29 e la chiude con M623. Il richiamo della mesh salvata con M420 S1 e il comando Klipper BED_MESH_CALIBRATE non aggiungono questa pausa.
+
+Sono ammesse anche alcune sequenze complete con G34 o G28 Z prima di G29, con QUAD_GANTRY_LEVEL seguito da G28 e BED_MESH_CALIBRATE, o con la calibrazione M970/M974 dei profili verificati. Le espressioni `{curr_bed_type}` e `{hot_plate_temp_initial_layer[0]}` indicano rispettivamente il nome del piatto selezionato e la temperatura iniziale del piatto ad alta temperatura per il primo filamento.
+
+Il simulatore conserva le istruzioni nel G-code di prova. Non aziona sonde o motori e non applica compensazioni geometriche al modello. Vedi le [prove di livellamento](docs/verification.md#livellamento-prima-dello-spurgo).
+
+### Spurgo ad arco e acquisizione Creality
+
+In `machine_start_gcode` puoi simulare uno spurgo curvo su un piano XY. Un esempio con partenza ed arrivo a 100 mm di distanza è il seguente.
+
+```gcode
+G90
+M83
+G28
+M109 S[first_layer_temperature]
+G1 X50 Y100 Z0.3 F2400
+G3 X150 Y100 R100 E4 F600
+G92 E0
+```
+
+G2 percorre l’arco in senso orario, G3 in senso antiorario. Con R positivo si percorre l’arco più corto, con R negativo quello più lungo. Le due soluzioni coincidono per un semicerchio. Sono richiesti G90, G28, M109, un avvicinamento con X e Y note e i cinque parametri numerici X, Y, R, E e F sull’arco. Il simulatore verifica il raggio rispetto alla distanza tra gli estremi, stima la durata lungo la curva e controlla i volumi di collisione configurati. Il calcolo del consumo del modello esclude lo spurgo.
+
+Gli avvii Wanhao France D12 conservano la sequenza di ripristino e la richiesta `BED_MESH_CALIBRATE ADAPTIVE=1 ADAPTIVE_MARGIN=5`. Il simulatore non salva file o variabili nel firmware e non genera misure della superficie.
+
+Nel campo `time_lapse_gcode` sono riconosciute le sequenze complete M5001 di Creality Hi e SPARKX i7. Lo script salta il primo strato, la modalità a spirale e la stampa per oggetto. Le istruzioni inoltrate rimangono nel G-code di simulazione senza azionare la fotocamera. Vedi i [confronti con OrcaSlicer](docs/verification.md#spurgo-ad-arco-e-acquisizione-creality).
+
+### Macro di avvio dei produttori
+
+Puoi usare le [sequenze verificate](docs/verification.md#macro-di-avvio-dei-produttori) in `machine_start_gcode`. Il simulatore controlla l’ordine dei comandi e i parametri sia nel modello dello script sia nel ramo selezionato.
+
+| Profili | Sequenza gestita |
+| --- | --- |
+| Creality K1, K2 e Hi | `START_PRINT` con temperature di ugello e piatto, primo utensile, riscaldamento e accelerazione. La testina si alza prima di M83. K2 e Hi aggiungono linee di spurgo prima di G92 E0. |
+| Flashforge Guider4 | `START_GCODE`, attesa di piatto e ugello, G90, M83 e spurgo. La selezione finale del primo utensile è facoltativa. |
+| RatRig V-Core 4 IDEX | G28, `IDEX_COPY` oppure `IDEX_MIRROR`, poi `START_PRINT` con due coppie di temperature e limiti del primo strato. Con un solo materiale la seconda temperatura ripete la prima. |
+
+Le macro sono riportate nel G-code di simulazione. La loro esecuzione dipende dal firmware. La simulazione mantiene un solo utensile attivo, senza duplicare i movimenti dei carrelli.
+
+Gli script del lavoro possono leggere `[timestamp]` nel formato `AAAAMMGG-HHMMSS` oppure i numeri `[year]`, `[month]`, `[day]`, `[hour]`, `[minute]` e `[second]`. Tutti gli eventi dello stesso lavoro usano un unico istante locale, con ripiego su UTC. Per riprodurre sia lo script sia il nome del file imposta `SOURCE_DATE_EPOCH` ai secondi Unix desiderati in UTC.
+
+### Portata di spurgo e temperature per utensile
+
+Per variare la velocità di spurgo puoi leggere `outer_wall_volumetric_speed` in mm³/s. Ad esempio, con un cordone di spurgo da 0,15 mm², `G1 X128 E12 F{outer_wall_volumetric_speed / 0.15 * 60}` converte la portata in mm/min. Il comando va inserito in una sequenza di avvio completa. Con un limite volumetrico nullo l’espressione restituisce zero e il simulatore rifiuta F0.
+
+Come in OrcaSlicer, questa variabile usa la velocità della parete esterna e la sezione del cordone all’altezza nominale dello strato, con il limite di portata del filamento. Se la larghezza della parete esterna è zero usa la larghezza generale. Se entrambe sono zero usa il diametro del filamento. Nella macro anche le larghezze in percentuale si riferiscono al diametro del filamento. Il calcolo dei percorsi continua a riferirle all’ugello.
+
+Gli script Sovol possono scegliere una coordinata in base all’ingombro del primo strato. Sovol Zero ammette `G28`, `START_PRINT`, `G28` consecutivi prima del primo movimento. Il simulatore conserva le coordinate richieste dal produttore, anche se esterne al piatto. Sulla prova con piatto stretto il profilo SV08 MAX scende a X = −1,5 mm. Vedi le [prove sui limiti del piatto](docs/verification.md#portata-di-spurgo-e-temperature-per-utensile).
+
+Con un solo filamento `is_extruder_used[0]` vale vero. Gli indici da 1 a 63 valgono falso anche quando scegli un altro ugello fisico per la simulazione. Ecco un esempio di riscaldamento condizionale in `machine_start_gcode`.
+
+```gcode
+{if is_extruder_used[0]}M104 T0 S{nozzle_temperature_initial_layer[0]}{endif}
+{if is_extruder_used[1]}M104 T1 S{nozzle_temperature_initial_layer[1]}{endif}
+```
+
+Il simulatore controlla anche la riga dell’utensile inattivo. Sono supportati M104 e M109 all’avvio e M104 con S0 alla fine. Le forme di selezione della coppia pari/dispari sono limitate alle espressioni verificate di Snapmaker. Gli script Prusa possono richiedere al firmware il parcheggio con `P0 S1` e fermare il timer con `M77`. Non viene simulato l’aggancio fisico di un altro utensile.
+
+### Pulizia del filamento e parcheggio per asse
+
+Gli script iQ TiQ2 eseguono la pulizia prima della stampa e tornano al limite minimo del primo strato, tenendo conto dello skirt. Al termine alzano l’ugello di 2 mm, lo puliscono e lasciano il parcheggio finale allo script macchina. In una simulazione con un solo filamento il suo indice logico è 0, anche se scegli un altro estrusore fisico. La sequenza TiQ8 comprende una pausa di 400 ms e due passaggi di pulizia. Sono ammesse solo le sequenze complete verificate.
+
+Per i campi filamento la seconda voce `; Filament gcode` dei profili iQ viene ignorata. Una seconda voce con comandi rende lo script inattivo. La riga `" "` di alcuni profili Creality rimane nel testo simulato, comprese le virgolette.
+
+Per il parcheggio FELIX Food puoi usare questa sequenza in `machine_end_gcode`.
+
+```gcode
+G92 E0
+G1 E-{retraction_length[0]} F{retraction_speed[0]*60}
+G92 E0
+G91
+G1 Z10 F1200
+G90
+G28 X
+G28 Y
+M107
+M84
+```
+
+La lunghezza di retrazione nello script è di 0,8 mm se manca un’impostazione esplicita. Lo zero disattiva la retrazione. I valori specifici del filamento hanno precedenza su quelli della macchina. Il modello Switch aggiunge `S0` alla riga di retrazione. La simulazione non aziona l’hardware. Vedi le [prove sui profili originali](docs/verification.md#pulizia-del-filamento-e-parcheggio-per-asse).
+
+### Parcheggio e scarico tramite firmware
+
+Nel campo `machine_end_gcode` puoi conservare le [sequenze di fine stampa dei produttori](docs/verification.md#parcheggio-e-scarico-tramite-firmware). Ad esempio, questo blocco Flashforge riporta Z al limite superiore e X e Y all’origine, poi richiama gli offset e disabilita i motori.
+
+```gcode
+G162 Z F1800
+G28 X Y
+M132 X Y A B
+M652
+G91
+M18
+```
+
+I comandi G162, M132 e M652 sono ammessi solo nelle sequenze terminali complete Flashforge e Dremel. Per Sovol, `G27 P2` chiude i movimenti espliciti. Per FLSun e M3D, `M18 S180` e `M18 S36000` impostano un intervallo di inattività. Il simulatore distingue questi comandi da `M18`, che disattiva subito i motori.
+
+Per Qidi, `UNLOAD_FILAMENT T=[current_extruder]` seleziona il filamento logico 0 dopo `DISABLE_BOX_HEATER` e `DISABLE_ALL_SENSOR`. Dopo lo scarico puoi ancora spostare gli assi XYZ. Ulteriori comandi di estrusione invalidano lo script. È ammesso anche lo scarico Prusa `M702` senza parametri. Il tempo stimato comprende le attese esplicite e gli spostamenti con coordinate. Non include il lavoro interno delle macro di scarico e parcheggio.
+
+Il simulatore riconosce tre eccezioni ai limiti del parcheggio generico. Kobra S1 imposta `G1 F12000` prima di `G1 X44` e `G1 Y270`. Kobra Neo e Kobra 2 Neo presentano il piatto con `G1 Y220 F3000` dopo il ritorno all’origine XY e il ripristino di G90. Volumic termina in G91 dopo la retrazione, il reset di E, lo spegnimento del piatto, M84 e M300.
+
+### Parcheggio a fine stampa
+
+In `machine_end_gcode` puoi simulare il sollevamento della testina e lo spostamento del piatto dopo l’ultimo oggetto. Questo esempio limita il primo sollevamento all’altezza stampabile e porta il piatto all’80% della coordinata Y massima.
+
+```gcode
+{if max_layer_z < printable_height}G1 Z{min(max_layer_z+2, printable_height)} F600 ; lift{endif}
+G1 X5 Y{print_bed_max[1]*0.8} F{travel_speed*60}
+M140 S0
+M104 S0
+M107
+M84 X Y E
+```
+
+Per G0 e G1 usa una sola volta ciascuno dei parametri X, Y, Z, E e F. Di norma occorre specificare almeno un asse. Il simulatore accetta X e Y tra −10.000 e 10.000 mm, Z tra 0 e 10.000 mm, E tra −200 e 0 e F tra 1 e 120.000 mm/min. G91 rende relativi tutti gli assi, compreso E. I numeri possono avere un segno iniziale, ad esempio `Z+0.5`. In G90 con estrusione assoluta occorre fissare la posizione di E con `G92 E0` o `G92 E1` prima di ogni retrazione oppure passare a M83. Quando la retrazione automatica finale è attiva, il generatore inserisce già un reset di E che vale per la prima retrazione dello script. Un solo `G28`, `G28 X Y` o `G28 X0 Y0` può chiudere i movimenti a motori attivi, anche in modalità relativa. In coordinate assolute puoi anche usare due righe consecutive `G28 X` e `G28 Y`. Dopo G91 ripristina G90, salvo quando il ritorno all’origine è seguito dallo spegnimento dei motori. Se il parcheggio consiste nel solo ritorno all’origine, deve seguire M18 o M84.
+
+Per calcolare F negli script di avvio e fine puoi moltiplicare le velocità in mm/s per 60. Sono disponibili `retraction_speed`, `deretraction_speed` e `machine_max_speed_x`, `machine_max_speed_y`, `machine_max_speed_z`, `machine_max_speed_e`. Ad esempio `G1 E-8 F{retraction_speed[0]*60}` usa la velocità di retrazione dell’utensile attivo.
+
+Questi limiti servono a validare il testo generato. Il simulatore non verifica le corse fisiche, gli ingombri non dichiarati durante il parcheggio o il comportamento delle macro sul firmware. La stima dei tempi include gli spostamenti di parcheggio e approssima G28 con coordinate zero nella modalità corrente. In G91 questo comporta uno spostamento simulato nullo. La stima tiene conto anche dei movimenti con il segno positivo esplicito, che possono [dare tempi diversi in OrcaSlicer](docs/verification.md#sollevamento-iniziale-e-parcheggio-con-segno-positivo). Usa il G-code solo per la simulazione. Vedi il [confronto dei profili](docs/verification.md#parcheggio-a-fine-stampa).
+
+### Parcheggio elicoidale
+
+Per alzare l’ugello di 3 mm compiendo un giro orario, i profili SPARKX i7 usano questa istruzione in `machine_end_gcode`.
+
+```gcode
+G2 Z{position[2]+3} I0.86 J0.86 P1 F10000
+```
+
+La quota `position[2]` comprende l’offset Z della macchina. All’avvio del filamento vale l’offset stesso. Al termine della stampa vale la quota dell’ultimo strato più l’offset. Invece `max_layer_z` esclude l’offset. Per un limite con decimali usa `printable_height`. OrcaSlicer arrotonda `max_print_height` all’intero più vicino e la divisione per un altro intero scarta il resto.
+
+Il simulatore accetta G2 e G3 in coordinate assolute, con una sola espressione Z, centro relativo I e J, velocità F e un giro facoltativamente indicato con P1. Non inserire X, Y, R o E. La stima tiene conto della distanza verticale e della circonferenza. Se hai configurato volumi di collisione, il simulatore controlla la porzione della curva compresa tra le quote di ciascun volume.
+
+Con un solo filamento i profili Creality verificati impostano la temperatura iniziale e saltano il parcheggio riservato ai cambi successivi. Per i risultati vedi il [confronto del parcheggio elicoidale](docs/verification.md#parcheggio-elicoidale).
 
 ### Cambio di ruolo di estrusione
 
@@ -1583,9 +2029,21 @@ target/release/examples/inspect fixtures/bushing.stl --hole-to-polyhole 1 \
 
 Il foro deve comparire in almeno due strati consecutivi o sul primo strato del modello. Prova `blind.stl` e `shallow.stl` per confrontare un foro cieco con una cavità profonda un solo strato. Usa `--wall-maximum-deviation 0.005` per raccordi più fini. Se i vertici del poligono invadono un altro foro o escono dalla parete, aumenta il limite di lati oppure disattiva la conversione.
 
+### Fori poligonali per volume e intervallo Z
+
+Apri [local-polyholes.3mf](examples/local-polyholes.3mf) con il [profilo di esempio](examples/local-polyholes.json). In anteprima il foro è tondo sugli strati 1–3, esagonale sugli strati 4–7 e torna tondo sugli ultimi tre. Il modificatore copre la fascia tra 0,6 e 1,4 mm. Imposta un massimo di sei lati, una tolleranza dell’1% del raggio e un orientamento fisso.
+
+In **Prepara → Volumi e modificatori → Modifica → Pareti → Fori poligonali** puoi cambiare le quattro opzioni. Dopo **Applica**, riaffetta e salva il 3MF per conservarle. Per applicare la stessa scelta a tutti i fori a una data altezza, usa il gruppo **Fori poligonali** negli intervalli Z. La riga di comando equivalente per una fascia è `--layer-range '0.6,1.4,0.2,hole_to_polyhole=1,hole_to_polyhole_threshold=1%,hole_to_polyhole_twisted=0,hole_to_polyhole_max_edges=6'`.
+
+Il modificatore deve coprire il bordo del foro. Una selezione interamente nello spazio vuoto non ha effetto. Se più volumi coprono parti diverse del bordo, i valori devono coincidere. Prevalgono le impostazioni del volume su quelle dell’intervallo Z e del profilo. La prima sezione idonea fissa i valori per la sequenza continua. Se la conversione si interrompe e ricompare con la stessa geometria e gli stessi parametri, viene conservata solo la prima sequenza.
+
 ## Adesione al piatto e quota finale
 
 In **Adesione al piatto** puoi aggiungere un bordo vicino al modello (brim) e anelli di spurgo a distanza (skirt). Entrambi sono disattivati nei profili locali per impostazione predefinita. Se selezioni un brim manuale nell'interfaccia con larghezza a zero, l'app propone 3 mm. Con il raft resta disponibile lo skirt.
+
+Con **Dischi manuali** scegli il raggio e clicca sulla sezione del primo strato. Il centro si aggancia al bordo più vicino, anche dentro un foro. Clicca sul centro per selezionare un disco e modificare X, Y o il raggio in millimetri. Il clic destro sul centro lo elimina. Il disegno mostra la sezione del corpo orientato prima delle compensazioni e dei volumi negativi. Dopo il taglio controlla il brim nell’anteprima del primo strato.
+
+**Salva nuovo 3MF** conserva i punti e i raggi. Il profilo di stampa rimane separato. Per riutilizzare i dischi dopo la riapertura scegli **Dischi manuali** o passa alla CLI `--brim-type painted --brim-width 3 --brim-object-gap 0.1`. La larghezza limita soltanto la penetrazione dei dischi nei fori. I punti sopra il piano di appoggio restano salvati e inattivi.
 
 ```sh
 target/release/examples/inspect fixtures/hole.stl --profile examples/adhesion.json > adhesion.simulation.gcode
@@ -1595,13 +2053,13 @@ target/release/examples/inspect fixtures/cube.stl --initial-layer-print-height 0
 
 | Chiavi del profilo | Effetto |
 |---|---|
-| `brim_type` | `no_brim`, `auto_brim`, `outer_only` esterno, `inner_only` nei fori, `outer_and_inner` su entrambi o `brim_ears` con dischi agli angoli |
+| `brim_type` | `no_brim`, `auto_brim`, `outer_only` esterno, `inner_only` nei fori, `outer_and_inner` su entrambi, `brim_ears` con dischi agli angoli o `painted` con dischi posizionati a mano |
 | `brim_width`, `brim_object_gap`, `brim_flow_ratio` | Larghezza manuale e distanza in mm, moltiplicatore del flusso. Il bordo viene arrotondato per difetto a coppie di linee |
 | `brim_ears_max_angle`, `brim_ears_detection_length`, `brim_ears_outer_only` | Angolo massimo in gradi, tolleranza di semplificazione in mm e selezione del solo contorno esterno |
 | `skirt_loops`, `skirt_height`, `skirt_distance`, `skirt_type` | Da 0 a 10 anelli, numero di strati e distanza in mm. Con un unico STL, `combined` e `perobject` hanno lo stesso effetto |
 | `min_skirt_length`, `skirt_start_angle`, `skirt_speed` | Filamento minimo in mm, angolo di partenza fra −180° e 180° e velocità in mm/s. Il minimo può aggiungere anelli |
 | `draft_shield`, `single_loop_draft_shield` | Con almeno un anello, `enabled` estende lo skirt a tutta altezza. La seconda opzione limita a un anello gli strati dopo il primo |
-| `precise_z_height`, `min_layer_height`, `max_layer_height` | In **Altezza Z finale**, 0 mantiene il passo nominale, 1 tenta di distribuire la correzione sugli ultimi cinque strati entro i limiti in mm. Omettendo la chiave il simulatore accorcia l'ultimo strato alla quota del modello |
+| `precise_z_height`, `min_layer_height`, `max_layer_height` | In **Altezza Z finale**, 0 mantiene il passo nominale, 1 tenta di distribuire la correzione sugli ultimi cinque strati entro i limiti in mm. Senza la chiave i processi di sistema mantengono il passo nominale. Nei profili parziali caricati direttamente il simulatore accorcia l’ultimo strato alla quota del modello |
 
 Sul cubo alto 2 mm, con il primo strato da 0,25 mm e i successivi da 0,2 mm, il passo fisso termina a 2,05 mm. La modalità precisa porta gli ultimi cinque strati a 0,19 mm. Con un minimo di 0,2 mm la correzione non è possibile e la quota resta 2,05 mm.
 
@@ -1619,9 +2077,11 @@ target/release/examples/inspect fixtures/sloping-wall.stl --profile examples/til
 ## Supporti manuali e dipinti
 
 1. Apri `fixtures/arch-0.stl` e carica [supports.json](examples/supports.json). In **Supporti** attiva **Genera supporti** e scegli **Manuali**.
-2. In **Prepara** apri **Dipingi giunzioni, supporti o filamenti** e seleziona **Supporti**. Ruota la vista dal basso. Con **Forza** dipingi in verde la superficie inferiore del ponte, scegliendo **Faccia intera** oppure **Cerchio**. Puoi anche aprire [support-paint.json](examples/paint/support-paint.json) con **Apri pittura**.
+2. In **Prepara** apri **Dipingi il modello** e seleziona **Supporti**. Ruota la vista dal basso. Con **Forza** dipingi in verde la superficie inferiore del ponte, scegliendo **Faccia intera** oppure **Cerchio**. Puoi anche aprire [support-paint.json](examples/paint/support-paint.json) con **Apri pittura**.
 3. Scegli **Fine**, affetta e controlla la base e l’interfaccia in anteprima. Con **Automatici**, usa **Blocca** in rosso per togliere i contatti indesiderati. Il tasto destro cancella il tratto. Ogni modalità conserva fino a 16 operazioni da annullare.
 4. Salva un nuovo 3MF per conservare la pittura dei supporti insieme a giunzioni e filamenti. **Salva nuovo JSON** conserva la sola pittura selezionata e verifica alla riapertura la geometria e l’ordine delle facce. Il profilo di stampa va caricato separatamente.
+
+Per provare i [volumi 3MF](docs/verification.md#volumi-3mf-per-i-supporti) apri [support-volumes.3mf](examples/support-volumes.3mf) con [supports.json](examples/supports.json). In **Prepara** il volume rosso esclude gli appoggi automatici sull’intera apertura dell’arco. Il verde forza i supporti sulla metà sinistra. Affetta e controlla i primi nove strati. **Salva nuovo 3MF** mantiene entrambi i volumi. La pittura si può modificare separatamente.
 
 Con **Manuali**, senza zone verdi e con `enforce_support_layers` a zero, lo sbalzo rimane libero. Il raft si configura separatamente. Le zone verdi aggiungono contatti anche con il filtro dei ponti attivo. Le zone rosse agiscono sui contatti automatici. Un ramo che raggiunge un’altra zona può passare sotto una faccia rossa. La proiezione usa solo le facce rivolte verso il basso. Mantieni i distacchi dal pezzo e verifica l’anteprima, in particolare per gli alberi.
 
@@ -1635,6 +2095,276 @@ target/release/examples/paint fixtures/arch-0.stl --support-paint=supporti.json 
 ```
 
 Il tratto va da (37, 34) a (43, 34) mm con raggio di 2 mm sulle facce 23 e 24, numerate da 1. `paint` usa le giunzioni di default. `--target=supports` e `--target=seam` scelgono la destinazione dei tratti successivi e del JSON. Anche il caricamento di un JSON seleziona la modalità corrispondente. In `inspect` usa `--support-paint` per sostituire la sola pittura dei supporti del modello. Vedi [confronto con OrcaSlicer](docs/verification.md#supporti-manuali-e-dipinti).
+
+### Creare e modificare i volumi di supporto e negativi
+
+In **Prepara → Volumi e modificatori** puoi aggiungere un cubo, una lastra, un cilindro, un disco, un cono, una sfera o un toro. Con **Volume da STL** inserisci il percorso di una mesh chiusa e scegli **Carica come volume**. Lo STL conserva le sue coordinate iniziali. Scegli **Forza** per aggiungere appoggi o **Escludi** per bloccare i contatti automatici. In **Supporti** verifica che **Genera supporti** sia attivo.
+
+Per esempio, per spostare l'appoggio da sinistra a destra sull'[arco](examples/support-volumes.3mf), seleziona **2 · Forza**, scegli **Modifica**, porta il centro X da −3 a 3 mm e premi **Applica**. Affetta con [supports.json](examples/supports.json) e controlla i primi nove strati. **Duplica** crea una copia modificabile. Per eliminare il volume selezionato scegli **Rimuovi** e conferma. **Annulla** scarta la bozza corrente.
+
+Il centro e le dimensioni sono in millimetri nelle coordinate del modello prima della posa sul piatto. Su una mesh esistente le tre dimensioni ridimensionano l'ingombro lungo X, Y e Z. Le rotazioni si applicano in quest'ordine attorno al centro, dopo il ridimensionamento. Dopo **Applica** l'app mostra il nuovo ingombro e azzera gli angoli per la prossima modifica. Gli angoli già applicati restano nella geometria. Prima di affettare o esportare, applica o annulla la bozza. Usa **Salva nuovo 3MF** per mantenere le forme e la loro funzione.
+
+Per creare un foro o una tasca scegli **Sottrai** e premi **Applica**. Il volume viola toglie materiale anche con i supporti disattivati. Apri [negative.3mf](examples/negative.3mf) e affetta con strati da 0,2 mm. Al centro della piastra da 16 × 16 × 2 mm vedrai un foro quadrato da 4 mm nei primi cinque strati e da 8 mm nei cinque successivi. Per provare un foro passante uniforme, rimuovi il volume largo 8 mm e affetta di nuovo. Il corpo originale resta intatto.
+
+I [volumi negativi](docs/verification.md#volumi-negativi) si applicano anche al calcolo della resina. Per più oggetti usa la stampa per oggetto. Evita di eliminare un intero strato alla base o tra due sezioni del pezzo.
+
+Vedi [prove delle sette forme e limiti](docs/verification.md#editor-dei-volumi-di-supporto).
+
+### Riempimento locale
+
+Per rinforzare una zona del pezzo vai in **Prepara → Volumi e modificatori → Aggiungi volume**. Scegli una forma, premi **Riempimento**, imposta il centro e le dimensioni e premi **Applica**. Puoi anche partire da una mesh chiusa con **Volume da STL**. Il volume azzurro parte da una densità del 50%. Attiva solo i parametri da cambiare. Se due volumi si sovrappongono, per ciascuna opzione prevale l'ultimo volume che la specifica.
+
+Apri [local-infill.3mf](examples/local-infill.3mf) con [local-infill.json](examples/local-infill.json). La piastra ha pareti continue e tre zone. A sinistra il riempimento rettilineo è al 45%. Al centro mantiene il 45% e ruota di 90°. A destra conserva la rotazione e torna al 20% del profilo. L'esempio lascia aperte le facce superiore e inferiore per rendere visibili le linee. Salva un nuovo 3MF per conservare i due volumi e i loro parametri.
+
+| Opzioni locali | Effetto |
+|---|---|
+| `sparse_infill_density`, `sparse_infill_pattern`, `infill_direction` | Densità da 0 a 100%, trama e direzione in gradi |
+| `infill_anchor`, `infill_anchor_max`, `fill_multiline` | Lunghezze di ancoraggio in mm o in percentuale del passo e numero di linee |
+| `gyroid_optimized`, `symmetric_infill_y_axis`, `infill_shift_step` | Ottimizzazione del giroide, simmetria e spostamento tra strati nelle trame compatibili |
+| `lateral_lattice_angle_1`, `lateral_lattice_angle_2`, `infill_overhang_angle` | Inclinazioni dei reticoli e angolo di sbalzo |
+| `sparse_infill_speed`, `sparse_infill_flow_ratio`, `sparse_infill_line_width` | Velocità, fattore di flusso e larghezza del riempimento sparso |
+| `internal_solid_infill_speed`, `internal_solid_infill_flow_ratio`, `internal_solid_infill_line_width`, `internal_solid_infill_pattern` | Velocità, flusso, larghezza e trama del pieno interno |
+| `solid_infill_direction`, `top_layer_direction`, `bottom_layer_direction` | Direzione del pieno e angoli specifici delle due facce |
+| `top_surface_speed`, `top_surface_line_width`, `top_solid_infill_flow_ratio`, `bottom_solid_infill_flow_ratio` | Velocità e larghezza della faccia superiore e flussi delle due facce |
+| `top_surface_pattern`, `top_surface_fill_order`, `top_surface_density` | Trama, ordine e densità della faccia superiore |
+| `bottom_surface_pattern`, `bottom_surface_fill_order`, `bottom_surface_density` | Trama, ordine e densità della faccia inferiore |
+
+Per provare le velocità apri [local-rates.3mf](examples/local-rates.3mf) con [local-rates.json](examples/local-rates.json). Sul quinto strato il riempimento a sinistra passa a 25 mm/s con flusso 1,10. A destra conserva 55 mm/s e flusso 1,00. La faccia superiore usa 18 e 35 mm/s. Per attivare i fattori di flusso del riempimento sparso e del pieno interno abilita `set_other_flow_ratios` nel profilo. Le due facce mantengono fattori indipendenti. Le velocità rispettano i limiti di portata e il primo strato conserva le sue impostazioni.
+
+La funzione agisce sul riempimento FFF e sulle facce del modello. Le pareti restano comuni alle zone se si modifica solo il riempimento. Vedi la [verifica delle velocità e dei flussi](docs/verification.md#velocità-e-flussi-locali). Restano esclusi vaso e cubico adattivo o di supporto. Per più oggetti usa la stampa per oggetto. Vedi [confronto e limiti](docs/verification.md#modificatori-di-riempimento).
+
+### Pareti per volume
+
+In **Prepara → Volumi e modificatori → Aggiungi volume** scegli la forma e premi **Pareti**. Il numero di pareti parte dal valore del processo. Seleziona le opzioni da sostituire, modifica i valori e premi **Applica**. Puoi passare a **Riempimento** per cambiare anche la trama nella stessa zona. Il conteggio sopra le opzioni indica quanti parametri sono attivi in ciascuna scheda. Le modifiche si salvano nel 3MF.
+
+Prova [local-walls.3mf](examples/local-walls.3mf) con [local-walls.json](examples/local-walls.json). Sul quinto strato la metà sinistra ha tre pareti, esterna a 22 mm/s e interne a 30 mm/s, e una griglia al 42%. La metà destra mantiene due pareti a 40 mm/s e un riempimento rettilineo al 20%. Lungo il confine ciascuna zona ha il suo perimetro. Una zona non separa le pareti se cambia solo la trama del riempimento.
+
+| Parametri | Effetto |
+|---|---|
+| `wall_loops`, `outer_wall_line_width`, `inner_wall_line_width` | Da 1 a 10 pareti e larghezze in mm o in percentuale del diametro dell'ugello |
+| `wall_sequence`, `wall_direction`, `is_infill_first` | Ordine dei perimetri, verso e precedenza del riempimento |
+| `only_one_wall_first_layer`, `only_one_wall_top`, `alternate_extra_wall` | Una sola parete alla base o in cima, oppure una parete in più a strati alterni |
+| `precise_outer_wall`, `detect_thin_wall`, `unsupported_wall_last` | Precisione esterna, recupero delle pareti sottili in Classic e precedenza delle pareti sostenute |
+| `outer_wall_speed`, `inner_wall_speed`, `gap_infill_speed` | Velocità delle pareti esterne, interne e degli interstizi in mm/s |
+| `small_perimeter_speed`, `small_perimeter_threshold` | Velocità in mm/s o in percentuale della velocità esterna e raggio limite in mm |
+
+Due zone con profili compatibili condividono le pareti. Come in OrcaSlicer, cambiare solo `alternate_extra_wall`, `precise_outer_wall` o `small_perimeter_threshold` può quindi lasciare invariata una parte del modello. Queste opzioni si applicano quando il volume copre l'intera sezione o quando un altro parametro, per esempio `wall_loops`, separa la zona. La larghezza del primo strato ha la precedenza. Valgono gli stessi limiti del [riempimento locale](#riempimento-locale). Vedi [confronto con OrcaSlicer](docs/verification.md#pareti-per-volume).
+
+### Stiratura e flussi locali
+
+Apri [local-finish.3mf](examples/local-finish.3mf) con [local-finish.json](examples/local-finish.json). Nell'anteprima dell'ultimo strato cerca le passate di stiratura. A sinistra sono distanti 0,12 mm e viaggiano a 18 mm/s, a destra sono distanti 0,18 mm e viaggiano a 26 mm/s. Le due zone condividono la parete esterna.
+
+In **Prepara → Volumi e modificatori** seleziona un volume, premi **Modifica** e apri **Stiratura**. Prova a disattivare la stiratura in una metà, poi premi **Applica** e riaffetta. Per conservare la modifica salva il 3MF. Il profilo di processo è separato.
+
+Le schede **Pareti** e **Stiratura** includono questi controlli.
+
+| Scheda | Opzioni | Effetto |
+|---|---|---|
+| Stiratura | `ironing_type`, `ironing_pattern` | Nessuna stiratura, facce superiori, ultimo strato o pieno. Trama rettilinea o concentrica |
+| Stiratura | `ironing_speed`, `ironing_flow`, `ironing_spacing`, `ironing_inset` | Velocità, flusso, passo e rientro dal bordo fisico. I valori specifici del filamento hanno la precedenza |
+| Stiratura | `ironing_angle`, `ironing_angle_fixed` | Angolo fisso oppure relativo alla direzione del pieno |
+| Pareti | `outer_wall_flow_ratio`, `inner_wall_flow_ratio`, `gap_fill_flow_ratio` | Fattori per pareti esterne, interne e interstizi, attivi con `set_other_flow_ratios` |
+| Pareti | `filter_out_gap_fill`, `min_width_top_surface` | Lunghezza minima per riempire un interstizio e larghezza minima della superficie superiore per la parete singola |
+| Pareti | `infill_wall_overlap`, `top_bottom_infill_wall_overlap` | Sovrapposizione con le pareti per il riempimento e per le facce |
+| Pareti | `overhang_reverse`, `overhang_reverse_internal_only`, `overhang_reverse_threshold` | Inversione del verso sugli sbalzi, limitazione alle pareti interne e soglia |
+
+Cambiare solo il fattore di flusso su parte di una parete continua può lasciare invariata tutta la parete. Per provare un flusso locale copri l'intera sezione oppure cambia anche la velocità della parete nella zona. Il filtro degli interstizi, la larghezza minima e le tre opzioni di inversione sono disponibili anche negli intervalli in Z. Vedi [verifica e limiti](docs/verification.md#stiratura-e-flussi-locali).
+
+### Ponti e sbalzi locali
+
+Apri [local-bridges.3mf](examples/local-bridges.3mf) con [local-bridges.json](examples/local-bridges.json). All'undicesimo strato, a Z = 2,2 mm, la campata dell'arco si divide in due zone da 17 e 29 mm/s. Le pareti sospese sono condivise e usano i 17 mm/s del primo modificatore.
+
+In **Prepara → Volumi e modificatori** seleziona il volume, premi **Modifica** e apri **Ponti**. Attiva le voci da cambiare, premi **Applica** e riaffetta. Salva il 3MF per conservare le modifiche. Puoi combinare ponti, pareti, riempimento, stiratura, giunzioni e rugosità nello stesso volume. Le otto schede offrono in totale 171 opzioni, comprese le [assegnazioni dei filamenti](#filamenti-per-volume-e-intervallo-di-altezza), le [impostazioni del profilo Z](#profilo-z-sulle-superfici-inclinate), le [sequenze di angoli](#orientamento-per-volume), la [pulizia dell’ugello](#pulizia-ugello-per-volume), la [stiratura del filamento](#stiratura-del-filamento-e-velocità-locali), la [densità adattiva](#densità-per-volume), gli [strati pieni](#strati-pieni-per-volume), i [gusci](#gusci-per-volume) e il [riempimento combinato](#riempimento-combinato-per-volume).
+
+| Opzioni della scheda Ponti | Effetto |
+|---|---|
+| `bridge_speed`, `internal_bridge_speed` | Velocità del ponte in mm/s e velocità interna in mm/s o in percentuale della prima. Lo zero per i ponti interni richiede un limite di portata positivo |
+| `bridge_angle`, `internal_bridge_angle`, `relative_bridge_angle` | Angoli esterno e interno da 0° a 180°. Zero per il rilevamento automatico. Con angolo relativo il valore si aggiunge alla direzione rilevata |
+| `bridge_line_width`, `bridge_density` | Larghezza in mm o in percentuale del diametro dell'ugello e densità del ponte esterno dal 10 al 125% |
+| `bridge_flow`, `internal_bridge_flow` | Il flusso del ponte modifica la geometria del cordone. Il fattore interno regola anche il materiale estruso sulle linee interne |
+| `counterbore_hole_bridging` | Ponti sui fori lamati. `none` lascia la parete ordinaria, `partiallybridge` mantiene aperto il foro pilota, `sacrificiallayer` crea una membrana da rimuovere |
+| `make_overhang_printable` | [Correzione locale](#correzione-degli-sbalzi-per-volume) della geometria prima del calcolo delle pareti e dei supporti |
+| `extra_perimeters_on_overhangs` | Rinforzo degli sbalzi con perimetri ancorati. Richiede il rilevamento degli sbalzi e almeno una parete |
+| `detect_overhang_wall`, `overhang_flow_ratio` | Rilevamento delle pareti sospese e relativo fattore di flusso, attivo con `set_other_flow_ratios` |
+| `enable_overhang_speed`, `overhang_1_4_speed` fino a `overhang_4_4_speed` | Rallentamento e quattro velocità in mm/s o in percentuale della velocità della parete |
+
+Le stesse opzioni sono disponibili negli intervalli in Z. Cambiare solo la velocità del ponte lascia continue le pareti. Cambiare il rilevamento degli sbalzi può invece creare una parete lungo il confine del volume. Vedi [confronto e limiti](docs/verification.md#ponti-e-sbalzi-locali).
+
+### Lamature e perimetri extra per volume
+
+- Apri [local-counterbore.3mf](examples/local-counterbore.3mf) con [local-counterbore.json](examples/local-counterbore.json). Osserva il settimo strato a Z = 1,4 mm. Il modificatore attiva il ponte parziale sulla lamatura di diametro 8 mm e lascia libero il foro passante di 3 mm. In **Prepara → Volumi e modificatori → Modifica → Ponti** scegli `sacrificiallayer` e riaffetta per vedere la membrana. La membrana va rimossa dopo la stampa.
+- Apri [local-overhangs.3mf](examples/local-overhangs.3mf) con [local-overhangs.json](examples/local-overhangs.json). All’undicesimo strato, a Z = 2,2 mm, i perimetri extra partono dal pilastro e occupano la parte a sbalzo. Disattiva **Perimetri extra sugli sbalzi** nel modificatore per confrontare le linee del ponte ordinario.
+
+Copri con il modificatore lo strato che si estende oltre l’appoggio. Selezionare solo la cavità sottostante non cambia il ponte. Le regioni con pareti compatibili condividono la scelta del rinforzo. Prevale quella con la densità di riempimento rado più alta e, a parità di densità, la prima regione. Per mantenere la membrana sull’intero foro, seleziona la modalità sacrificale su tutta la sezione interessata. Vedi [confronti e limiti](docs/verification.md#lamature-e-perimetri-extra-per-volume).
+
+### Correzione degli sbalzi per volume
+
+Apri [local-conical.3mf](examples/local-conical.3mf) con [local-conical.json](examples/local-conical.json). Il modificatore copre metà della mensola e del pilastro. Osserva il decimo strato a Z = 2 mm. Sotto una sola metà della mensola compare una rampa. **Il materiale aggiunto resta nel pezzo.** Per confrontare le due versioni, disattiva **Correggi la geometria degli sbalzi** in **Prepara → Volumi e modificatori → Modifica → Ponti** e riaffetta.
+
+Per osservare come Arachne adatta la larghezza, torna al quarto strato. Una sola linea sottile raggiunge il pilastro. Al quinto strato la rampa si allarga e compaiono due linee di circa 0,43 mm. Con Classic controlla gli interstizi agli strati 5 e 7. Il filtro sulla lunghezza minima può escluderli. Vedi [nervature sottili e rampe](docs/verification.md#nervature-sottili-e-rampe).
+
+Puoi attivare la stessa opzione negli intervalli Z. Sul modello senza modificatore, scegli da 1,8 a 2,2 mm per aggiungere materiale al solo strato 10. Se l’intervallo parte da 2 mm, manca una sezione attiva sul pilastro e la mensola rimane sospesa. L’angolo e l’area limite degli incavi si regolano nel [profilo generale](#rendi-stampabili-gli-sbalzi). Vedi [misure e limiti](docs/verification.md#correzione-degli-sbalzi-per-volume).
+
+### Giunzioni a sciarpa locali
+
+Apri [local-scarf.3mf](examples/local-scarf.3mf) con [local-scarf.json](examples/local-scarf.json) e affetta. Nell'anteprima **Giunzioni** passa dal primo al secondo strato. Su una metà della piastra la sciarpa interessa il solo contorno, sull’altra anche la parete interna.
+
+| Impostazione | Prima metà | Seconda metà |
+|---|---:|---:|
+| Lunghezza richiesta | 6 mm | 10 mm |
+| Altezza di partenza sullo strato precedente | 30% (0,06 mm) | 20% (0,04 mm) |
+| Limite di velocità | 17 mm/s | 75% di 40 mm/s (30 mm/s) |
+| Moltiplicatore del flusso | 0,95 | 1 |
+
+In **Prepara → Volumi e modificatori** seleziona il volume, premi **Modifica** e apri **Giunzioni**. Seleziona le voci da cambiare, premi **Applica** e riaffetta. Per togliere la sciarpa in una zona scegli `none`. Deselezionando la voce, la zona eredita il valore precedente. Salva il 3MF per conservare i valori locali. Il profilo JSON è separato.
+
+Le 11 [opzioni della sciarpa](#giunzione-a-sciarpa) possono creare perimetri distinti lungo il confine del volume. La dodicesima, `seam_gap`, regola lo spazio di chiusura in mm o in percentuale del diametro dell’ugello. Da sola mantiene il perimetro condiviso. Negli intervalli in Z trovi geometria e soglie in **Pareti**, velocità e flusso in **Velocità e flusso**. Vedi [confronto e limiti](docs/verification.md#giunzioni-a-sciarpa-locali).
+
+### Rugosità locale
+
+Apri [local-fuzzy.3mf](examples/local-fuzzy.3mf) con [local-fuzzy.json](examples/local-fuzzy.json) e affetta. Nell’anteprima ingrandisci il bordo della piastra al secondo strato. Le due metà condividono la parete. Sul lato anteriore il rumore Perlin ha ampiezza 0,16 mm e passo medio 0,30 mm. Sul lato posteriore il rumore casuale ha ampiezza 0,08 mm e passo medio 0,22 mm. Il primo strato e il giro interno restano lisci.
+
+In **Prepara → Volumi e modificatori** seleziona un volume, premi **Modifica** e apri **Rugosità**. Per creare una zona nuova aggiungi una forma e scegli **Rugosità**. Attiva le voci da cambiare, premi **Applica** e riaffetta. Il 3MF conserva le scelte locali. Le 12 [opzioni della superficie ruvida](#superficie-ruvida) sono disponibili anche in **Pareti** negli intervalli in Z.
+
+Per lasciare un tratto liscio sopra una zona ruvida, aggiungi un secondo volume e imposta **Pareti da trattare** su `disabled_fuzzy`. Scegli `none` se vuoi mantenere la rugosità sulle facce dipinte. Quando due volumi si sovrappongono, il secondo modifica solo i valori attivati. Sui tratti parziali il motivo `ripple` segue il contorno fino al limite della zona. Vedi [confronto con OrcaSlicer](docs/verification.md#rugosità-locale).
+
+### Riempimento avanzato per volume
+
+Apri [local-zag.3mf](examples/local-zag.3mf) con [local-zag.json](examples/local-zag.json) e affetta. La metà anteriore della piastra usa Locked Zag. La fascia esterna da 1,5 mm è più fitta del nucleo. Nella metà posteriore il nido d’ape 3D ha angoli arrotondati e celle chiuse in alto. Le due metà condividono le pareti esterne.
+
+In **Prepara → Volumi e modificatori** seleziona un volume, premi **Modifica** e apri **Riempimento**. Attiva le voci da cambiare, premi **Applica** e riaffetta. Per vedere come cambia la larghezza delle linee, prova a invertire le due larghezze in **Locked Zag**. Il profilo di esempio usa un ugello da 0,4 mm.
+
+| Impostazione | Chiave 3MF | Valore nell’esempio |
+|---|---|---|
+| Spessore della fascia | `skin_infill_depth` | 1,5 mm |
+| Estensione del nucleo nella fascia | `infill_lock_depth` | 0,25 mm |
+| Densità della fascia e del nucleo | `skin_infill_density`, `skeleton_infill_density` | 40% e 15% |
+| Larghezza delle rispettive linee | `skin_infill_line_width`, `skeleton_infill_line_width` | 125% dell’ugello (0,5 mm) e 0,36 mm |
+| Arrotondamento delle curve | `sparse_infill_smooth_factor` | 65% |
+| Chiusura delle celle del nido d’ape 3D | `infill_complete_top` | Attiva |
+
+Il 3MF conserva anche le voci che la trama attuale ignora. Se un secondo volume attiva una trama compatibile, nella zona comune eredita le voci del primo. La chiusura delle celle riguarda il disegno interno del nido d’ape. Lo spessore del guscio superiore si regola a parte. Vedi [confronto e limiti](docs/verification.md#riempimento-avanzato-per-volume).
+
+### Flusso di stampa per volume
+
+Apri [local-flow.3mf](examples/local-flow.3mf) con [local-flow.json](examples/local-flow.json) e affetta. Nell’anteprima delle velocità confronta le due metà della piastra dal secondo strato. Le velocità diverse fanno generare due gruppi di percorsi, ciascuno con il proprio flusso.
+
+| Valore nell’esempio | Metà anteriore | Metà posteriore |
+|---|---:|---:|
+| Fattore di stampa | 1,12 | 0,86 |
+| Fattore aggiuntivo del primo strato | 0,83 | 1,08 |
+| Prodotto dei due fattori sul primo strato | 0,9296 | 0,9288 |
+| Velocità parete esterna | 24 mm/s | 32 mm/s |
+| Velocità riempimento rado | 28 mm/s | 46 mm/s |
+
+In **Prepara → Volumi e modificatori** seleziona un volume, premi **Modifica** e apri **Riempimento → Flusso del volume**. Dopo una modifica premi **Applica** e riaffetta.
+
+- **Flusso di stampa** (`print_flow_ratio`) moltiplica il flusso delle pareti e dei riempimenti del gruppo. Un valore di 1 mantiene il flusso nominale.
+- **Flusso del primo strato** (`first_layer_flow_ratio`) richiede `set_other_flow_ratios` attivo nel profilo, come nell’esempio.
+- **Compensa tratti brevi** (`small_area_infill_flow_compensation`) permette di sospendere localmente la compensazione delle linee corte nelle superfici piene. Per riattivarla serve un modello di compensazione abilitato nel profilo.
+
+Se cambi solo il flusso, due zone compatibili possono condividere gli stessi percorsi. In quel caso si applica il flusso della prima zona del gruppo. Per rendere indipendente il riempimento puoi impostare velocità diverse nelle due zone. Per le pareti puoi cambiare la velocità esterna, tenendo presente che ciò può creare un perimetro interno lungo il confine. Vedi [verifica e limiti](docs/verification.md#flusso-di-stampa-per-volume).
+
+### Orientamento per volume
+
+Apri [local-angles.3mf](examples/local-angles.3mf) con [local-angles.json](examples/local-angles.json). La piastra è ruotata di 30° e contiene due modificatori adiacenti. Nell’anteprima del quarto strato le linee rade del primo volume hanno un angolo di 120° rispetto all’asse X, quelle del secondo di 30°.
+
+| Opzione | Primo volume | Secondo volume |
+|---|---|---|
+| Segui la rotazione del pezzo | Sì | No |
+| Sequenza del riempimento rado | `0,30,60,90` | `+15#2` |
+| Sequenza dei solidi | `20,45,115` | `0,90` |
+
+In **Prepara → Volumi e modificatori** scegli un volume, premi **Modifica** e apri **Riempimento → Orientamento**. Seleziona una voce per sostituire il valore ereditato. Per sospendere una sequenza solo in quel volume, attiva la voce e lascia il testo vuoto. Premi **Applica** e riaffetta.
+
+Le [sequenze](#rotazione-per-strato) partono dal primo strato del modello, anche se il volume inizia più in alto. Le direzioni esplicite delle facce superiore e inferiore hanno precedenza sulla sequenza dei solidi. Per ruotare il motivo insieme al pezzo usa la rotazione dell’istanza.
+
+**Centro del motivo** governa la posizione delle curve sulle facce superiori e inferiori. Per osservarne l’effetto imposta il motivo superiore su `archimedeanchords` in un solo volume. Con `each_surface` la spirale parte dal centro della singola superficie, con `each_model` dal centro del corpo e con `each_assembly` dal centro dell’assieme. Vedi [verifica e limiti](docs/verification.md#orientamento-per-volume).
+
+### Pulizia ugello per volume
+
+Apri [local-wipe.3mf](examples/local-wipe.3mf) con [local-wipe.json](examples/local-wipe.json) e affetta. In anteprima abilita **Spostamenti**. Dal quarto al settimo strato il modificatore aggiunge l’ingresso azzurro e l’uscita dorata sulla parete esterna. La pulizia verde durante la retrazione passa da 60 a 23 mm/s. All’ottavo strato ritornano i valori del profilo.
+
+In **Prepara → Volumi e modificatori** scegli il volume, premi **Modifica** e apri **Giunzioni → Pulizia ugello**. Seleziona le voci da cambiare, premi **Applica** e riaffetta. Puoi regolare le stesse sei opzioni per intervallo di altezza.
+
+| Controllo | Effetto |
+|---|---|
+| Avvicinati alla giunzione dall’interno | Aggiunge un breve ingresso quando la parete interna è vicina |
+| Rientra alla fine del perimetro | Sposta l’ugello verso il materiale a fine anello con più pareti impostate |
+| Pulisci verso le pareti interne | Sposta la pulizia in retrazione verso una parete interna dove c’è appoggio |
+| Distanza verso l’interno | Usa da 0 a 2 mm o da 0 a 100% della larghezza estrusa. Nell’esempio il 65% di 0,4 mm vale 0,26 mm |
+| Usa la velocità di stampa | Usa la velocità dell’ultima estrusione |
+| Velocità di pulizia | Disattiva **Usa la velocità di stampa** per impostare mm/s o una percentuale della velocità di spostamento. Il minimo è 10 mm/s |
+
+Per la pulizia durante la retrazione attiva `wipe` nel profilo e imposta una distanza positiva. Ingresso e uscita funzionano anche senza retrazione. Se cambia solo la pulizia, due zone adiacenti possono condividere il perimetro. Il percorso usa allora le impostazioni della regione che genera l’anello, anche sulla parte che attraversa il modificatore. Vedi [confronto e limiti](docs/verification.md#pulizia-ugello-per-volume).
+
+### Stiratura del filamento e velocità locali
+
+Apri [local-ironing.3mf](examples/local-ironing.3mf) con [local-ironing.json](examples/local-ironing.json). Affetta e osserva la stiratura dell’ultimo strato. Il primo modificatore imposta i valori del filamento su tutta la piastra. Nella metà anteriore il secondo modifica il processo e il terzo azzera le quattro sostituzioni del filamento con `nil`.
+
+| Parametro | Metà anteriore | Metà posteriore |
+|---|---:|---:|
+| Velocità | 21 mm/s | 17 mm/s |
+| Flusso | 15% | 22% |
+| Passo delle linee | 0,19 mm | 0,25 mm |
+| Rientro dal bordo | 0,45 mm | 0,9 mm |
+
+In **Prepara → Volumi e modificatori** scegli un volume, premi **Modifica** e apri **Stiratura → Stiratura del filamento**. Se lasci una voce deselezionata, erediti le impostazioni del filamento. Se la selezioni e scrivi `nil`, torna attivo il valore del processo in quella zona. Per provare, togli la spunta alla velocità del filamento nel terzo modificatore. Dopo **Applica** e una nuova simulazione entrambe le metà avranno velocità di 17 mm/s.
+
+Puoi impostare queste quattro voci anche per intervallo Z. La stiratura deve essere abilitata per la superficie interessata. Le due schede seguenti aggiungono tre controlli locali.
+
+- In **Ponti** attiva **Rallenta sui bordi sollevati** insieme al rallentamento sugli sbalzi. Il calcolo tiene conto del materiale depositato prima di entrare nel volume.
+- In **Pareti** puoi cambiare la velocità e la soglia per i piccoli perimetri dei supporti. Come in OrcaSlicer, una velocità diversa può creare pareti distinte lungo il confine del modificatore. La sola soglia conserva le pareti condivise. Per cambiare la velocità dei supporti comuni al pezzo usa il profilo generale.
+
+Vedi [confronti con OrcaSlicer](docs/verification.md#stiratura-del-filamento-e-velocità-locali).
+
+### Densità per volume
+
+Apri [local-density.3mf](examples/local-density.3mf) con [local-density.json](examples/local-density.json). Affetta la piastra e osserva gli strati dal quarto al settimo. I due volumi condividono le pareti e usano un giroide al 20% vicino alla superficie.
+
+| Zona | Modalità | Gradiente | Densità interna |
+|---|---|---|---:|
+| Anteriore | `smooth_blend` | Quadratico | 8% |
+| Posteriore | `stepped_shells` | Esponenziale | 6% |
+
+In **Prepara → Volumi e modificatori** scegli un volume, premi **Modifica** e apri **Riempimento → Densità adattiva**. Prova a cambiare la densità interna di una metà. Dopo **Applica** riaffetta e confronta i percorsi nello strato centrale. Questi parametri funzionano con `gyroid`, `tpmsd` e `tpmsfk`. Le distanze sono calcolate rispetto alla superficie del pezzo intero. Il confine del modificatore non diventa una parete.
+
+Su un modello con più corpi separati, attiva **Origine distinta per corpo** per centrare la trama di ciascun corpo indipendentemente. Puoi usare anche la trama `lightning`. I tre angoli di Lightning accettano valori da 5° a 85°. Il motore genera un solo insieme di rami con gli angoli e il raggio della prima regione, poi ritaglia i percorsi nelle varie zone. Per regolare tutti i rami cambia gli angoli nel profilo generale, tenendo conto di eventuali intervalli Z che partono dalla base.
+
+Le sette impostazioni sono disponibili anche per intervallo Z. Vedi [confronto e limiti](docs/verification.md#densità-per-volume).
+
+### Strati pieni per volume
+
+Apri [local-solids.3mf](examples/local-solids.3mf) con il [profilo di esempio](examples/local-solids.json) e affetta. La piastra ha dieci strati. Sulla metà anteriore la sequenza `3,6#2` aggiunge materiale agli strati 3, 6 e 7. Osserva anche gli appoggi negli strati 2 e 5. Il profilo lascia aperte le facce per rendere visibili i percorsi interni in anteprima.
+
+In **Prepara → Volumi e modificatori → Modifica → Riempimento** puoi regolare due voci.
+
+- **Strati pieni aggiuntivi** accetta una sequenza come `4` per ripetere l’inserto ogni quattro strati o `4,8#2,15` per selezionare 4, 8, 9 e 15. Il conteggio parte dal primo strato del modello, esclude il raft e prosegue attraverso gli intervalli Z. Attiva il campo e lascialo vuoto per annullare una sequenza ereditata.
+- **Area minima per il riempimento rado** rende piena ogni isola con area minore o uguale alla soglia in mm². L’area comprende la sovrapposizione con le pareti. A densità zero si possono ancora programmare gli strati pieni, mentre la soglia è inattiva.
+
+Entrambe le opzioni sono disponibili anche per intervallo Z. Per esempio, `--layer-range '0.4,1.8,0.2,extra_solid_infills=4,8#2,minimum_sparse_infill_area=0'` imposta la sequenza e disattiva la soglia nell’intervallo. Vedi [confronto e limiti](docs/verification.md#strati-pieni-per-volume).
+
+### Gusci per volume
+
+Apri [local-shells.3mf](examples/local-shells.3mf) con il [profilo di esempio](examples/local-shells.json). La piastra ha due modificatori affiancati. La metà posteriore ha un fondo di due strati, la metà anteriore un tetto di due strati. L’altra faccia di ciascuna zona è aperta per mostrare il riempimento. Nell’anteprima controlla il fondo agli strati 1 e 2, l’appoggio all’8, il ponte interno al 9 e il tetto al 10.
+
+In **Prepara → Volumi e modificatori → Modifica → Riempimento → Gusci e superfici** puoi regolare otto opzioni.
+
+- Per ciascuna faccia scegli il numero di strati e lo spessore minimo in mm. Con strati da 0,2 mm, un minimo di 0,8 mm e un solo strato richiesto ottieni quattro strati. Con zero strati disattivi il guscio anche se hai indicato uno spessore.
+- Il rinforzo delle pareti inclinate controlla dove estendere il pieno sotto e sopra gli sbalzi. Puoi scegliere `none`, `ensure_critical_only`, `ensure_moderate` o `ensure_all`.
+- Nelle zone con una superficie superiore puoi impostare espansione, direzione e margine. La direzione interna estende il pieno nei fori della zona, quella esterna oltre il suo contorno. Il margine limita la crescita vicino al bordo.
+
+Le stesse opzioni sono disponibili per intervallo Z. Salva il 3MF per conservare i valori locali. Vedi [confronto e limiti](docs/verification.md#gusci-per-volume).
+
+### Riempimento combinato per volume
+
+Con [local-combine.3mf](examples/local-combine.3mf) e [local-combine.json](examples/local-combine.json) puoi vedere due altezze di riempimento nello stesso pezzo. Il profilo usa strati da 0,1 mm, un ugello da 0,4 mm e un limite del 50%. Sul fronte della piastra il modificatore porta il limite al 75%.
+
+1. Affetta il modello e osserva le linee del riempimento rado in anteprima. Il primo strato resta alto 0,1 mm su tutta la piastra.
+2. Al terzo strato il retro riceve una passata da 0,2 mm. Al quarto il fronte ne riceve una da 0,3 mm. Al settimo entrambe le zone ricevono materiale, ciascuna con la sua altezza.
+3. In **Prepara → Volumi e modificatori → Modifica → Riempimento → Riempimento rado** cambia **Altezza massima combinata** in mm o in percentuale del diametro dell’ugello. Con 0 il limite è automatico. Per stampare il fronte a ogni strato seleziona **Combina il riempimento di più strati** e togli la spunta da **Attivo**. Deselezionando l’opzione torni al valore ereditato.
+
+La combinazione riguarda soltanto la parte comune a tutti gli strati del gruppo. A densità 100% si applica al pieno interno. Le pareti, le facce esterne e i ponti conservano le proprie altezze. Vedi [confronto e limiti](docs/verification.md#riempimento-combinato-per-volume).
 
 ## Supporti normali
 
@@ -1695,7 +2425,7 @@ target/release/examples/inspect fixtures/shelf.stl --profile examples/supports.j
 | `support_top_z_distance`, `support_bottom_z_distance` | Distanze verticali in mm. Si lasciano liberi strati interi fino a raggiungere almeno la distanza richiesta |
 | `support_interface_top_layers`, `support_interface_bottom_layers` | Numero di strati per lato da 0 a 100. −1 in basso riprende il valore superiore |
 | `support_base_pattern`, `support_base_pattern_spacing`, `support_angle` | `default`, `rectilinear`, `rectilinear-grid`, `honeycomb`, `lightning`, `hollow` (anche `none` nei vecchi profili). Spazio libero fra cordoni in mm e angolo in gradi |
-| `support_interface_pattern`, `support_interface_spacing`, `support_bottom_interface_spacing` | `auto`, `rectilinear`, `rectilinear_interlaced`, `concentric`, `grid`. Spazi indipendenti sopra e sotto |
+| `support_interface_pattern`, `support_interface_spacing`, `support_bottom_interface_spacing` | `auto`, `rectilinear`, `rectilinear_interlaced`, `concentric`, `spiralinset`, `grid`. Spazi indipendenti sopra e sotto |
 | `support_line_width`, `support_speed`, `support_interface_speed` | Larghezza in mm o % dell'ugello e velocità in mm/s. Sul piatto prevalgono le impostazioni del primo strato |
 | `support_flow_ratio`, `support_interface_flow_ratio` | Moltiplicatori separati, attivi con `set_other_flow_ratios` |
 | `raft_first_layer_density`, `raft_first_layer_expansion` | Densità ed espansione del primo strato dei supporti o della base del raft |
@@ -1818,7 +2548,11 @@ Sulle pareti curve con almeno sei strati collegati, la simulazione adatta una cu
 
 Per provare una sezione che cambia con la quota usa `fixtures/arch-0.stl` e [seams.json](examples/seams.json). I due pilastri terminano a Z = 2 mm. Al passaggio dallo strato 10 all’11, le due giunzioni interne all’apertura lasciano posto a una sola giunzione sul contorno del tetto. La [prova degli archi e delle cornici](docs/verification.md#giunzioni-attorno-alle-aperture) confronta anche l’ordine di stampa.
 
+Nelle [cornici sottili](docs/verification.md#visibilità-delle-cuciture-sulle-cornici-sottili) la scelta della cucitura richiede di valutare anche il lato interno del foro. RustSlicer scarta i campioni troppo lontani dalle posizioni candidate e riconosce le direzioni libere attraverso un foro rettangolare passante. Le prove confrontano separatamente l’inizio della parete esterna e quello della parete attorno al foro. Se Arachne genera insieme i due contorni, la [cucitura allineata sul foro](docs/verification.md#partenza-della-cucitura-allineata-sul-foro) segue l’ordine dei vertici del generatore in caso di parità. Questo può aumentare la distanza percorsa senza estrusione.
+
 Per misurare il tempo di preparazione con la mesh già caricata, usa `target/release/examples/bench fixtures/arch-0.stl seams 16`. Per un profilo personalizzato usa `target/release/examples/bench fixtures/arch-30.stl profile 6 examples/bridges.json`. La [serie sui ponti](docs/verification.md#visibilità-sui-ponti-e-nelle-cavità) riutilizza le 56 configurazioni del confronto con OrcaSlicer. La [prova di visibilità](docs/verification.md#prestazioni-della-visibilità-delle-giunzioni) confronta dieci modelli, il picco di memoria e il G-code prodotto con uno e quattro thread.
+
+Per misurare la sola [generazione del G-code in memoria](docs/verification.md#tempo-di-esportazione-del-g-code) usa `target/release/examples/bench fixtures/cylinder.stl export 15 examples/arcs.json`. Il programma prepara una volta il lavoro e riporta il tempo medio delle 15 esportazioni in microsecondi. La misura esclude il caricamento del modello e la scrittura su disco.
 
 Con **Sfalsa le giunzioni interne** il punto di partenza avanza lungo il perimetro di almeno una larghezza del cordone. Con tre pareti sul cubo si possono osservare i due inizi interni lungo i lati, anche quando il segmento originale era molto lungo. Il profilo di prova azzera lo spazio di chiusura e disattiva il rilevamento delle pareti a sbalzo per isolare la misura.
 
@@ -1870,7 +2604,7 @@ Per confrontare i risultati con OrcaSlicer vedi la [verifica delle zone](docs/ve
 
 ### Dipingere le giunzioni
 
-In **Prepara** apri il modello e scegli **Dipingi giunzioni, supporti o filamenti** → **Giunzioni**. Ruota la vista per mostrare il lato interessato. **Vista** e **Altezza** cambiano solo la telecamera. Con **Faccia intera** il triangolo sotto il cursore diventa giallo. Con **Cerchio** regola il **Raggio** da 0,1 a 20 mm. Un clic disegna un disco, un trascinamento traccia una fascia continua. Il pennello suddivide solo la pittura e può attraversare i bordi fra triangoli visibili. Con **Forza** scegli in verde le zone preferite, con **Blocca** escludi in rosso quelle indesiderate. **Gomma** e tasto destro cancellano il colore. **Annulla** recupera fino a 16 modifiche, incluso **Cancella tutto**.
+In **Prepara** apri il modello e scegli **Dipingi il modello** → **Giunzioni**. Ruota la vista per mostrare il lato interessato. **Vista** e **Altezza** cambiano solo la telecamera. Con **Faccia intera** il triangolo sotto il cursore diventa giallo. Con **Cerchio** regola il **Raggio** da 0,1 a 20 mm. Un clic disegna un disco, un trascinamento traccia una fascia continua. Il pennello suddivide solo la pittura e può attraversare i bordi fra triangoli visibili. Con **Forza** scegli in verde le zone preferite, con **Blocca** escludi in rosso quelle indesiderate. **Gomma** e tasto destro cancellano il colore. **Annulla** recupera fino a 16 modifiche, incluso **Cancella tutto**.
 
 Le modifiche si applicano subito. Scegli **Fine** per tornare alla vista del piatto e **Affetta modello** per controllare i punti di giunzione. L’ordine di precedenza è punto preciso, zona di preferenza, pittura, scelta automatica. Se l’intero perimetro è bloccato si torna alla scelta automatica con un avviso.
 
@@ -1898,6 +2632,8 @@ Su una cornice puoi dipingere un lato del foro lasciando automatica la giunzione
 Il [confronto dei pennelli](docs/verification.md#pennello-circolare-e-triangoli-suddivisi) usa progetti 3MF per OrcaSlicer e gli stessi triangoli in formato STL con JSON per Rust.
 
 ## Giunzione a sciarpa
+
+Puoi impostare la sciarpa anche [per volume o intervallo di altezza](#giunzioni-a-sciarpa-locali). La stampa a nastro e il vaso a spirale escludono la rampa.
 
 In **Giunzione a sciarpa** scegli solo i contorni oppure contorni e fori. Dal secondo strato la prima passata sale lungo il percorso e la seconda completa il cordone alla quota finale. **Giunzioni** mostra in giallo gli inizi a sciarpa e in bianco le giunzioni normali. L'anteprima resta in pianta. Per una prova da terminale usa [examples/scarf.json](examples/scarf.json).
 

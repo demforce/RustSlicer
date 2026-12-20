@@ -79,8 +79,8 @@ def special(code):
             if s.startswith(('M1003 ', 'M413 ', 'M976 ', 'M400 P100'))]
 
 
-def measure(opts, folder, name, flavor, recovery, disabled):
-    fixture = Path('fixtures', name + '.stl').resolve()
+def travel_profile(recovery, disabled):
+    """Fixed speeds for replay and open-wall comparisons."""
     common = dict(gcode_flavor='marlin2', enable_power_loss_recovery=recovery,
                   scan_first_layer=1, disable_m73=disabled, time_cost=12, travel_speed=120,
                   outer_wall_speed=35, initial_layer_speed=30, initial_layer_infill_speed=30,
@@ -94,6 +94,12 @@ def measure(opts, folder, name, flavor, recovery, disabled):
                infill_direction=0, solid_infill_direction=0, bottom_shell_layers=3, top_shell_layers=3,
                resolution=0.001)
     cfg['printable_area'] = ['0x0', '200x0', '200x200', '0x200']
+    return common, cfg
+
+
+def measure(opts, folder, name, flavor, recovery, disabled):
+    fixture = Path('fixtures', name + '.stl').resolve()
+    common, cfg = travel_profile(recovery, disabled)
     overrides = common.copy()
     if flavor == 'bambu':
         machine = dict(nozzle_diameter=['0.4'], printer_model='Bambu Lab P1S', printer_variant='0.4',

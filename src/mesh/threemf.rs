@@ -1,4 +1,4 @@
-//! Geometry and seam annotations from 3MF. Build-item placement stays
+//! Geometry and annotations from 3MF. Build-item placement stays
 //! separate from part geometry, as for an STL loaded and rotated by hand.
 use super::{
     MAX_BYTES, MAX_FACES, Mesh, Point, Pose, SeamBox, SeamMap, SeamTarget, Triangle, rotation,
@@ -9,13 +9,54 @@ use package::Package;
 use settings::Roles;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod brim;
 mod document;
 mod export;
 mod matrix;
 mod package;
 mod placement;
+mod ranges;
 mod settings;
 mod xml;
+
+const HEIGHTS: &str = "Metadata/layer_heights_profile.txt";
+const LEGACY_HEIGHTS: &str = "Metadata/Slic3r_PE_layer_heights_profile.txt";
+
+fn read_heights(
+    package: &mut Package<'_>,
+    object_index: usize,
+) -> Result<Option<super::LayerHeightProfile>, String> {
+    let Some(path) = [HEIGHTS, LEGACY_HEIGHTS]
+        .into_iter()
+        .find(|p| package.has(p))
+    else {
+        return Ok(None);
+    };
+    let bytes = package.read(path)?;
+    let invalid = "Profilo di altezza 3MF non valido.";
+    let mut profile = None;
+    for line in std::str::from_utf8(&bytes)
+        .map_err(|_| invalid)?
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+    {
+        // The metadata indexes model objects from one, independently of
+        // XML resource IDs and the number of components in the object.
+        let (id, values) = line.split_once('|').ok_or(invalid)?;
+        let index = id
+            .strip_prefix("object_id=")
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .ok_or(invalid)?;
+        if index == object_index {
+            if profile.is_some() {
+                return Err("Profilo di altezza 3MF duplicato.".into());
+            }
+            profile = Some(values.parse()?);
+        }
+    }
+    Ok(profile)
+}
 
 #[derive(Debug)]
 pub struct Model {
@@ -65,6 +106,9 @@ impl Model {
             return Err("Il 3MF deve contenere una sola istanza stampabile.".into());
         }
         let item = root.items.pop().unwrap();
+        let points = brim::read(&mut package, root.profile_index)?;
+        let ranges = ranges::read(&mut package, root.profile_index)?;
+        let heights = read_heights(&mut package, root.profile_index)?;
         let config = "Metadata/model_settings.config";
         let (roles, label) = if package.has(config) {
             settings::roles(&package.read(config)?, item.object)?
@@ -97,21 +141,37 @@ impl Model {
             faces: Vec::new(),
             paint: Vec::new(),
             supports: Vec::new(),
+            fuzzy_skin: Vec::new(),
             colors: super::FilamentMap::default(),
             boxes: Vec::new(),
+            support_volumes: Vec::new(),
+            negative_volumes: Vec::new(),
+            infill_volumes: Vec::new(),
         };
         scene.visit(&item, transform, 0)?;
         if scene.roles.keys().any(|key| !scene.used.contains(key)) {
             return Err("Riferimento a una parte 3MF mancante.".into());
         }
         let mut mesh = Mesh::validate(scene.faces)?;
+        brim::restore(
+            &mut mesh,
+            points,
+            editable.map_or(object, |p| p.pose.object),
+            transform,
+        )?;
+        mesh.set_layer_height_profile(heights);
+        mesh.set_layer_ranges(ranges)?;
         if let Some(label) = label {
             mesh.set_object_name(&label);
         }
         mesh.set_seam_boxes(&scene.boxes)?;
+        mesh.set_support_volumes(scene.support_volumes)?;
+        mesh.set_negative_volumes(scene.negative_volumes)?;
+        mesh.set_infill_volumes(scene.infill_volumes)?;
         for (target, codes) in [
             (super::PaintTarget::Seam, scene.paint),
             (super::PaintTarget::Support, scene.supports),
+            (super::PaintTarget::FuzzySkin, scene.fuzzy_skin),
         ] {
             let mut paint = SeamMap::default();
             for (face, code) in codes {
@@ -166,8 +226,12 @@ struct Scene<'a> {
     faces: Vec<Triangle>,
     paint: Vec<(usize, String)>,
     supports: Vec<(usize, String)>,
+    fuzzy_skin: Vec<(usize, String)>,
     colors: super::FilamentMap,
     boxes: Vec<SeamBox>,
+    support_volumes: Vec<(super::SupportVolumeKind, Vec<Triangle>)>,
+    negative_volumes: Vec<Vec<Triangle>>,
+    infill_volumes: Vec<super::InfillVolume>,
 }
 
 impl Scene<'_> {
@@ -211,13 +275,27 @@ impl Scene<'_> {
             }
         });
         self.used.insert(link.object);
-        if let Some(&Some(target)) = self.roles.get(&link.object) {
-            self.boxes
-                .push(settings::seam_box(faces.collect(), target)?);
+        if let Some(Some(target)) = self.roles.get(&link.object) {
+            match target {
+                settings::Modifier::Infill(options) => {
+                    self.infill_volumes.push(super::InfillVolume {
+                        options: options.clone(),
+                        faces: faces.collect(),
+                    })
+                }
+                settings::Modifier::Negative => self.negative_volumes.push(faces.collect()),
+                settings::Modifier::Seam(t) => {
+                    self.boxes.push(settings::seam_box(faces.collect(), *t)?)
+                }
+                settings::Modifier::Support(kind) => {
+                    self.support_volumes.push((*kind, faces.collect()))
+                }
+            }
         } else {
             for (source, dest) in [
                 (&part.paint, &mut self.paint),
                 (&part.supports, &mut self.supports),
+                (&part.fuzzy_skin, &mut self.fuzzy_skin),
             ] {
                 for (i, code) in source {
                     self.digits = self

@@ -1124,9 +1124,24 @@ fn vendor_bed_resources_use_model_names_and_per_file_overrides() {
         r#"{"type":"machine","name":"Printer","printer_model":"Desk"}"#,
     )
     .unwrap();
-    fs::write(dir.join("model.json"),r#"{"type":"machine_model","name":"Desk","bed_texture":"Desk.svg","bed_model":"plate.stl"}"#).unwrap();
+    fs::write(dir.join("model.json"),r#"{"type":"machine_model","name":"Desk","default_bed_type":"Textured PEI Plate","bed_texture":"Desk.svg","bed_model":"plate.stl"}"#).unwrap();
     fs::write(dir.join("bad.json"),r#"{"type":"machine_model","name":"Escape","bed_texture":"../other.svg","bed_model":"/other.stl"}"#).unwrap();
     let lib = PresetLibrary::from_vendor(&vendor).unwrap();
+    let mut request = profile(json!({"printer_settings_id":"Printer"}));
+    assert_eq!(
+        lib.resolve(&request).unwrap().check().unwrap().plate,
+        "Textured PEI Plate"
+    );
+    request.put("default_bed_type", "3");
+    assert_eq!(
+        lib.resolve(&request).unwrap().check().unwrap().plate,
+        "High Temp Plate"
+    );
+    request.put("curr_bed_type", "Cool Plate");
+    assert_eq!(
+        lib.resolve(&request).unwrap().check().unwrap().plate,
+        "Cool Plate"
+    );
     assert_eq!(lib.bed_files().count(), 2);
     let resolve = |name: &str, custom: &str| {
         let p = profile(
@@ -2013,4 +2028,79 @@ fn support_slot_repair_is_explicit_scoped_and_persists_on_refresh() {
         assert!(p.resolve_conflict(SupportCurrent).is_err());
         assert_eq!(before, p.json());
     }
+}
+
+#[test]
+fn a1_defaults_follow_the_nozzle_and_respect_the_selected_plate() {
+    let lib = PresetLibrary::bambu_a1().unwrap();
+    assert_eq!(lib.names("machine").count(), 4);
+    assert_eq!(lib.names("process").count(), 29);
+    assert_eq!(lib.names("filament").count(), 144);
+    for (nozzle, height) in [(0.2, 0.1), (0.4, 0.2), (0.6, 0.3), (0.8, 0.4)] {
+        let result = lib
+            .resolve(&profile(json!({"printer_variant":nozzle.to_string()})))
+            .unwrap();
+        let report = result.check().unwrap();
+        assert_eq!((report.nozzle, report.height), (nozzle, height));
+        assert_eq!(report.plate, "Textured PEI Plate");
+        assert!(!report.incompatible && report.warnings.is_empty());
+        let mut settings = Settings {
+            volume: Volume {
+                x: 220.,
+                y: 220.,
+                z: 250.,
+            },
+            position: [124., 124.],
+            width: 0.4,
+            height: 0.2,
+        };
+        let (mut process, mut walls) = (Process::default(), WallSettings::default());
+        let (motion, _) = result
+            .apply(&mut settings, &mut process, &mut walls)
+            .unwrap();
+        let v = settings.volume;
+        assert_eq!([v.x, v.y, v.z], [256.; 3]);
+        assert_eq!(motion.temperature.bed().first, 65);
+        assert_eq!(motion.temperature.nozzle.first, 220);
+        let job =
+            Job::prepare_profile(&support::stock(2., false), settings, process, walls, motion)
+                .unwrap();
+        let top = if nozzle == 0.6 { 2.1 } else { 2. };
+        assert!((job.layers().last().unwrap().z - top).abs() < 1e-6);
+    }
+    let cool = lib
+        .resolve(&profile(json!({
+            "printer_settings_id": PresetLibrary::A1_STANDARD,
+            "curr_bed_type": "Cool Plate"
+        })))
+        .unwrap();
+    assert_eq!(cool.check().unwrap().plate, "Cool Plate");
+    assert!(
+        lib.resolve(&profile(json!({"printer_variant":"0.5"})))
+            .is_err()
+    );
+}
+
+#[test]
+fn the_system_layer_default_yields_to_inherited_and_project_values() {
+    let lib = PresetLibrary::from_json(
+        r#"[
+        {"type":"process","name":"Standard","from":"system"},
+        {"type":"process","name":"Parent","precise_z_height":"1"},
+        {"type":"process","name":"Precise","from":"system","inherits":"Parent"},
+        {"type":"process","name":"Partial"}
+    ]"#,
+    )
+    .unwrap();
+    let setting = |name, value: Option<&str>| {
+        let mut p = profile(json!({"print_settings_id":name}));
+        if let Some(v) = value {
+            p.put("precise_z_height", v);
+        }
+        lib.resolve(&p).unwrap().value("precise_z_height")
+    };
+    assert_eq!(setting("Standard", None), Some("\"0\"".into()));
+    assert_eq!(setting("Precise", None), Some("\"1\"".into()));
+    assert_eq!(setting("Standard", Some("1")), Some("\"1\"".into()));
+    assert_eq!(setting("Partial", None), None);
 }

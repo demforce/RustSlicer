@@ -1,6 +1,6 @@
 //! Branching support for internal roofs. Project from the top down,
 //! retaining only the active trees and the printable lines of past layers.
-use super::{Band, LIMIT, Paths, Process, Region, anchors, combine, plane, walls};
+use super::{Band, LIMIT, Paths, Process, Region, Surface, anchors, combine, plane, walls};
 use geo::{BooleanOps, BoundingRect, Coord, MapCoords, MultiLineString, MultiPolygon};
 use std::collections::VecDeque;
 
@@ -52,17 +52,20 @@ impl Paths {
     pub(crate) fn prepare_lightning(
         &mut self,
         layers: &VecDeque<Band>,
-        p: Process,
+        profile: impl Fn(usize, &mut super::local_fill::LocalFill) -> (Process, Surface),
         height: f64,
         above: usize,
         below: usize,
     ) -> Result<(), String> {
         let surface = self.surface;
-        let width = surface.sparse_width.unwrap_or(self.nominal);
-        let radius = ((width * SCALE).round() * 100. * f64::from(surface.multiline)
-            / f64::from(p.density))
+        // Orca builds a single forest, using the first region's radius
+        // and all sparse/void masks. A change of pattern is not a roof.
+        let (first, base) = profile(0, &mut self.local_fill);
+        let width = base.sparse_width.unwrap_or(self.nominal);
+        let radius = ((width * SCALE).round() * 100. * f64::from(base.multiline)
+            / f64::from(first.density))
         .floor();
-        let angle = surface.lightning;
+        let angle = base.lightning;
         let distance = |angle: f64| (height / 1e-6 * angle.to_radians().tan()).floor();
         let margin = distance(angle.overhang);
         let center = Coord::from(self.frames.center());
@@ -72,6 +75,9 @@ impl Paths {
         let mut boundary = None;
         let mut budget = self.remaining.saturating_mul(2);
         for i in (0..layers.len()).rev() {
+            let (p, surface) = profile(i, &mut self.local_fill);
+            self.surface = surface;
+            let width = surface.sparse_width.unwrap_or(self.nominal);
             let layer = &layers[i];
             let ledge =
                 if layer.section.options.only_one_wall_top && p.top > 0 && i + 1 < layers.len() {
@@ -118,6 +124,16 @@ impl Paths {
                 self.lightning.push(MultiLineString(vec![]));
                 continue;
             };
+            // The forest is shared, but each fill surface contributes its
+            // own outline. Keep the edges between two touching regions as
+            // possible attachment points, even when both use Lightning.
+            if let Some(parts) =
+                self.local_fill
+                    .partition(layer, &area, p, surface, super::Role::Sparse)?
+                && parts.len() > 1
+            {
+                area = MultiPolygon(parts.into_iter().flat_map(|part| part.area.0).collect());
+            }
             let pitch = layer.section.pitch + width - self.nominal;
             // Keep the fitted boundaries, edge index and quantized mask
             // while a body continues with exactly the same sparse section.
@@ -163,6 +179,7 @@ impl Paths {
             forest.prune(distance(angle.prune));
             forest.straighten(distance(angle.straightening));
         }
+        self.surface = surface;
         self.lightning.reverse();
         Ok(())
     }

@@ -6,7 +6,7 @@ use crate::{
     surface::VerticalShell,
     walls::{self, inset},
 };
-use geo::{Area, BooleanOps, Intersects};
+use geo::{BooleanOps, Intersects};
 use std::rc::Rc;
 
 // Exact opening of rectangular strips avoids repeated buffer and
@@ -228,6 +228,73 @@ pub(super) fn plan<'a>(
     surface: Surface,
     nominal: f64,
 ) -> Masks<'a> {
+    let Some(zones) = current.shells.as_ref().filter(|z| !z.parts.is_empty()) else {
+        let (p, surface) = current.shell_profile(p, surface);
+        return uniform(current, neighbors, fill, n, (p, surface), nominal, None);
+    };
+    // First project each shell on the uncut model. Only its recipient
+    // area is limited by the modifier, not the geometry casting a shadow.
+    let mut dense = Region::empty();
+    let mut top = Region::empty();
+    let mut result = None;
+    for (spec, area) in &zones.parts {
+        let (local, s) = spec.apply(p, surface);
+        let mut masks = uniform(
+            current,
+            neighbors.clone(),
+            fill,
+            n,
+            (local, s),
+            nominal,
+            Some(area),
+        );
+        let patch = if masks.full {
+            Some(fill.intersection(area))
+        } else {
+            masks
+                .core
+                .take()
+                .map(|core| fill.difference(&core).intersection(area))
+        };
+        if let Some(part) = patch.filter(|a| !a.0.is_empty()) {
+            dense = if dense.0.is_empty() {
+                part
+            } else {
+                dense.union(&part)
+            };
+        }
+        if let Some(growth) = masks.expanded_top.take() {
+            let part = growth.intersection(area);
+            top = if top.0.is_empty() {
+                part
+            } else {
+                top.union(&part)
+            };
+        }
+        result = Some(masks);
+    }
+    let mut masks = result.unwrap();
+    masks.bottom_limit = None;
+    masks.expanded_top = (!top.0.is_empty()).then_some(top);
+    masks.full = false;
+    if !dense.0.is_empty() {
+        let mut sparse = fill.difference(&dense);
+        super::discard_roundoff(&mut sparse);
+        masks.full = sparse.0.is_empty();
+        masks.core = (!masks.full).then_some(sparse);
+    }
+    masks
+}
+
+fn uniform<'a>(
+    current: &Band,
+    neighbors: impl Iterator<Item = &'a Band> + Clone,
+    fill: &Region,
+    n: usize,
+    (p, surface): (Process, Surface),
+    nominal: f64,
+    scope: Option<&Region>,
+) -> Masks<'a> {
     let s = &current.section;
     let z0 = current.top - current.thickness;
     let at_top = neighbors.clone().find(|b| b.index + 1 == n);
@@ -267,8 +334,11 @@ pub(super) fn plan<'a>(
                 && (other.index - current.index <= p.top
                     || other.top - other.thickness - current.top + EPS < surface.top.thickness)
         } else {
+            // Orca treats the layer above an external bridge as another
+            // bottom surface before projecting the lower shell. The floor
+            // touching the bed keeps its original number of layers.
             p.bottom > 0
-                && (current.index - other.index <= p.bottom
+                && (current.index - other.index <= p.bottom + usize::from(surface.external.second)
                     || z0 - other.top + EPS < surface.bottom.thickness)
         };
         if !full
@@ -278,6 +348,12 @@ pub(super) fn plan<'a>(
             && !Rc::ptr_eq(s, &other.section)
         {
             let upper = other.section.outline();
+            // The first layer can have different wall settings on an
+            // identical footprint. Re-clipping an unchanged pocket can
+            // leave slivers that steal the overlap from sparse rows.
+            if s.material == *upper {
+                continue;
+            }
             if !vertical {
                 if !fill.difference(upper).0.is_empty() {
                     core = Some(core.as_ref().unwrap_or(fill).intersection(upper));
@@ -303,7 +379,7 @@ pub(super) fn plan<'a>(
                         inside.difference(&walls::inset(&exposed, -(0.05 + 0.2 * 1.05) * pitch));
                 }
             }
-            if other.index < current.index && s.material != *upper && !inside.0.is_empty() {
+            if other.index < current.index && !inside.0.is_empty() {
                 inside = current.project_bottom(other, fill, inside, surface, p, nominal);
             }
             // Between the first solid and the top face, project
@@ -311,7 +387,6 @@ pub(super) fn plan<'a>(
             if other.index > current.index
                 && (other.index - current.index < p.top
                     || other.top - current.top + EPS < surface.top.thickness)
-                && s.material != *upper
                 && !inside.0.is_empty()
             {
                 let visible = fill.difference(upper);
@@ -348,9 +423,9 @@ pub(super) fn plan<'a>(
             p.top > 0
                 && surface.top.density > 0.
                 && (!vertical
-                    // A contoured skin needs its anchor under the next
-                    // perimeter even when no further solid layer follows.
-                    || surface.contour.enabled && p.top == 1 && surface.top.thickness <= current.thickness + EPS
+                    // A single roof over a hollow core also needs support
+                    // under the next perimeter on planar layers.
+                    || (surface.contour.enabled || p.density == 0) && p.top == 1 && surface.top.thickness <= current.thickness + EPS
                     || current.extra_solid
                     || s.options.only_one_wall_top && p.walls > 1
                     || surface.top_expansion > 0.)
@@ -358,9 +433,12 @@ pub(super) fn plan<'a>(
                 && s.material != *upper.outline()
                 && (current.index > 0 || p.bottom == 0)
         })
-        .map(|upper| current.expand_top(upper, below.map(Rc::as_ref), surface, nominal, p))
-        .filter(|area| !area.0.is_empty())
-        .or(projected_top);
+        .map(|upper| current.expand_top(upper, below.map(Rc::as_ref), surface, nominal, p, scope))
+        .filter(|area| !area.0.is_empty());
+    expanded_top = match (expanded_top, projected_top) {
+        (Some(growth), Some(projected)) if scope.is_some() => Some(growth.union(&projected)),
+        (growth, projected) => growth.or(projected),
+    };
     // A face can extend one pitch into sparse infill, or up to the
     // full anchoring distance inside the surrounding solid shell.
     if let Some(upper) = above
@@ -428,16 +506,11 @@ pub(super) fn plan<'a>(
         core = Some(core.as_ref().unwrap_or(fill).difference(area));
     }
     if !full && p.density > 0 && surface.min_sparse_area > 0. {
-        let threshold = surface.min_sparse_area;
-        if core
-            .as_ref()
-            .unwrap_or(fill)
-            .iter()
-            .any(|area| area.unsigned_area() < threshold)
-        {
-            core.get_or_insert_with(|| fill.clone())
-                .0
-                .retain(|area| area.unsigned_area() >= threshold);
+        let sparse = core.as_ref().unwrap_or(fill);
+        let outer = current.index == 0 || current.index + 1 == n;
+        let small = s.small_fill(sparse, surface, outer);
+        if !small.0.is_empty() {
+            core = Some(sparse.difference(&small));
         }
     }
     let bottom_limit =

@@ -113,6 +113,12 @@ impl Smoothing {
         }
     }
 
+    // The cached shapes are normalized. Changing the corner reach leaves
+    // both the shape cache and the job's geometric tolerance intact.
+    pub(super) fn set_factor(&mut self, percent: f64) {
+        self.ratio = percent * 0.005;
+    }
+
     pub(super) fn enabled(&self) -> bool {
         self.ratio > 0.
     }

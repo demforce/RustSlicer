@@ -934,7 +934,9 @@ impl Paths {
                 } else {
                     opt.bottom_gap
                 };
-                if opt.interface == Interface::Concentric
+                if opt.interface == Interface::SpiralInset {
+                    self.spiral_inset(&mask, bead, bead + gap, role, None)?;
+                } else if opt.interface == Interface::Concentric
                     || opt.interface == Interface::Auto && contact_gap == 0.
                 {
                     self.concentric(&mask, bead + gap, role)?;
@@ -1229,6 +1231,8 @@ mod tests {
         )
         .unwrap();
         Band {
+            shells: None,
+            local_insert: None,
             extra_solid: false,
             index,
             section: std::rc::Rc::new(section),

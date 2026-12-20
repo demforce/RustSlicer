@@ -18,6 +18,39 @@ use geo::{
 };
 use rstar::{RTree, RTreeObject, primitives::GeomWithData};
 
+pub(super) struct Transition<'a> {
+    pub lower: &'a Section,
+    pub surface: Surface,
+    pub first: Counterbore,
+}
+
+impl Transition<'_> {
+    pub(super) fn apply(
+        self,
+        geometry: &mut Geometry,
+        options: WallSettings,
+        width: f64,
+        height: f64,
+    ) {
+        let mode = self.surface.external.counterbore;
+        if mode == Counterbore::None {
+            return;
+        }
+        geometry.bridge_counterbores(self.lower, self.surface, options, width, height);
+        // PrintObject only adds recovered fill to a sacrificial region's
+        // slices. Otherwise the pilot remains a hole in the bridge raster.
+        if self.first != Counterbore::Sacrificial
+            && mode == Counterbore::Sacrificial
+            && let Some(plan) = &mut geometry.counterbores
+        {
+            for span in &mut plan.spans {
+                span.area = span.area.intersection(&geometry.material);
+                clean_offset(&mut span.area);
+            }
+        }
+    }
+}
+
 pub(super) struct Plan {
     pub walls: Region,
     pub spans: Vec<Span>,

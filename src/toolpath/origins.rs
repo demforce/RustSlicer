@@ -2,7 +2,6 @@
 //! can share a center even when they first meet above the surface being filled.
 use super::{Band, Pattern, Role, plane::Fill};
 use crate::{
-    job::{Infill, Process},
     mesh::Mesh,
     profile::Motion,
     slice::Point2,
@@ -50,7 +49,13 @@ impl Frames {
         }
     }
 
-    pub(crate) fn new(mesh: &Mesh, offset: Point2, p: Process, motion: &Motion) -> Self {
+    pub(crate) fn new(
+        mesh: &Mesh,
+        offset: Point2,
+        separated: bool,
+        motion: &Motion,
+        mut surfaces: impl Iterator<Item = crate::surface::Surface>,
+    ) -> Self {
         let surface = motion.surface;
         let resolution = motion.dimensions.slicing.resolution;
         let mut frames = Self::single(
@@ -58,16 +63,35 @@ impl Frames {
             if resolution > 0. { resolution } else { 0.01 },
         );
         if mesh.shells.is_some() {
-            frames.separated = surface.separated_infills
-                && (1..100).contains(&p.density)
-                && !matches!(p.pattern, Infill::Concentric | Infill::Lightning);
-            frames.needs_bodies = frames.separated
-                || surface.center == Center::Model
-                    && [surface.top.pattern, surface.bottom.pattern]
+            frames.separated = surface.separated_infills && separated;
+            frames.needs_bodies = separated
+                || mesh.infill_volumes().iter().any(|v| {
+                    v.options.iter().any(|(key, value)| match key.as_str() {
+                        "center_of_surface_pattern" => value == "each_model",
+                        "top_surface_pattern"
+                        | "bottom_surface_pattern"
+                        | "internal_solid_infill_pattern" => {
+                            matches!(value.as_str(), "archimedeanchords" | "octagramspiral")
+                        }
+                        _ => false,
+                    })
+                })
+                || surfaces.any(|surface| {
+                    surface.center == Center::Model
+                        && [
+                            surface.top.pattern,
+                            surface.bottom.pattern,
+                            surface.internal,
+                        ]
                         .iter()
-                        .any(|v| matches!(v, Pattern::Plane(Plane::Archimedean | Plane::Octagram)));
+                        .any(|v| matches!(v, Pattern::Plane(Plane::Archimedean | Plane::Octagram)))
+                });
         }
         frames
+    }
+
+    pub(crate) fn separate(&mut self, active: bool) {
+        self.separated = self.needs_bodies && active;
     }
 
     pub(super) fn center(&self) -> Point2 {

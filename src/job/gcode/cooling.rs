@@ -71,12 +71,7 @@ impl Timing {
                 }
                 let mut distance: f64 = legs.iter().map(|m| length(m.from, m.to)).sum();
                 if let Some(p) = pull {
-                    let wipe_speed = if r.wipe.role_speed {
-                        previous
-                    } else {
-                        r.wipe.speed.resolve(motion.travel)
-                    }
-                    .max(10.);
+                    let wipe_speed = job.wipe_speed(index, j, j + step.len(), previous);
                     let wipe_time =
                         wipe.iter().map(|m| length(m.from, m.to)).sum::<f64>() / wipe_speed;
                     let [before, _, after] = r.wipe.split(r.length, wipe_time * r.speed);

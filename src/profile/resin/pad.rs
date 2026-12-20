@@ -187,9 +187,12 @@ fn footprint(
     };
     let mut pieces = vec![];
     let mut budget = 1_000_000usize;
-    visit_layers(model, offset, &grid, |layer, _| {
+    visit_layers(model, offset, &grid, slicing, |layer, _, cut| {
         if !layer.contours.is_empty() {
-            let section = slicing.material(&layer.contours)?;
+            let section = match cut {
+                Some(m) => m,
+                None => slicing.material(&layer.contours)?,
+            };
             budget = budget.checked_sub(section.coords_count()).ok_or(LIMIT)?;
             pieces.extend(section.0);
         }

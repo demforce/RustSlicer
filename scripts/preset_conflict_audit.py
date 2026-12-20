@@ -69,7 +69,7 @@ def audit(args, row):
         if fixed.returncode or manual.returncode or fixed.stdout != manual.stdout:
             raise ValueError((name, choice, edits, fixed.stderr[-300:], manual.stderr[-300:]))
         data = fixed.stdout
-        layers, moves = validate_gcode(data, (name, choice))
+        layers, moves = validate_gcode(data, (name, choice), fixed.stderr)
         commands = [s.partition(';')[0].strip() for s in data.splitlines()]
         g10, g11, wipes = commands.count('G10'), commands.count('G11'), data.count(';WIPE_START')
         resets = len(re.findall(r'^;BEFORE_LAYER_CHANGE\n;[^\n]*\nG92 E0$', data, re.M))

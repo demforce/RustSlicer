@@ -9,9 +9,23 @@ import subprocess
 from time import perf_counter
 
 
-def validate_gcode(data, case):
-    layers = data.count(';LAYER:')
-    moves = len(re.findall(r'^G[123] X[-.\d]+ Y[-.\d]+ E[.\d]+', data, re.M))
+def validate_gcode(data, case, diagnostics):
+    # The printer's comments can repeat ;LAYER:0 before the preamble
+    # or add one-based numbers at every change. Use the job's own count
+    # and verify that the export contains all its zero-based headers.
+    count = re.search(r'^Strati simulati = ([0-9]+)$', diagnostics, re.M)
+    if not count:
+        raise ValueError(f'Missing layer count from inspect for {case}')
+    layers = int(count[1])
+    headers = iter(re.finditer(r'^;LAYER:([0-9]+)$', data, re.M))
+    model = ''
+    for index in range(layers):
+        header = next((h for h in headers if h[1] == str(index)), None)
+        if not header:
+            raise ValueError(f'Missing layer {index} for {case}')
+        if index == 0:
+            model = data[header.end():]
+    moves = len(re.findall(r'^G[123] X[-.\d]+ Y[-.\d]+ E[.\d]+', model, re.M))
     if (not data.startswith('; SIMULATION ONLY') or layers < 1 or moves < 1
             or re.search(r'^G\d+ .*\b[XYZE](-?inf|nan)\b', data, re.I | re.M)):
         raise ValueError(f'Unexpected G-code for {case}')
@@ -31,7 +45,7 @@ def measure(args, row, machine):
     start = perf_counter()
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     elapsed = (perf_counter() - start) * 1000
-    layers, moves = validate_gcode(result.stdout, (row['name'], machine)) if result.returncode == 0 else (0, 0)
+    layers, moves = validate_gcode(result.stdout, (row['name'], machine), result.stderr) if result.returncode == 0 else (0, 0)
     return dict(vendor=vendor, process=row['name'], machine=machine, filament=filament, success=result.returncode == 0,
                 layers=layers, extrusion_moves=moves, cli_ms=round(elapsed, 2),
                 error=result.stderr.strip().splitlines()[-1] if result.returncode else '')

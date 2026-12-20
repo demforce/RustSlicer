@@ -58,7 +58,7 @@ fn run() -> Result<(), String> {
     };
     let mut process = Process::default();
     let mut walls = WallSettings::default();
-    let (motion, inactive) = profile.apply(&mut settings, &mut process, &mut walls)?;
+    let (mut motion, inactive) = profile.apply(&mut settings, &mut process, &mut walls)?;
     if !inactive.is_empty() {
         eprintln!("Opzioni inattive: {}", inactive.join(", "));
     }
@@ -99,6 +99,9 @@ fn run() -> Result<(), String> {
             position: *position,
         })
         .collect();
+    if report && let Some(materials) = json.get("materials") {
+        motion.bind_materials(materials)?;
+    }
     let plate = Plate::prepare(&parts, settings, process, walls, motion)?;
     if report && let Some(materials) = json.get("materials") {
         let plans = plate

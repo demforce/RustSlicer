@@ -33,7 +33,7 @@ fn separate_preheat_steps_stop_at_start_and_previous_selection() {
     let s = &r["selections"];
     assert_eq!(
         s[1]["preheat"],
-        json!([{"at_s":6.,"lead_s":6.,"temperature_c":225},{"at_s":8.,"lead_s":4.,"temperature_c":225},{"at_s":10.,"lead_s":2.,"temperature_c":225}])
+        json!([{"at_s":266.,"lead_s":6.,"temperature_c":225},{"at_s":268.,"lead_s":4.,"temperature_c":225},{"at_s":270.,"lead_s":2.,"temperature_c":225}])
     );
     assert_eq!(s[1]["standby_c"], 212);
     assert_eq!(s[2]["standby_c"], 160);
@@ -295,4 +295,20 @@ fn purge_rejects_malformed_profiles() {
     ] {
         assert!(Estimate::flush_matrix(&profile).is_err(), "{profile}");
     }
+}
+
+#[test]
+fn bambu_only_counts_the_first_probe_inside_a_measurement_block() {
+    let c = json!({"printer_model":"Bambu Lab X1"});
+    let ignored = "G29\nM622 J0\nG29\nM623\nM622 J1\nM623\nG29\nG4 S1";
+    assert_eq!(Estimate::transitions(&c, ignored).unwrap()["seconds"], 1.);
+    let measured = format!("{ignored}\nM622 J1\nG29\nG29\nM623\nM622 J1\nG29");
+    assert_eq!(
+        Estimate::transitions(&c, &measured).unwrap()["seconds"],
+        261.
+    );
+    assert_eq!(
+        Estimate::transitions(&json!({}), &measured).unwrap()["seconds"],
+        261.
+    );
 }

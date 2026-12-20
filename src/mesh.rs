@@ -1,5 +1,15 @@
 use std::collections::BTreeMap;
+mod brim;
 mod filaments;
+pub use brim::BrimPoint;
+mod heights;
+mod infill;
+mod orient;
+pub use orient::{OrientMode, Orientation};
+mod ranges;
+pub use heights::LayerHeightProfile;
+pub use infill::InfillVolume;
+pub use ranges::{LayerRange, MAX_RANGES};
 mod paint;
 pub use filaments::FilamentMap;
 mod threemf;
@@ -34,15 +44,115 @@ pub(crate) const MAX_FACES: usize = 500_000;
 #[derive(Debug, Clone)]
 pub struct Mesh {
     name: String,
+    heights: Option<LayerHeightProfile>,
+    ranges: Vec<LayerRange>,
+    brim_points: Vec<BrimPoint>,
     faces: Vec<Triangle>,
     modifiers: Vec<Modifier>,
     paint: SeamMap,
     supports: SeamMap,
+    support_volumes: Vec<(SupportVolumeKind, Vec<Triangle>)>,
+    negative_volumes: Vec<Vec<Triangle>>,
+    infill_volumes: Vec<InfillVolume>,
+    fuzzy_skin: SeamMap,
     filaments: FilamentMap,
     bounds: geo::Rect,
     base: f64,
     pub(crate) instance_z: f64,
     pub(crate) shells: Option<Vec<u32>>,
+}
+
+/// A solid mask on the sampling planes of the printable object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SupportVolumeKind {
+    Enforcer,
+    Blocker,
+}
+
+impl Mesh {
+    /// Replace the masks atomically. Coordinates are relative to the same
+    /// origin as the body. Mask vertices never affect placement or bed fit.
+    pub fn set_support_volumes(
+        &mut self,
+        volumes: Vec<(SupportVolumeKind, Vec<Triangle>)>,
+    ) -> Result<(), String> {
+        if volumes.len() + self.negative_volumes.len() + self.infill_volumes.len() > 4094
+            || volumes.iter().map(|(_, faces)| faces.len()).sum::<usize>()
+                + self.face_count()
+                + self.negative_volumes.iter().map(Vec::len).sum::<usize>()
+                + self
+                    .infill_volumes
+                    .iter()
+                    .map(|v| v.faces.len())
+                    .sum::<usize>()
+                > MAX_FACES
+        {
+            return Err("Troppi volumi o facce di supporto.".into());
+        }
+        self.support_volumes = volumes
+            .into_iter()
+            .map(|(kind, faces)| Ok((kind, Self::validate(faces)?.faces)))
+            .collect::<Result<_, String>>()?;
+        Ok(())
+    }
+
+    pub fn support_volumes(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (SupportVolumeKind, &[Triangle])> {
+        self.support_volumes
+            .iter()
+            .map(|(kind, faces)| (*kind, faces.as_slice()))
+    }
+
+    /// Closed subtractive meshes, in the same coordinate system as the
+    /// printable body. They do not contribute to bounds or face indices.
+    pub fn negative_volumes(&self) -> impl ExactSizeIterator<Item = &[Triangle]> {
+        self.negative_volumes.iter().map(Vec::as_slice)
+    }
+
+    pub fn set_negative_volumes(&mut self, volumes: Vec<Vec<Triangle>>) -> Result<(), String> {
+        if volumes.len() + self.support_volumes.len() + self.infill_volumes.len() > 4094
+            || self.face_count()
+                + volumes.iter().map(Vec::len).sum::<usize>()
+                + self
+                    .support_volumes()
+                    .map(|(_, faces)| faces.len())
+                    .sum::<usize>()
+                + self
+                    .infill_volumes
+                    .iter()
+                    .map(|v| v.faces.len())
+                    .sum::<usize>()
+                > MAX_FACES
+        {
+            return Err("Troppi volumi o facce di sottrazione.".into());
+        }
+        self.negative_volumes = volumes
+            .into_iter()
+            .map(|faces| Self::validate(faces).map(|m| m.faces))
+            .collect::<Result<_, String>>()?;
+        Ok(())
+    }
+
+    fn transform_negatives(&self, transform: impl Fn(Point) -> Point) -> Vec<Vec<Triangle>> {
+        self.negative_volumes()
+            .map(|part| part.iter().map(|face| face.map(&transform)).collect())
+            .collect()
+    }
+
+    fn transform_support_volumes(
+        &self,
+        transform: impl Fn(Point) -> Point,
+    ) -> Vec<(SupportVolumeKind, Vec<Triangle>)> {
+        self.support_volumes()
+            .map(|(kind, faces)| {
+                (
+                    kind,
+                    faces.iter().map(|face| face.map(&transform)).collect(),
+                )
+            })
+            .collect()
+    }
 }
 
 /// Exact seam positions (measured counterclockwise) and priority areas.
@@ -225,6 +335,15 @@ impl Mesh {
         geo::Rect::new(self.bounds.min() + shift, self.bounds.max() + shift)
     }
 
+    pub fn height(&self) -> f64 {
+        self.faces
+            .iter()
+            .flatten()
+            .map(|p| p[2])
+            .fold(self.base, f64::max)
+            - self.base
+    }
+
     pub fn base(&self) -> f64 {
         self.base
     }
@@ -294,9 +413,16 @@ impl Mesh {
         Ok(Some(Self {
             faces,
             name: self.name.clone(),
+            heights: self.heights.clone(),
+            ranges: self.ranges.clone(),
+            brim_points: self.transform_brim(transform),
             modifiers: self.transform_modifiers(transform),
             paint: self.paint.clone(),
             supports: self.supports.clone(),
+            support_volumes: self.transform_support_volumes(transform),
+            negative_volumes: self.transform_negatives(transform),
+            infill_volumes: self.transform_infill(transform),
+            fuzzy_skin: self.fuzzy_skin.clone(),
             filaments: self.filaments.clone(),
             bounds: geo::Rect::new(lo, hi),
             base,
@@ -316,9 +442,25 @@ impl Mesh {
         Some(Self {
             faces,
             name: self.name.clone(),
+            heights: self.heights.as_ref().map(|h| h.compensated(scale[2])),
+            ranges: self
+                .ranges
+                .iter()
+                .cloned()
+                .map(|mut r| {
+                    r.start *= scale[2];
+                    r.end *= scale[2];
+                    r
+                })
+                .collect(),
+            brim_points: self.transform_brim(transform),
             modifiers: self.transform_modifiers(transform),
             paint: self.paint.clone(),
             supports: self.supports.clone(),
+            support_volumes: self.transform_support_volumes(transform),
+            negative_volumes: self.transform_negatives(transform),
+            infill_volumes: self.transform_infill(transform),
+            fuzzy_skin: self.fuzzy_skin.clone(),
             filaments: self.filaments.clone(),
             bounds: geo::Rect::new(
                 [
@@ -356,26 +498,51 @@ impl Mesh {
         let mut faces = Vec::with_capacity(count);
         let mut paint = SeamMap::default();
         let mut supports = SeamMap::default();
+        let mut fuzzy_skin = SeamMap::default();
         let mut filaments = FilamentMap::default();
+        let mut points = Vec::new();
         for part in parts {
             let m = part.mesh;
+            if m.heights != parts[0].mesh.heights || m.ranges != parts[0].mesh.ranges {
+                return Err("Profili di altezza diversi richiedono la stampa per oggetto.".into());
+            }
+            if !m.infill_volumes.is_empty() {
+                return Err(
+                    "I modificatori di riempimento richiedono la stampa per oggetto.".into(),
+                );
+            }
+            if !m.negative_volumes.is_empty() {
+                return Err("I volumi negativi richiedono la stampa per oggetto.".into());
+            }
+            if !m.support_volumes.is_empty() {
+                return Err("I volumi di supporto richiedono la stampa per oggetto.".into());
+            }
             if !m.modifiers.is_empty() {
                 return Err("I volumi di giunzione richiedono la stampa per oggetto.".into());
             }
             let [dx, dy] = part.position;
             paint.append_at(&m.paint, faces.len(), count)?;
             supports.append_at(&m.supports, faces.len(), count)?;
+            fuzzy_skin.append_at(&m.fuzzy_skin, faces.len(), count)?;
             filaments.append_at(&m.filaments, faces.len())?;
-            faces.extend(
-                m.faces
-                    .iter()
-                    .map(|t| t.map(|[x, y, z]| [x + dx / scale[0], y + dy / scale[1], z - m.base])),
-            );
+            let place = |[x, y, z]: Point| [x + dx / scale[0], y + dy / scale[1], z - m.base];
+            if points.len() + m.brim_points.len() > brim::LIMIT {
+                return Err(brim::INVALID.into());
+            }
+            points.extend(m.transform_brim(place));
+            faces.extend(m.faces.iter().map(|t| t.map(place)));
         }
         let mut mesh = Self::validate(faces)?;
         mesh.name = "Piatto".into();
+        mesh.set_brim_points(points)?;
+        mesh.ranges = parts
+            .first()
+            .map(|p| p.mesh.ranges.clone())
+            .unwrap_or_default();
+        mesh.heights = parts.first().and_then(|p| p.mesh.heights.clone());
         mesh.paint = paint;
         mesh.supports = supports;
+        mesh.fuzzy_skin = fuzzy_skin;
         mesh.filaments = filaments;
         Ok(mesh)
     }
@@ -459,9 +626,16 @@ impl Mesh {
             bounds: geo::Rect::new(lo, hi),
             base,
             name: String::new(),
+            heights: None,
+            ranges: Vec::new(),
+            brim_points: Vec::new(),
             modifiers: Vec::new(),
             paint: SeamMap::default(),
             supports: SeamMap::default(),
+            support_volumes: Vec::new(),
+            negative_volumes: Vec::new(),
+            infill_volumes: Vec::new(),
+            fuzzy_skin: SeamMap::default(),
             filaments: FilamentMap::default(),
             instance_z: 0.,
             shells: (shells > 1).then(|| {

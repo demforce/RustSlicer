@@ -63,7 +63,9 @@ fn main() -> Result<(), String> {
         }
     }
     let shared = args.next_if(|arg| arg == "--shared-filaments").is_some();
-    if args.next_if(|arg| arg == "--preset-vendor").is_some() {
+    if args.next_if(|arg| arg == "--bambu-a1").is_some() {
+        library = Some(PresetLibrary::bambu_a1()?);
+    } else if args.next_if(|arg| arg == "--preset-vendor").is_some() {
         let path = args.next().ok_or("Indica il catalogo del produttore.")?;
         library = Some(PresetLibrary::from_vendor(path)?);
     }

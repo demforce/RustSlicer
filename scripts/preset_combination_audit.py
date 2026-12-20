@@ -72,16 +72,17 @@ def run_vendor(args, vendor, cases):
             data = subprocess.run([*cmd, *flags], capture_output=True, text=True, timeout=60, check=True)
             if 'Avviso preset:' in data.stderr or f'; filament_map = {tool} / ' not in data.stdout:
                 raise ValueError((pick, data.stderr[:400]))
-            return data.stdout
+            return data
 
         corrected = 'support_interface_filament' in pick
         if corrected:
-            code = simulate('--resolve-conflict', 'support-current')
-            if code != simulate('--support-interface-filament', '0'):
+            export = simulate('--resolve-conflict', 'support-current')
+            if export.stdout != simulate('--support-interface-filament', '0').stdout:
                 raise ValueError(('Different manual correction', pick))
         else:
-            code = simulate()
-        layers, moves = validate_gcode(code, pick)
+            export = simulate()
+        code = export.stdout
+        layers, moves = validate_gcode(code, pick, export.stderr)
         yield dict(vendor=vendor, kind=row['kind'], name=row['name'], machine=row['machine'],
                    choice=json.dumps(pick, ensure_ascii=False, sort_keys=True),
                    tool=tool, physical=report['tool']['physical'], process_row=report['tool']['process_row'],

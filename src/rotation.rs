@@ -38,6 +38,10 @@ impl std::str::FromStr for Template {
     }
 }
 impl Template {
+    pub(crate) fn angles(&self, planes: &Planes, p: Process) -> Result<Vec<f64>, String> {
+        Ok(evaluate(&parse(self.as_str())?, planes, p))
+    }
+
     pub fn as_str(&self) -> &str {
         std::str::from_utf8(&self.bytes[..self.len as usize]).expect("ASCII")
     }
@@ -47,6 +51,33 @@ impl Template {
 pub struct Templates {
     pub sparse: Template,
     pub solid: Template,
+}
+
+/// Preserve input angles before placement. A modifier may turn alignment
+/// off or switch between relative and absolute directions at any height.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Directions {
+    pub sparse: f64,
+    pub solid: Option<f64>,
+    pub top: Option<f64>,
+    pub bottom: Option<f64>,
+    pub iron: f64,
+    pub external: f64,
+    pub internal: f64,
+}
+
+impl Directions {
+    pub(crate) fn new(p: Process, s: crate::surface::Surface) -> Self {
+        Self {
+            sparse: p.angle,
+            solid: s.solid_angle,
+            top: s.top_angle,
+            bottom: s.bottom_angle,
+            iron: s.angle,
+            external: s.external.angle,
+            internal: s.bridge.angle,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -101,13 +132,9 @@ impl Schedule {
 
 impl Templates {
     pub(crate) fn schedule(&self, planes: &Planes, p: Process) -> Result<Schedule, String> {
-        let angles = |template: &Template| {
-            let steps = parse(template.as_str())?;
-            Ok::<_, String>(evaluate(&steps, planes, p))
-        };
         Ok(Schedule {
-            sparse: angles(&self.sparse)?,
-            solid: angles(&self.solid)?,
+            sparse: self.sparse.angles(planes, p)?,
+            solid: self.solid.angles(planes, p)?,
             ..Default::default()
         })
     }

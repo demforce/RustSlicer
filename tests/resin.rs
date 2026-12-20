@@ -232,3 +232,14 @@ fn subpixel_diagonal_matches_reference_grayscale_totals() {
         assert_eq!(image.iter().map(|v| u32::from(*v)).sum::<u32>(), expected);
     }
 }
+
+#[test]
+fn negative_volumes_change_resin_exposure_area_from_the_first_layer() {
+    let mut mesh = support::stock(2., false);
+    mesh.set_negative_volumes(vec![support::frame(2., 2., 6., None).triangles().to_vec()])
+        .unwrap();
+    let p = Profile::from_json(include_str!("../examples/planning/resin.json")).unwrap();
+    let cut = p.resin_plan(&mesh, Some(1)).unwrap();
+    close(&cut.report["model_mm3"], 96.);
+    assert!(cut.mask.is_some());
+}

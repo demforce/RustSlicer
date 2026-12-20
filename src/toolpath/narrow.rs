@@ -7,10 +7,264 @@ use geo::{
     line_intersection::{LineIntersection, line_intersection},
 };
 
+mod elbow;
+pub(super) mod frame_rows;
 mod rows;
 mod slender;
+pub(super) use slender::uniform_elbow;
 
 const TOL: f64 = 1e-5;
+
+// Clipping two projected boundaries can leave a zero-area spike where
+// they coincide. Only collapse turns that stay within the coordinate
+// tolerance of the longer adjacent edge. Keep the source polygon intact.
+fn projection(ring: &geo::LineString) -> geo::LineString {
+    use walls::frame::norm;
+    let mut pts = ring.0[..ring.0.len() - 1].to_vec();
+    while pts.len() > 3 {
+        let n = pts.len();
+        let Some(i) = (0..n).find(|&i| {
+            let u = pts[(i + n - 1) % n] - pts[i];
+            let v = pts[(i + 1) % n] - pts[i];
+            (u.x * v.y - u.y * v.x).abs() <= TOL * norm(u).max(norm(v))
+        }) else {
+            break;
+        };
+        pts.remove(i);
+    }
+    pts.push(pts[0]);
+    geo::LineString(pts)
+}
+
+// Consecutive offsets may bevel an inside corner over a fraction of the
+// pitch. Reconstruct the intersection only if both straight runs remain
+// and every point of the cut is confined to that small corner.
+fn square_turns(ring: &geo::LineString, sides: usize, pitch: f64) -> Option<geo::LineString> {
+    use walls::frame::norm;
+    if !(sides + 1..=4 * sides + 1).contains(&ring.0.len()) {
+        return None;
+    }
+    let mut ring = projection(ring);
+    let trim = pitch * 0.15;
+    while ring.0.len() > sides + 1 {
+        let n = ring.0.len() - 1;
+        let start = ring.lines().position(|l| norm(l.end - l.start) > trim)?;
+        ring.0.pop();
+        ring.0.rotate_left(start);
+        ring.0.push(ring.0[0]);
+        let pts = &ring.0;
+        let first = ring.lines().position(|l| norm(l.end - l.start) <= trim)?;
+        let last = (first + 1..n)
+            .find(|&j| norm(pts[j + 1] - pts[j]) > trim)
+            .unwrap_or(n);
+        let a = pts[first] - pts[first - 1];
+        let b = pts[(last + 1) % n] - pts[last];
+        if (a.x * b.x + a.y * b.y).abs() > TOL * norm(a) * norm(b) {
+            return None;
+        }
+        let d = pts[last] - pts[first];
+        let corner = pts[first] + a * ((d.x * b.y - d.y * b.x) / (a.x * b.y - a.y * b.x));
+        if pts[first..=last].iter().any(|&p| norm(p - corner) > trim) {
+            return None;
+        }
+        ring.0.splice(first..=last, [corner]);
+        if last == n {
+            ring.0[0] = corner;
+        }
+    }
+    (ring.0.len() == sides + 1).then_some(ring)
+}
+
+fn frame_section(poly: &Polygon, pitch: f64) -> Option<([walls::frame::Corner; 4], f64)> {
+    if let Some(frame) = walls::frame::rectangle(poly) {
+        return Some(frame);
+    }
+    // Ignore only sub-tolerance specks produced by polygon clipping.
+    let mut holes = poly
+        .interiors()
+        .iter()
+        .filter(|h| h.0.iter().any(|&p| walls::frame::norm(p - h.0[0]) > TOL));
+    let hole = holes.next()?;
+    if holes.next().is_some() {
+        return None;
+    }
+    let outer = square_turns(poly.exterior(), 4, pitch)?;
+    let inner = square_turns(hole, 4, pitch)?;
+    walls::frame::rectangle(&Polygon::new(outer, vec![inner]))
+}
+
+struct Bend {
+    mid: f64,
+    reach: f64,
+    apex: f64,
+    flat: f64,
+    peak: f64,
+}
+
+impl Bend {
+    fn new(span: f64, pitch: f64, width: f64, nozzle: f64) -> Self {
+        use std::f64::consts::SQRT_2;
+        let correction = width - pitch;
+        let reach = span + pitch * 0.25;
+        let apex = (SQRT_2 * reach - (reach - span)) / (1. + SQRT_2);
+        let flat = 0.85 * nozzle + correction;
+        Self {
+            mid: span * 0.5,
+            reach,
+            apex,
+            flat,
+            peak: flat.max(2. * apex + correction),
+        }
+    }
+
+    fn append(&self, path: &mut Track, c: &walls::frame::Corner) {
+        let Self {
+            mid,
+            reach,
+            apex,
+            flat,
+            peak,
+        } = *self;
+        path.ramp(c.at(reach, mid).into(), flat, flat);
+        path.ramp(c.at(apex, apex).into(), flat, peak);
+        // The outgoing chord is short. Use its mean flow if both
+        // endpoints are within one 0.05 mm width step of that mean.
+        let exit = c.at(mid, reach).into();
+        if peak - flat <= 0.1 {
+            let average = 0.5 * (flat + peak);
+            path.ramp(exit, average, average);
+        } else {
+            path.ramp(exit, peak, flat);
+        }
+    }
+}
+
+// A modifier can leave three sides of the frame. Fit all eight vertices
+// against the two bends, including the square caps on the free ends.
+pub(super) fn open_frame(
+    poly: &Polygon,
+    pitch: f64,
+    width: f64,
+    height: f64,
+    nozzle: f64,
+) -> Option<Vec<Track>> {
+    use walls::frame::{Corner, norm};
+    if !poly.interiors().is_empty() {
+        return None;
+    }
+    let cleaned;
+    let pts = if poly.exterior().0.len() == 9 {
+        &poly.exterior().0
+    } else {
+        cleaned = square_turns(poly.exterior(), 8, pitch)?;
+        &cleaned.0
+    };
+    for i in 0..8 {
+        let p = |j: usize| pts[(i + j) % 8];
+        let span = norm(p(2) - p(3));
+        if !(0.5 * pitch..(1.5 * pitch).min(0.85 * nozzle)).contains(&span) || span < 0.25 * nozzle
+        {
+            continue;
+        }
+        let bend = Bend::new(span, pitch, width, nozzle);
+        let base = p(1) - p(0);
+        let arm = p(7) - p(0);
+        let (left, right) = (norm(arm), norm(p(2) - p(1)));
+        if bend.flat < height
+            || norm(base) <= 2. * bend.reach
+            || left.min(right) <= bend.reach + bend.mid
+        {
+            continue;
+        }
+        let v = base / norm(base);
+        let u = Coord { x: -v.y, y: v.x };
+        let u = if arm.x * u.x + arm.y * u.y < 0. {
+            -u
+        } else {
+            u
+        };
+        let a = Corner { origin: p(0), u, v };
+        let b = Corner {
+            origin: p(1),
+            u: -v,
+            v: u,
+        };
+        let expected = [
+            b.at(0., right),
+            b.at(span, right),
+            b.at(span, span),
+            a.at(span, span),
+            a.at(left, span),
+            a.at(left, 0.),
+        ];
+        if expected
+            .iter()
+            .enumerate()
+            .any(|(j, &pt)| norm(p(j + 2) - pt) > TOL)
+        {
+            continue;
+        }
+        let mut path = Track::uniform(vec![a.at(left - bend.mid, bend.mid).into()], bend.flat);
+        bend.append(&mut path, &a);
+        bend.append(&mut path, &b);
+        path.ramp(
+            b.at(bend.mid, right - bend.mid).into(),
+            bend.flat,
+            bend.flat,
+        );
+        return Some(vec![path]);
+    }
+    None
+}
+
+pub(super) fn frame(
+    poly: &Polygon,
+    pitch: f64,
+    width: f64,
+    height: f64,
+    nozzle: f64,
+    raster: bool,
+) -> Option<Vec<Track>> {
+    let (corners, span) = frame_section(poly, pitch)?;
+    if span < 0.5 * pitch || span > if raster { 4. * pitch } else { 2. * pitch } {
+        return None;
+    }
+    let count = (span / pitch).round().max(1.) as usize;
+    let step = span / count as f64;
+    let correction = width - pitch;
+    // FillConcentric uses the same 85% nozzle minimum for both wall
+    // generators. At a tight corner the disk touching both outer sides
+    // and the inner corner is wider than on either straight run.
+    if count == 1 && span < 0.85 * nozzle && span >= 0.25 * nozzle {
+        let bend = Bend::new(span, pitch, width, nozzle);
+        if bend.flat < height
+            || corners.iter().enumerate().any(|(i, c)| {
+                walls::frame::norm(c.origin - corners[(i + 1) % 4].origin) <= 2. * bend.reach
+            })
+        {
+            return None;
+        }
+        let mut path = Track::uniform(vec![corners[0].at(bend.mid, bend.reach).into()], bend.flat);
+        for i in 1..=4 {
+            bend.append(&mut path, &corners[i % 4]);
+        }
+        return Some(vec![path]);
+    }
+    if step + correction < height {
+        return None;
+    }
+    let mut tracks = Vec::with_capacity(count);
+    for i in 0..count {
+        let inset = step * (i as f64 + 0.5);
+        let mut points = corners
+            .each_ref()
+            .map(|c| c.at(inset, inset).into())
+            .to_vec();
+        points.push(points[0]);
+        tracks.push(Track::uniform(points, step + correction));
+    }
+    Some(tracks)
+}
 
 // A terminal arm has one continuous span per row. Stop at a branch,
 // since independent arms cannot be replaced by a single set of loops.
@@ -216,7 +470,8 @@ pub(super) fn split(
     }
     // Multiple branches at the same end need independent masks.
     if ends.is_empty() {
-        let tracks = slender::oblique(poly, overlap, &fill)?;
+        let tracks = elbow::diagonal(poly, angle, overlap, &fill)
+            .or_else(|| slender::oblique(poly, overlap, &fill))?;
         return Some((tracks, MultiPolygon(vec![])));
     }
     if ends.len() > 2 || ends.len() == 2 && (ends[0].0.y - ends[1].0.y).abs() < TOL {
@@ -286,7 +541,8 @@ pub(super) fn split(
         if arm.difference(&area).unsigned_area() > TOL * arm.unsigned_area() {
             continue;
         }
-        let Some(mut beads) = narrow_tracks(&arm, pitch, width, height, Some(0.), clearance) else {
+        let Some(mut beads) = narrow_tracks(&arm, pitch, width, height, Some(0.), clearance, None)
+        else {
             continue;
         };
         // The narrow region ends at the grid cut. The regular raster
@@ -324,12 +580,12 @@ pub(super) fn split(
     (!tracks.is_empty()).then(|| (tracks, expanded.map_coords(restore)))
 }
 
-// A pair of widening walls can leave a pointed, one-bead-wide pocket.
+// A pair of widening walls can leave a pointed pocket.
 // On a symmetric pentagon the medial axis runs between the two circles
 // tangent to the sides and to the shoulders or end cap, respectively.
-fn tapered_strip(poly: &Polygon, pitch: f64, width: f64, nozzle: f64) -> Option<Track> {
+pub(super) fn tapered_axis(poly: &Polygon) -> Option<(Line, f64, f64, Coord)> {
     let ring = poly.exterior();
-    if ring.0.len() != 6 || !ring.is_strictly_convex() {
+    if ring.0.len() != 6 || !poly.interiors().is_empty() || !ring.is_strictly_convex() {
         return None;
     }
     let norm = |v: Coord| v.x.hypot(v.y);
@@ -338,7 +594,7 @@ fn tapered_strip(poly: &Polygon, pitch: f64, width: f64, nozzle: f64) -> Option<
         let [tip, a, b, c, d] = [0, 1, 2, 3, 4].map(|j| ring.0[(i + j) % 5]);
         let span = (b + c) * 0.5 - tip;
         let length = norm(span);
-        if length < 2. * pitch {
+        if length <= TOL {
             continue;
         }
         let axis = span / length;
@@ -367,40 +623,69 @@ fn tapered_strip(poly: &Polygon, pitch: f64, width: f64, nozzle: f64) -> Option<
         let intercept = half * (1. - slope * slope).sqrt() - along * slope;
         let start = intercept / (shoulder - slope);
         let end = (length - intercept) / (1. + slope);
-        let minimum = 0.85 * nozzle;
-        let limit = pitch * (1. + (2. * minimum / pitch - 1.).clamp(0.01, 0.99));
-        let spacing = |t| 2. * (intercept + t * slope);
-        if start < along || end - start < pitch || spacing(start) < minimum || spacing(end) >= limit
-        {
+        if start < along || end - start <= TOL {
             continue;
         }
         let line = Line::new(tip + axis * start, tip + axis * end);
-        if !poly.contains(&line) {
-            continue;
-        }
-        // VariableWidth averages the two endpoint widths for each
-        // subdivision except the last, which takes its entry width.
-        // Approximate the medial sweep order by increasing X, then
-        // decreasing Y for vertical paths. Reversal changes the last bead.
-        let (line, start, end) = if axis.x < -TOL || axis.x.abs() <= TOL && axis.y > 0. {
-            (Line::new(line.end, line.start), end, start)
-        } else {
-            (line, start, end)
-        };
-        let first = width - pitch + spacing(start);
-        let delta = spacing(end) - spacing(start);
-        let n = (delta.abs() / 0.05).ceil().max(1.) as usize;
-        let step = delta / n as f64;
-        return Some(Track {
-            points: (0..=n)
-                .map(|k| (line.start + line.delta() * (k as f64 / n as f64)).into())
-                .collect(),
-            widths: (0..n)
-                .map(|k| first + step * (k as f64 + if k + 1 == n { 0. } else { 0.5 }))
-                .collect(),
-        });
+        let spacing = 2. * (intercept + start * slope);
+        return Some((line, spacing, slope, tip));
     }
     None
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TaperedRows {
+    pub reach: f64,
+    pub wide_at_end: bool,
+    pub flat_tip: bool,
+}
+
+// Surface overlap leaves extra collinear vertices at the shoulders.
+// For rows parallel to the axis, a stroke must cross the inner offset.
+// Its furthest corner is on the cap, where the inset radius grows by
+// (1 + sin(angle)) / cos(angle) when projected to the cap.
+pub(super) fn tapered_rows(poly: &Polygon, pitch: f64, sin: f64, cos: f64) -> Option<TaperedRows> {
+    if !poly.interiors().is_empty() || !(5..=16).contains(&poly.exterior().0.len()) {
+        return None;
+    }
+    let mut simple = poly.clone();
+    simple.exterior_mut(crate::dimensions::clean_ring);
+    if let &[a, b, c, d, _] = simple.exterior().0.as_slice() {
+        // Use the slanted sides to compute reach for both flat and clipped tips.
+        let along = |p: Coord| p.x * cos + p.y * sin;
+        let across = |p: Coord| p.y * cos - p.x * sin;
+        for [a, b, c, d] in [[a, b, c, d], [b, c, d, a]] {
+            let ab = (across(a) - across(b)).abs();
+            let cd = (across(c) - across(d)).abs();
+            let neck = ab.min(cd);
+            let half = 0.5 * ab.max(cd);
+            let span = (along(a) - along(c)).abs();
+            if (along(a) - along(b)).abs() < TOL
+                && (along(c) - along(d)).abs() < TOL
+                && (across(a) + across(b) - across(c) - across(d)).abs() < TOL
+                && half > 0.5 * neck + TOL
+                && span > 2. * half
+            {
+                let tan = (half - 0.5 * neck) / span;
+                return Some(TaperedRows {
+                    reach: half - 0.5 * pitch * (tan + tan.hypot(1.)),
+                    flat_tip: true,
+                    wide_at_end: (ab > cd) == (along(a) > along(c)),
+                });
+            }
+        }
+        return None;
+    }
+    let (line, spacing, slope, _) = tapered_axis(&simple)?;
+    if (line.dy() * cos - line.dx() * sin).abs() > TOL {
+        return None;
+    }
+    let radius = 0.5 * spacing + slope * line.dx().hypot(line.dy());
+    Some(TaperedRows {
+        reach: (radius - 0.5 * pitch) * (1. + slope) / (1. - slope * slope).sqrt(),
+        flat_tip: false,
+        wide_at_end: line.dx() * cos + line.dy() * sin > 0.,
+    })
 }
 
 // A round bridge clearance can trim the ends of a long, otherwise
@@ -411,13 +696,28 @@ pub(super) fn single_strip(
     pitch: f64,
     width: f64,
     options: walls::WallSettings,
+    last: Point2,
 ) -> Option<Vec<Track>> {
+    if let Some(track) = walls::triangular_solid(poly, pitch, width, options.nozzle) {
+        return Some(vec![track]);
+    }
     let ring = poly.exterior();
     if !poly.interiors().is_empty() || ring.0.len() <= 5 {
         return None;
     }
-    if let Some(track) = tapered_strip(poly, pitch, width, options.nozzle) {
-        return Some(vec![track]);
+    if let Some((line, spacing, slope, tip)) = tapered_axis(poly) {
+        let mut tracks = walls::solid_strip(line, tip, spacing, slope, pitch, width, options)?;
+        for ring in tracks.iter_mut().filter(|track| track.closed()) {
+            seams::cut_nearest(ring, last);
+        }
+        // Convexity ensures the entire sweep stays inside the pocket.
+        if tracks
+            .iter()
+            .flat_map(|t| &t.points)
+            .all(|&p| poly.contains(&geo::Point::from(p)))
+        {
+            return Some(tracks);
+        }
     }
     let side = ring.lines().max_by(|a, b| {
         let length = |e: &Line| e.dx().hypot(e.dy());
@@ -626,4 +926,50 @@ pub(super) fn route_rings(paths: &mut [Track], mut last: Point2, gap: f64) -> (f
         last = *ring.points.last().unwrap();
     }
     (cost, last)
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+    use geo::{LineString, Rotate};
+
+    #[test]
+    fn only_a_uniform_border_can_be_routed_as_a_frame() {
+        let fit = |points: Vec<(f64, f64)>| {
+            let outer = Rect::new((0., 0.), (10., 6.)).to_polygon().into_inner().0;
+            let poly =
+                Polygon::new(outer, vec![LineString::from(points)]).rotate_around_centroid(31.);
+            frame(&poly, 0.36, 0.4, 0.2, 0.4, true)
+        };
+        let mut inner = vec![(0.32, 0.32), (0.32, 5.68), (9.68, 5.68), (9.68, 0.32)];
+        let paths = fit(inner.clone()).unwrap();
+        assert_eq!(paths.len(), 1);
+        assert!(paths[0].closed());
+        assert!(fit(inner.iter().map(|(x, y)| (x + 0.02, *y)).collect()).is_none());
+        inner.splice(2..2, [(4., 5.68), (4.1, 5.48), (4.2, 5.68)]);
+        assert!(fit(inner).is_none());
+    }
+
+    #[test]
+    fn open_frames_require_two_square_ends_and_a_uniform_inset() {
+        let fit = |points: Vec<(f64, f64)>| {
+            let poly = Polygon::new(LineString::from(points), vec![]).rotate_around_centroid(-18.);
+            open_frame(&poly, 0.36, 0.4, 0.2, 0.4)
+        };
+        let mut u = vec![
+            (0., 0.),
+            (10., 0.),
+            (10., 6.),
+            (9.68, 6.),
+            (9.68, 0.32),
+            (0.32, 0.32),
+            (0.32, 8.),
+            (0., 8.),
+        ];
+        assert!(!fit(u.clone()).unwrap()[0].closed());
+        u[3].1 = 5.8;
+        assert!(fit(u.clone()).is_none());
+        u[3] = (9.7, 6.);
+        assert!(fit(u).is_none());
+    }
 }

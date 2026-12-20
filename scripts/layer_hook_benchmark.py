@@ -82,7 +82,7 @@ def compare(args, flavor, name, params):
                              text=True, capture_output=True, timeout=60)
         if run.returncode or 'Chiavi senza effetto' in run.stderr:
             raise ValueError((flavor, name, run.stderr))
-    layers, _ = validate_gcode(run.stdout, name)
+    layers, _ = validate_gcode(run.stdout, name, run.stderr)
     a, b = events(expected, name), events(run.stdout, name)
     minimum = 31 if 'before_layer_change_gcode' in params else 2
     if a != b or len(a) < minimum or layers != 10:

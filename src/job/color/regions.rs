@@ -9,7 +9,7 @@ use crate::{
     walls::inset,
 };
 use geo::{
-    Area, BooleanOps, BoundingRect, CoordsIter, MultiPolygon as Shape, Polygon, Rect,
+    Area, BooleanOps, BoundingRect, CoordsIter, Intersects, MultiPolygon as Shape, Polygon, Rect,
     SimplifyVwPreserve, algorithm::bool_ops::unary_union,
 };
 use std::{
@@ -24,8 +24,17 @@ pub(in crate::job) struct Regions {
     layers: Vec<BTreeMap<u8, Band>>,
     missing: Vec<Band>,
     history: BTreeMap<u8, History>,
+    bridge_owner: Option<BridgeOwner>,
     shells: bool,
     order: PrintOrder,
+}
+
+// Both parts follow the island's angle and use its filament.
+#[derive(Clone, Copy)]
+struct BridgeOwner {
+    frame: u8,
+    island: u8,
+    angle: f64,
 }
 
 impl Settings {
@@ -85,18 +94,27 @@ fn partition(
     let mut remaining = body.clone();
     if let Some(ends) = ends {
         let steps = [s.z.len() - 1 - s.layer, s.layer];
-        if let Some(dir) = (0..2)
-            .filter(|&j| steps[j] < s.penetration[j].max(1))
-            .min_by_key(|&j| steps[j])
-        {
+        let mut order = [0, 1];
+        order.sort_by_key(|&j| super::priority(steps[j], ends[j]));
+        let mut covered = usize::MAX;
+        for dir in order {
             let depth = steps[dir];
+            if depth >= s.penetration[dir].max(1) || depth >= covered {
+                continue;
+            }
             if depth == 0 {
                 insert(&mut result, ends[dir], remaining);
                 return Ok(result);
             }
             let inner = inset(body, depth as f64 * s.inset);
-            remaining = body.difference(&inner);
-            insert(&mut result, ends[dir], inner);
+            let part = if covered == usize::MAX {
+                inner
+            } else {
+                remaining.intersection(&inner)
+            };
+            remaining = remaining.difference(&part);
+            insert(&mut result, ends[dir], part);
+            covered = depth;
         }
     }
     let flat = ends.is_some() || !s.project;
@@ -232,6 +250,8 @@ impl Regions {
                         index: band.index,
                         top: band.top,
                         thickness: band.thickness,
+                        shells: band.shells.clone(),
+                        local_insert: band.local_insert.clone(),
                         extra_solid: band.extra_solid,
                         section: b.section.clone(),
                     }
@@ -251,6 +271,7 @@ impl Regions {
             layers,
             missing,
             history: BTreeMap::new(),
+            bridge_owner: None,
             shells: cfg.shells,
             order: motion.print_order,
         })
@@ -265,6 +286,72 @@ impl Regions {
         lower: &[Move],
     ) -> Result<(), String> {
         let mut next = BTreeMap::new();
+        let upper = self.layers.get(i + 1).filter(|row| {
+            !self.shells
+                && (row.len() > 1
+                    || self.layers[i].len() > 1
+                    || !row.keys().eq(self.layers[i].keys()))
+        });
+        let owner = self.bridge_owner.take();
+        paths.clearance.painted_angle = owner.map(|bridge| bridge.angle);
+        let mut extension = None;
+        if let Some(row) = upper {
+            paths
+                .clearance
+                .painted_roof
+                .extend(row.values().map(|b| Rc::clone(&b.section)));
+            if row.len() == 2
+                && self.layers[i].len() <= 2
+                && i >= p.bottom
+                && i > 0
+                && i + 1 + p.top < self.layers.len()
+                && i + 2 < self.layers.len()
+                && paths.surface.min_sparse_area > 0.
+                && let Some(layer) = window.range(range.clone()).find(|b| b.index == i)
+                && (p.bottom == 0
+                    || layer.top - layer.thickness + 1e-6 >= paths.surface.bottom.thickness)
+            {
+                for (&slot, island) in row {
+                    if p.top > 0
+                        && window.back().is_some_and(|last| {
+                            last.top - island.top + 1e-6 < paths.surface.top.thickness
+                        })
+                    {
+                        break;
+                    }
+                    let Some((&rim, frame)) = row.iter().find(|(id, _)| **id != slot) else {
+                        continue;
+                    };
+                    let lower = &self.layers[i];
+                    let Some(base) = (if lower.len() == 1 {
+                        lower.values().next()
+                    } else {
+                        lower.get(&slot)
+                    }) else {
+                        continue;
+                    };
+                    if let Some(bridge) = paths.land_painted(
+                        layer,
+                        base,
+                        lower.get(&rim).filter(|_| lower.len() == 2),
+                        island,
+                        frame,
+                        p,
+                    )? {
+                        paths.clearance.painted_landing = Some(bridge.landing);
+                        extension = Some((
+                            BridgeOwner {
+                                frame: rim,
+                                island: slot,
+                                angle: bridge.angle,
+                            },
+                            bridge.wings,
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
         for (&slot, band) in &self.layers[i] {
             let start = paths.moves.len();
             (paths.sparse_below, paths.second) = self.history.remove(&slot).unwrap_or_default();
@@ -280,7 +367,12 @@ impl Regions {
             paths.layer(band, neighbors, self.layers.len(), p, self.order, lower)?;
             for m in &mut paths.moves[start..] {
                 if m.extrude {
-                    m.filament = slot;
+                    m.filament = match owner {
+                        Some(bridge) if bridge.frame == slot && m.role == Role::InternalBridge => {
+                            bridge.island
+                        }
+                        _ => slot,
+                    };
                 }
             }
             next.insert(
@@ -288,7 +380,119 @@ impl Regions {
                 (paths.sparse_below.take(), std::mem::take(&mut paths.second)),
             );
         }
+        paths.clearance.painted_roof.clear();
+        paths.clearance.painted_landing = None;
+        paths.clearance.painted_angle = None;
+        if let Some(row) = upper {
+            transfer_bridges(&mut next, row);
+            if let Some((bridge, plan)) = extension
+                && matches!(
+                    next.get(&bridge.island),
+                    Some((Some(Below::Selected { .. }), _))
+                )
+                && !matches!(
+                    next.get(&bridge.frame),
+                    Some((Some(Below::Selected { .. }), _))
+                )
+            {
+                next.entry(bridge.frame).or_default().0 = Some(Below::Selected {
+                    plan,
+                    uncombined: None,
+                });
+                self.bridge_owner = Some(bridge);
+            }
+            if paths.surface.bridge.second {
+                transfer_repeats(
+                    &mut next,
+                    &self.layers[i],
+                    row,
+                    paths.surface.internal_width.unwrap_or(paths.nominal),
+                    paths.surface.overlap,
+                );
+            }
+        }
         self.history = next;
         Ok(())
+    }
+}
+
+// Orca gathers support from all lower regions, but the upper region owns
+// the extrusion. A newly appearing color can span another color's infill.
+fn transfer_bridges(history: &mut BTreeMap<u8, History>, upper: &BTreeMap<u8, Band>) {
+    let mut plans = Vec::new();
+    for (below, _) in history.values_mut() {
+        if let Some(Below::Selected { plan, uncombined }) =
+            below.take_if(|b| matches!(b, Below::Selected { .. }))
+            && !plan.0.is_empty()
+        {
+            plans.push((plan, uncombined));
+        }
+    }
+    if plans.is_empty() {
+        return;
+    }
+    for (&slot, band) in upper {
+        let fill = band.section.interior();
+        let mut parts = Vec::new();
+        for (plan, rows) in &plans {
+            if fill.intersects(plan) {
+                let area = fill.intersection(plan);
+                if !area.0.is_empty() {
+                    parts.push((area, rows.clone()));
+                }
+            }
+        }
+        let Some((mut plan, mut uncombined)) = parts.pop() else {
+            continue;
+        };
+        for (area, _) in parts {
+            plan = plan.union(&area);
+            uncombined = None;
+        }
+        history.entry(slot).or_default().0 = Some(Below::Selected { plan, uncombined });
+    }
+}
+
+// Orca collects the first internal bridges across all regions before
+// intersecting the next layer. The last bridge sets the repeat angle.
+// External repeats retain their own direction and region.
+fn transfer_repeats(
+    history: &mut BTreeMap<u8, History>,
+    lower: &BTreeMap<u8, Band>,
+    upper: &BTreeMap<u8, Band>,
+    width: f64,
+    overlap: f64,
+) {
+    let mut masks = Vec::new();
+    let mut angle = 0.;
+    for (&slot, (_, passes)) in history.iter_mut() {
+        for (_, area, direction) in
+            passes.extract_if(.., |(role, _, _)| *role == Role::InternalBridge)
+        {
+            masks.push(lower[&slot].bridge_footprint(&area, overlap));
+            angle = direction;
+        }
+    }
+    if masks.is_empty() {
+        return;
+    }
+    let open = |area: &Shape| inset(&inset(area, width), -width);
+    let common = open(&unary_union(&masks));
+    if common.0.is_empty() {
+        return;
+    }
+    for (&slot, band) in upper {
+        let interior = band.section.interior();
+        if !interior.intersects(&common) {
+            continue;
+        }
+        let patch = band.repeat_patch(&common, width, overlap);
+        if !patch.0.is_empty() {
+            history
+                .entry(slot)
+                .or_default()
+                .1
+                .push((Role::InternalBridge, patch, angle));
+        }
     }
 }

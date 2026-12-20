@@ -2,6 +2,7 @@
 //! The STL and raw cross-section API remain unchanged.
 use super::clean_offset;
 use crate::{
+    mesh::{InfillVolume, LayerRange},
     slice::{Layer, Point2},
     slicing::Slicing,
     walls::inset,
@@ -36,6 +37,36 @@ impl Default for ConicalOverhang {
 }
 
 impl ConicalOverhang {
+    // None represents the whole section. An empty polygon disables it.
+    // Apply the Z range first, then the masks in project order.
+    pub(crate) fn selection(
+        self,
+        material: &MultiPolygon,
+        range: Option<&LayerRange>,
+        volumes: &[InfillVolume],
+        masks: &[(usize, MultiPolygon)],
+    ) -> Result<Option<MultiPolygon>, String> {
+        const KEY: &str = "make_overhang_printable";
+        let enabled = match range.and_then(|r| r.options.get(KEY)) {
+            Some(value) => crate::options::parse_flag(KEY, value)?,
+            None => self.enabled,
+        };
+        let mut active = (!enabled).then(|| MultiPolygon(vec![]));
+        for (id, mask) in masks {
+            let Some(value) = volumes[*id].options.get(KEY) else {
+                continue;
+            };
+            if crate::options::parse_flag(KEY, value)? {
+                if let Some(selected) = &mut active {
+                    *selected = selected.union(&material.intersection(mask));
+                }
+            } else {
+                active = Some(active.as_ref().unwrap_or(material).difference(mask));
+            }
+        }
+        Ok(active)
+    }
+
     pub(super) fn validate(self) -> Result<(), String> {
         if !(0.0..=90.0).contains(&self.angle) || !self.hole_area.is_finite() || self.hole_area < 0.
         {
@@ -66,15 +97,23 @@ impl Projection {
         })
     }
 
-    pub fn push(&mut self, mut layer: Layer, slicing: Slicing) -> Result<(), String> {
+    pub fn push(
+        &mut self,
+        mut layer: Layer,
+        slicing: Slicing,
+        cut: Option<MultiPolygon>,
+    ) -> Result<(), String> {
         let shape = if let Some((_, shape)) = self.layers.last()
             && self.last == layer.contours
         {
             Rc::clone(shape)
         } else {
-            let shape = slicing
-                .material(&layer.contours)
-                .map_err(|e| format!("Strato {}: {e}", self.layers.len() + 1))?;
+            let shape = match cut {
+                Some(shape) => shape,
+                None => slicing
+                    .material(&layer.contours)
+                    .map_err(|e| format!("Strato {}: {e}", self.layers.len() + 1))?,
+            };
             self.budget = self
                 .budget
                 .checked_sub(shape.coords_count())
@@ -89,18 +128,37 @@ impl Projection {
 
     pub fn finish(
         mut self,
+        mut select: impl FnMut(usize, &MultiPolygon) -> Result<Option<MultiPolygon>, String>,
         mut visit: impl FnMut(Layer, usize, Option<MultiPolygon>) -> Result<(), String>,
     ) -> Result<(), String> {
         let n = self.layers.len();
+        let Some((_, top)) = self.layers.last() else {
+            return Ok(());
+        };
+        let mut selected = select(n - 1, top)?;
         for i in (1..n).rev() {
             let (bottom, top) = self.layers.split_at_mut(i);
             let lower = &mut bottom[i - 1].1;
             let upper = &top[0].1;
-            if Rc::ptr_eq(lower, upper) || **lower == **upper {
+            let above = selected;
+            selected = select(i - 1, lower)?;
+            let source = above.as_ref().unwrap_or(upper);
+            if source.0.is_empty()
+                || selected.as_ref().unwrap_or(lower).0.is_empty()
+                || Rc::ptr_eq(lower, upper)
+                || **lower == **upper
+            {
                 continue;
             }
-            if let Some(new) = project(lower, upper, self.step, self.hole_area)
-                .map_err(|e| format!("Strato {i}: {e}"))?
+            if let Some(new) = project(
+                lower,
+                upper,
+                source,
+                &mut selected,
+                self.step,
+                self.hole_area,
+            )
+            .map_err(|e| format!("Strato {i}: {e}"))?
             {
                 if Rc::strong_count(lower) == 1 {
                     self.budget += lower.coords_count();
@@ -126,6 +184,8 @@ impl Projection {
 fn project(
     lower: &MultiPolygon,
     upper: &MultiPolygon,
+    source: &MultiPolygon,
+    selected: &mut Option<MultiPolygon>,
     step: f64,
     hole_area: f64,
 ) -> Result<Option<MultiPolygon>, String> {
@@ -159,9 +219,20 @@ fn project(
         // leave very short spurs at oblique corners.
         inset(upper, step - MERGE)
     };
-    // Never grow beyond the true footprint of the region above.
-    let patch = projection.intersection(upper);
-    if patch.0.is_empty() || patch.difference(lower).unsigned_area() < MERGE * MERGE {
+    // Offset the entire upper section before clipping to the selected
+    // regions. Insetting each modifier would open seams along shared edges.
+    let mut patch = projection.intersection(source);
+    if let Some(enabled) = selected {
+        // Only protruding islands transfer their status to the layer below.
+        // A covered island must not reactivate an unrelated disabled region.
+        patch
+            .0
+            .retain(|p| p.difference(lower).unsigned_area() >= MERGE * MERGE);
+        if patch.0.is_empty() {
+            return Ok(None);
+        }
+        *enabled = enabled.union(&patch);
+    } else if patch.0.is_empty() || patch.difference(lower).unsigned_area() < MERGE * MERGE {
         return Ok(None);
     }
     let mut result = lower.union(&patch).orient(Direction::Default);
@@ -176,6 +247,15 @@ fn project(
 mod tests {
     use super::*;
     use geo::Rect;
+
+    fn project(
+        lower: &MultiPolygon,
+        upper: &MultiPolygon,
+        step: f64,
+        hole_area: f64,
+    ) -> Result<Option<MultiPolygon>, String> {
+        super::project(lower, upper, upper, &mut None, step, hole_area)
+    }
 
     fn square(a: f64, b: f64) -> Polygon {
         Rect::new((a, a), (b, b)).to_polygon()
@@ -212,11 +292,11 @@ mod tests {
             contours: vec![vec![[0., 0.], [w, 0.], [w, 8.], [0., 8.], [0., 0.]]],
         };
         for _ in 0..10 {
-            pass.push(layer(8.), Slicing::default()).unwrap();
+            pass.push(layer(8.), Slicing::default(), None).unwrap();
         }
         assert_eq!(pass.budget, 0);
         assert_eq!(
-            pass.push(layer(9.), Slicing::default()).unwrap_err(),
+            pass.push(layer(9.), Slicing::default(), None).unwrap_err(),
             TOO_COMPLEX
         );
     }

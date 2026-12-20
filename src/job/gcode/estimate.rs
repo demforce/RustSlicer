@@ -1,5 +1,6 @@
 //! Estimate motion from final (not yet numbered) simulator instructions.
 //! Apply feed, axis and junction limits before the two acceleration passes.
+mod klipper;
 mod transitions;
 use super::{Job, Motion};
 use crate::dynamics::Flavor;
@@ -14,7 +15,7 @@ pub struct Estimate {
 }
 
 impl Estimate {
-    /// Replay the same absolute XYZ subset used by the simulator on a reference
+    /// Replay the same XYZ and extrusion modes used by the simulator on a reference
     /// export. Assumes millimetres, origin at zero and unnumbered commands.
     pub fn motion_seconds(motion: &Motion, code: &str) -> f64 {
         let mut p = Planner::new(motion);
@@ -81,21 +82,42 @@ impl Block {
             .min(self.feed)
     }
     fn duration(&self, exit: f64) -> f64 {
+        let entry = self.entry.min(self.feed);
         let a = self.acceleration;
-        let peak = (self.length * a + (self.entry * self.entry + exit * exit) / 2.)
+        let peak = (self.length * a + (entry * entry + exit * exit) / 2.)
             .sqrt()
             .min(self.feed);
-        let ramps = (2. * peak - self.entry - exit) / a;
-        let distance = (2. * peak * peak - self.entry * self.entry - exit * exit) / (2. * a);
+        let ramps = (2. * peak - entry - exit) / a;
+        let distance = (2. * peak * peak - entry * entry - exit * exit) / (2. * a);
         ramps + (self.length - distance).max(0.) / peak
+    }
+}
+
+#[derive(PartialEq)]
+enum Leveling {
+    Conditional,
+    Enabled,
+    Pending,
+    Counted,
+}
+
+impl Leveling {
+    fn new(bambu: bool) -> Self {
+        if bambu {
+            Self::Conditional
+        } else {
+            Self::Pending
+        }
     }
 }
 
 // Read only commands produced by this exporter. Extruder resets, feed-only
 // commands and helical arcs are common even in jobs with a single tool.
 struct Planner {
+    leveling: Leveling,
     position: [f64; 4],
-    relative: bool,
+    relative_xyz: bool,
+    relative_e: bool,
     feed: f64,
     acceleration: [f64; 3],
     limits: crate::dynamics::Limits,
@@ -108,7 +130,7 @@ struct Planner {
     stop: bool,
     rrf: bool,
     deviation: f64,
-    klipper: bool,
+    klipper: Option<klipper::Queue>,
 }
 
 fn cap(value: f64, limit: f64) -> f64 {
@@ -125,8 +147,10 @@ impl Planner {
             limits.travel
         };
         Self {
+            leveling: Leveling::new(motion.details.bambu()),
             position: [0.; 4],
-            relative: false,
+            relative_xyz: false,
+            relative_e: false,
             feed: 0.,
             acceleration: [limits.extruding, travel, limits.retracting],
             limits,
@@ -149,14 +173,84 @@ impl Planner {
             } else {
                 0.
             },
-            klipper: motion.dynamics.flavor == Flavor::Klipper,
+            klipper: (motion.dynamics.flavor == Flavor::Klipper).then(klipper::Queue::new),
         }
+    }
+
+    // M204 S is the legacy form. T changes retraction in that form,
+    // but travel when paired with P. Klipper uses a single live acceleration
+    // and ignores a P or T word on its own (including Kobra's M204 P500).
+    fn acceleration_command(&mut self, words: std::str::SplitAsciiWhitespace<'_>) {
+        let parameter = |letter: char| {
+            words.clone().find_map(|word| {
+                word.strip_prefix(letter)?
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+            })
+        };
+        let s = parameter('S');
+        let t = parameter('T');
+        if self.klipper.is_some() {
+            let value = s.or_else(|| Some(parameter('P')?.min(t?)));
+            if let Some(v) = value.filter(|v| *v > 0.) {
+                self.acceleration[..2].fill(v);
+            }
+        } else if let Some(v) = s {
+            self.acceleration[..2].fill(v);
+            if let Some(retract) = t {
+                self.acceleration[2] = retract;
+            }
+        } else {
+            for (target, value) in
+                self.acceleration
+                    .iter_mut()
+                    .zip([parameter('P'), t, parameter('R')])
+            {
+                if let Some(v) = value {
+                    *target = v;
+                }
+            }
+        }
+    }
+
+    fn velocity_command(&mut self, words: std::str::SplitAsciiWhitespace<'_>) {
+        let Some(queue) = &mut self.klipper else {
+            return;
+        };
+        let (mut ratio, mut accel_to_decel) = (None, None);
+        for word in words {
+            let Some((key, value)) = word.split_once('=') else {
+                continue;
+            };
+            let Ok(v) = value.parse::<f64>() else {
+                continue;
+            };
+            if !v.is_finite() || v < 0. {
+                continue;
+            }
+            if key.eq_ignore_ascii_case("ACCEL") && v > 0. {
+                self.acceleration[..2].fill(v);
+            } else if key.eq_ignore_ascii_case("VELOCITY") && v > 0. {
+                self.limits.speed[..2].fill(v);
+            } else if key.eq_ignore_ascii_case("SQUARE_CORNER_VELOCITY") {
+                self.limits.jerk[..2].fill(v);
+            } else if key.eq_ignore_ascii_case("MINIMUM_CRUISE_RATIO") && v < 1. {
+                ratio = Some(v);
+            } else if key.eq_ignore_ascii_case("ACCEL_TO_DECEL") && v > 0. {
+                accel_to_decel = Some(v);
+            }
+        }
+        queue.configure(ratio, accel_to_decel);
     }
 
     fn line(&mut self, line: &str) {
         let Some(command) = line.split(';').next() else {
             return;
         };
+        // Orca's GCodeReader only splits on space or tab. In the Goofoo
+        // travel the non-breaking spaces are part of the command token.
+        // Collision checks still examine the coordinates conservatively.
         let mut words = command.split_ascii_whitespace();
         let Some(kind) = words.next() else { return };
         match kind {
@@ -165,6 +259,29 @@ impl Planner {
                     self.delays.push((self.layer, seconds));
                     self.stop = true;
                 }
+                return;
+            }
+            // Bambu reference files account for probing only in a
+            // measurement block. M623 cannot re-arm a counted probe.
+            "M622" if self.leveling == Leveling::Conditional => {
+                if words
+                    .find_map(|w| w.strip_prefix('J')?.parse::<f64>().ok())
+                    .is_some_and(|j| j.round() == 1.)
+                {
+                    self.leveling = Leveling::Enabled;
+                }
+                return;
+            }
+            "M623" if self.leveling == Leveling::Enabled => {
+                self.leveling = Leveling::Conditional;
+                return;
+            }
+            // Orca's GCodeProcessor charges a single synchronization for
+            // the entire mesh, even when firmware splits probing into steps.
+            "G29" if matches!(self.leveling, Leveling::Pending | Leveling::Enabled) => {
+                self.delays.push((self.layer, 260.));
+                self.stop = true;
+                self.leveling = Leveling::Counted;
                 return;
             }
             "G28" => {
@@ -182,12 +299,16 @@ impl Planner {
                 self.line(if home == "G1" { "G1 X0 Y0 Z0" } else { &home });
                 return;
             }
+            "G90" | "G91" => {
+                self.relative_xyz = kind == "G91";
+                return;
+            }
             "M82" => {
-                self.relative = false;
+                self.relative_e = false;
                 return;
             }
             "M83" => {
-                self.relative = true;
+                self.relative_e = true;
                 return;
             }
             "M0" | "M25" | "M400" | "M600" | "M601" | "PAUSE" | "M226" | "M2000" | "M10710"
@@ -209,27 +330,18 @@ impl Planner {
                 self.stop = true;
                 return;
             }
-            "G0" | "G1" | "G2" | "G3" | "G92" | "M201" | "M203" | "M204" | "M205" | "M566"
-            | "SET_VELOCITY_LIMIT" => {}
+            "M204" => return self.acceleration_command(words),
+            "G0" | "G1" | "G2" | "G3" | "G92" | "M201" | "M203" | "M205" | "M566" => {}
+            _ if kind.eq_ignore_ascii_case("SET_VELOCITY_LIMIT") => {
+                return self.velocity_command(words);
+            }
             _ => return,
         }
         let from = self.position;
         let mut center = [0.; 2];
+        let mut signed_radius = None;
+        let previous_feed = self.feed;
         for word in words {
-            if kind == "SET_VELOCITY_LIMIT" {
-                if let Some((key, value)) = word.split_once('=')
-                    && let Ok(v) = value.parse::<f64>()
-                    && v.is_finite()
-                    && v > 0.
-                {
-                    match key {
-                        "ACCEL" => self.acceleration.fill(v),
-                        "SQUARE_CORNER_VELOCITY" => self.limits.jerk[..2].fill(v),
-                        _ => (),
-                    }
-                }
-                continue;
-            }
             let Some(name) = word.as_bytes().first() else {
                 continue;
             };
@@ -240,27 +352,21 @@ impl Planner {
             else {
                 continue;
             };
-            if kind == "M204" {
-                match name {
-                    b'S' => self.acceleration[..2].fill(value),
-                    b'P' => self.acceleration[0] = value,
-                    b'T' => self.acceleration[1] = value,
-                    b'R' => self.acceleration[2] = value,
-                    _ => (),
-                }
-                continue;
-            }
-            if kind == "M205" && *name == b'J' {
-                self.deviation = value;
-                continue;
-            }
             let axis = match name {
-                b'X' => 0,
+                b'X' | b'x' => 0,
                 b'Y' => 1,
                 b'Z' => 2,
                 b'E' => 3,
+                b'R' if matches!(kind, "G2" | "G3") => {
+                    signed_radius = Some(value);
+                    continue;
+                }
                 b'I' => {
                     center[0] = value;
+                    continue;
+                }
+                b'J' if kind == "M205" => {
+                    self.deviation = value;
                     continue;
                 }
                 b'J' => {
@@ -278,7 +384,11 @@ impl Planner {
                 "M203" => self.limits.speed[axis] = value / if self.rrf { 60. } else { 1. },
                 "M205" => self.limits.jerk[axis] = value,
                 "M566" => self.limits.jerk[axis] = value / 60.,
-                _ if axis == 3 && self.relative && kind != "G92" => self.position[axis] += value,
+                // GCodeProcessor applies G91 to all axes. M83 can also
+                // keep E relative when G90 restores absolute XYZ.
+                _ if kind != "G92" && (self.relative_xyz || (axis == 3 && self.relative_e)) => {
+                    self.position[axis] += value
+                }
                 _ => self.position[axis] = value,
             }
         }
@@ -287,9 +397,23 @@ impl Planner {
         }
         let delta: [f64; 4] = std::array::from_fn(|i| self.position[i] - from[i]);
         let [x, y, z, e] = delta;
+        let mut radius_length = None;
+        if let Some(r) = signed_radius {
+            let Some(curve) = super::RadiusArc::new([x, y], r, kind == "G3") else {
+                // Invalid reference commands must not advance the start
+                // point or the modal feed for the following movement.
+                self.position = from;
+                self.feed = previous_feed;
+                return;
+            };
+            center = curve.center;
+            radius_length = Some((curve.sweep * r).abs());
+        }
         let radius = center[0].hypot(center[1]);
         let arc = matches!(kind, "G2" | "G3") && radius > 1e-8;
-        let xy = if arc {
+        let xy = if let Some(length) = radius_length {
+            length
+        } else if arc {
             let start = (-center[1]).atan2(-center[0]);
             let end = (y - center[1]).atan2(x - center[0]);
             let angle = if kind == "G2" {
@@ -316,7 +440,12 @@ impl Planner {
         let travel = e == 0.;
         let index = if pure_e { 2 } else { usize::from(travel) };
         let mut feed = self.feed.max(self.minimum[usize::from(travel)]);
-        let mut acceleration = self.acceleration[index];
+        let mut acceleration =
+            if self.klipper.is_some() && pure_e && self.limits.acceleration[3] > 0. {
+                self.limits.acceleration[3]
+            } else {
+                self.acceleration[index]
+            };
         if acceleration <= 0. {
             acceleration = 1500.
         }
@@ -335,14 +464,21 @@ impl Planner {
         let previous_xy = self.last[0].hypot(self.last[1]);
         if arc {
             feed = cap(feed, (self.acceleration[0] * radius).sqrt());
-        } else if !self.klipper && xy > 0. && previous_xy > 0. {
+        } else if self.klipper.is_none() && xy > 0. && previous_xy > 0. {
             let change =
                 (x / xy - self.last[0] / previous_xy).hypot(y / xy - self.last[1] / previous_xy);
             if change > 0.00001 && change < 0.5 {
                 feed = cap(feed, (self.acceleration[0] * xy / change).sqrt());
             }
         }
+        // Klipper sets a path speed, not independent X and Y limits.
+        if self.klipper.is_some() && !pure_e {
+            feed = cap(feed, self.limits.speed[0]);
+        }
         for (i, &fraction) in entry.iter().enumerate() {
+            if self.klipper.is_some() && (i < 2 || (i == 3 && e > 0. && xy > 0.)) {
+                continue;
+            }
             let factor = if arc && i < 2 {
                 xy / length
             } else {
@@ -353,30 +489,46 @@ impl Planner {
                 acceleration = cap(acceleration, self.limits.acceleration[i] / factor);
             }
         }
-        let mut junction = if self.stop {
-            0.
-        } else {
-            self.blocks.last().map_or(0., |b| b.feed.min(feed))
+        let mut block = Block {
+            layer: self.layer,
+            length,
+            feed,
+            acceleration,
+            entry: if self.stop {
+                0.
+            } else {
+                self.blocks.last().map_or(0., |b| b.feed.min(feed))
+            },
         };
-        if junction > 0. && self.deviation > 0. {
-            junction = junction.min(self.corner_limit(entry, length, acceleration));
+        if let Some(queue) = &mut self.klipper {
+            let live = if self.acceleration[0] > 0. {
+                self.acceleration[0]
+            } else {
+                1500.
+            };
+            queue.append(
+                &mut block,
+                self.blocks.last(),
+                self.last,
+                entry,
+                live,
+                self.limits.jerk[0],
+            );
+        } else if block.entry > 0. && self.deviation > 0. {
+            block.entry = block
+                .entry
+                .min(self.corner_limit(entry, length, acceleration));
         } else {
             for (i, &component) in entry.iter().enumerate() {
                 let change = (component - self.last[i]).abs();
                 if change > 1e-9 {
-                    junction = cap(junction, self.limits.jerk[i] / change);
+                    block.entry = cap(block.entry, self.limits.jerk[i] / change);
                 }
             }
         }
         self.stop = false;
         self.last = exit;
-        self.blocks.push(Block {
-            layer: self.layer,
-            length,
-            feed,
-            acceleration,
-            entry: junction,
-        });
+        self.blocks.push(block);
     }
 
     // Marlin 2 uses XYZE unit vectors and limits acceleration in the
@@ -421,50 +573,50 @@ impl Planner {
         for (layer, seconds) in self.delays {
             durations[layer] += seconds;
         }
-        let mut next = 0.;
-        for b in self.blocks.iter_mut().rev() {
-            b.entry = b.entry.min(b.reachable(next));
-            next = b.entry;
-        }
-        let mut reachable = 0.;
-        for b in &mut self.blocks {
-            b.entry = b.entry.min(reachable);
-            reachable = b.reachable(b.entry);
+        if let Some(queue) = self.klipper {
+            queue.plan(&mut self.blocks);
+        } else {
+            let mut next = 0.;
+            for b in self.blocks.iter_mut().rev() {
+                b.entry = b.entry.min(b.reachable(next));
+                next = b.entry;
+            }
+            let mut reachable = 0.;
+            for b in &mut self.blocks {
+                b.entry = b.entry.min(reachable);
+                reachable = b.reachable(b.entry);
+            }
         }
         for (i, b) in self.blocks.iter().enumerate() {
             let exit = self.blocks.get(i + 1).map_or(0., |n| n.entry);
-            let duration = b.duration(exit);
+            let duration = b.duration(exit.min(b.feed));
             durations[b.layer] += duration;
             record(i, duration);
         }
     }
 }
 
-pub(super) fn estimate(job: &Job, code: &str) -> Estimate {
-    sequence(std::slice::from_ref(job), code)
-}
-
-pub(super) fn sequence(jobs: &[Job], code: &str) -> Estimate {
+pub(super) fn sequence(jobs: &[Job], code: &str, starts: &[usize]) -> Estimate {
     let job = &jobs[0];
     let mut p = Planner::new(&job.motion);
-    let mut layers = vec![0.; jobs.iter().map(|j| j.layers.len()).sum()];
+    let mut layers = vec![0.; starts.len()];
     // Keep motion samples only while building M73. The cached estimate
     // needs just the lines where the percent or minute changes.
     let enabled = job.motion.export.progress == Some(true);
     let mut samples = Vec::new();
     let mut first = 0;
     let mut wait = 0.;
-    for (index, line) in code.lines().enumerate() {
-        if let Some(layer) = line
-            .strip_prefix(";LAYER:")
-            .and_then(|s| s.parse::<usize>().ok())
-            && layer < layers.len()
-        {
-            p.layer = layer;
-            if layer == 0 {
+    let mut offset = 0;
+    let mut next_layer = 0;
+    for (index, line) in code.split_inclusive('\n').enumerate() {
+        if starts.get(next_layer) == Some(&offset) {
+            if next_layer == 0 {
                 first = index;
             }
+            p.layer = next_layer;
+            next_layer += 1;
         }
+        offset += line.len();
         let count = p.blocks.len();
         let delays = p.delays.len();
         p.line(line);
@@ -535,6 +687,68 @@ mod tests {
             seconds("M83\nG1 E5 F600\nG1 E5")
         );
     }
+    #[test]
+    fn helical_move_uses_full_turn_and_vertical_travel() {
+        let expected = std::f64::consts::TAU.hypot(3.) / 10. + 0.01;
+        for code in ["G2 I1 J0 Z3 F600", "G3 Z3 I0 J1 P1 F600"] {
+            let measured = seconds(&format!("M204 T1000\n{code}"));
+            assert!(
+                (measured - expected).abs() < 1e-7,
+                "{measured} vs {expected}"
+            );
+        }
+    }
+    #[test]
+    fn signed_radius_and_center_forms_have_identical_timing() {
+        // Chord (6,8), radius 6.25, center offset (0,6.25) or (6,1.75).
+        for (command, r, ij) in [
+            ("G3", 6.25, "I0 J6.25"),
+            ("G2", 6.25, "I6 J1.75"),
+            ("G3", -6.25, "I6 J1.75"),
+            ("G2", -6.25, "I0 J6.25"),
+        ] {
+            for mode in ["G90", "G91"] {
+                let timed = |spec: &str| {
+                    seconds(&format!(
+                        "G1 X20 Y7 F900\n{mode}\n{command} X{} Y{} Z0.2 {spec} E1 F600\nG1 X33 Y20 E2",
+                        if mode == "G90" { 26 } else { 6 },
+                        if mode == "G90" { 15 } else { 8 }
+                    ))
+                };
+                assert!((timed(&format!("R{r}")) - timed(ij)).abs() < 1e-8);
+            }
+        }
+        let length = |r: &str| seconds(&format!("G3 X10 R{r} F600"));
+        assert!(length("-10") > length("5") && length("5") > length("10"));
+        assert_eq!(
+            seconds("G1 X1 F600\nG2 X12 R5 F60\nG1 X11"),
+            seconds("G1 X1 F600\nG1 X11")
+        );
+    }
+
+    #[test]
+    fn relative_parking_preserves_the_local_extruder_mode() {
+        for mode in ["M82", "M83"] {
+            let start = format!("{mode}\nG1 X40 Y20 Z5 E4 F600");
+            let last = if mode == "M82" { "E1" } else { "E-1" };
+            let relative = format!("{start}\nG91\nG1 E-2\nG1 X2 Y-2 Z3\nG90\nG1 X5 Y10 {last}");
+            let absolute = format!("{start}\nM82\nG1 E2\nG1 X42 Y18 Z8\nG1 X5 Y10 E1");
+            assert_eq!(seconds(&relative), seconds(&absolute));
+        }
+        assert_eq!(
+            seconds("G91\nG1 Z5 F600\nG92 Z1\nG90\nG1 Z6"),
+            seconds("G1 Z10 F600")
+        );
+    }
+
+    #[test]
+    fn non_breaking_spaces_do_not_separate_motion_words_in_the_time_reader() {
+        let travel = "G1\u{a0}X2\u{a0}Y10\u{a0}F3000";
+        let line = "G1 Y140 E10 F1500";
+        assert_eq!(seconds(&format!("{travel}\n{line}")), seconds(line));
+        assert_ne!(seconds("G1 X2 Y10 F3000\nG1 Y140 E10 F1500"), seconds(line));
+    }
+
     #[test]
     fn homing_axis_deviation_and_wait() {
         assert_eq!(

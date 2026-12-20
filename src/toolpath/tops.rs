@@ -124,26 +124,38 @@ impl Band {
             } else {
                 let plan = walls::plan(
                     &rest,
-                    inner,
-                    inner - correction,
+                    None,
+                    walls::Spacing {
+                        width: inner,
+                        wall: inner - correction,
+                        solid: s.plan.2.unwrap_or(s.plan.0) - correction,
+                    },
                     (s.walls.len() - 1) as u8,
                     inside,
+                    None,
+                    s.hollow,
                 )?;
                 walls.extend(plan.walls);
                 (top.union(&plan.fill), plan.gaps)
             }
         };
         Ok(Some(Self {
+            shells: self.shells.clone(),
+            local_insert: self.local_insert.clone(),
             extra_solid: self.extra_solid,
             index: self.index,
             top: self.top,
             thickness: self.thickness,
             section: Rc::new(Section {
                 physical: s.physical.clone(),
+                hollow: s.hollow,
+                closing_radius: s.closing_radius,
                 plan: s.plan,
                 rings: Vec::new(),
                 spans: Vec::new(),
                 ledge: true,
+                frame_layout: walls::frame::Layout::Separate,
+                fill_bores: Default::default(),
                 nominal_tangent: None,
                 paired: Default::default(),
                 junction: None,
@@ -152,6 +164,10 @@ impl Band {
                 layout: super::islands::Layout::new(&s.material),
                 guide: Default::default(),
                 sparse_area: Default::default(),
+                clipped_face: Default::default(),
+                raster_fill: None,
+                split_taper: false,
+                clipped_forks: Vec::new(),
                 sparse_contours: Default::default(),
                 pitch: s.pitch,
                 overlap_pitch: s.overlap_pitch,
@@ -283,6 +299,7 @@ impl Band {
         surface: Surface,
         nominal: f64,
         process: super::Process,
+        scope: Option<&Region>,
     ) -> Region {
         let section = &self.section;
         let opts = section.options;
@@ -315,7 +332,11 @@ impl Band {
         }
         if surface.top_expansion > 0. {
             let mut grown = Vec::new();
-            for island in &section.material {
+            // Clip before closing the holes of a top face. The edge
+            // of a boss cut by a modifier is an outer edge of that
+            // region, even if it is a hole on the original top face.
+            let islands = scope.unwrap_or(&section.material);
+            for island in islands {
                 let allowed = inset(&MultiPolygon(vec![island.clone()]), band);
                 let mut seed = allowed.difference(above.outline());
                 if let Some(below) = below {
@@ -445,6 +466,8 @@ mod tests {
             ..WallSettings::default()
         };
         Band {
+            shells: None,
+            local_insert: None,
             extra_solid: false,
             index: i,
             top: (i + 1) as f64 * 0.2,
@@ -502,6 +525,7 @@ mod tests {
             surface,
             0.4,
             super::super::Process::default(),
+            None,
         );
         assert!(!top.0.is_empty());
         assert!(

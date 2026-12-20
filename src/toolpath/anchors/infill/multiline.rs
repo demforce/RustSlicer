@@ -300,6 +300,10 @@ impl Groups {
         self.links.extend(other.links);
     }
 
+    pub(in crate::toolpath) fn emit_anchors(self, paths: &mut Paths) -> Result<(), String> {
+        paths.emit_rows(&self.hits, &self.links, Role::Sparse, &self.paths)
+    }
+
     pub(in crate::toolpath) fn emit(
         self,
         paths: &mut Paths,
@@ -320,9 +324,38 @@ impl Groups {
             &mut self.links,
             self.max_gap,
             &self.paths,
+            None,
         )?;
         paths.emit_rows(&self.hits, &self.links, role, &self.paths)
     }
+}
+
+// A grouped outline may run exactly along the inset at a modifier
+// boundary. Orca's open-path intersection drops coincident edges. Match
+// both offsets on the section grid without eroding the clipping region.
+fn clip_interior(mask: &Polygon, outlines: &MultiLineString) -> MultiLineString {
+    use i_overlay::{core::fill_rule::FillRule, float::clip::FloatClip, string::clip::ClipRule};
+    let snap = |line: &LineString| -> Vec<Point2> {
+        line.coords()
+            .map(|p| [p.x, p.y].map(|v| (v * 1e6).round() / 1e6))
+            .collect()
+    };
+    let paths = outlines.iter().map(snap).collect::<Vec<_>>();
+    let rings = std::iter::once(mask.exterior())
+        .chain(mask.interiors())
+        .map(snap)
+        .collect::<Vec<_>>();
+    let rule = ClipRule {
+        invert: false,
+        boundary_included: false,
+    };
+    MultiLineString(
+        paths
+            .clip_by(&rings, FillRule::EvenOdd, rule)
+            .into_iter()
+            .map(LineString::from)
+            .collect(),
+    )
 }
 
 impl Paths {
@@ -331,6 +364,7 @@ impl Paths {
         region: &Region,
         bands: &Bands,
         layer: &crate::toolpath::Band,
+        partitioned: bool,
     ) -> Result<(), String> {
         let contours = layer.sparse_contours(region, bands.bead, self.surface.overlap);
         for (source, contour) in region.iter().zip(contours.iter()) {
@@ -365,7 +399,11 @@ impl Paths {
                 &inner.0
             };
             for mask in masks {
-                let mut strokes = mask.clip(&outlines, false);
+                let mut strokes = if bands.count > 1 && partitioned {
+                    clip_interior(mask, &outlines)
+                } else {
+                    mask.clip(&outlines, false)
+                };
                 if bands.pattern.lateral() {
                     // Inclined families can coincide near a junction. Keep
                     // one copy, comparing centers after clipping at holes.
@@ -521,7 +559,10 @@ impl Paths {
             anchor,
             bead,
             Some(copies),
-            copies.scan_order,
+            super::ReturnOrder {
+                clip_order: copies.scan_order,
+                grid: None,
+            },
         );
         // Cross Hatch copies are already on a nanometer grid. An
         // allowance here can turn separated ends into a double-width join.

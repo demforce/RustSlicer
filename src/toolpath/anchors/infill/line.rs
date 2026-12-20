@@ -11,6 +11,7 @@ impl Paths {
         angle: f64,
         spacing: f64,
         bead: f64,
+        stitch: bool,
     ) -> Result<(), String> {
         let (s, c) = angle.to_radians().sin_cos();
         // X runs across the rows, Y advances along each stroke.
@@ -83,6 +84,7 @@ impl Paths {
                     x,
                     spacing,
                     bead,
+                    stitch,
                 )?;
             }
         }
@@ -100,6 +102,7 @@ impl Paths {
         x: Coord,
         spacing: f64,
         bead: f64,
+        stitch: bool,
     ) -> Result<(), String> {
         use super::{Hit, INTERIOR, Link, Role, close_gaps, root};
         use geo::{Contains, Line};
@@ -160,7 +163,16 @@ impl Paths {
                 links[j].to = Some(i);
             }
         }
-        close_gaps(source, &hits, &mut links, super::stitch_limit(bead), &[])?;
+        if stitch {
+            close_gaps(
+                source,
+                &hits,
+                &mut links,
+                super::stitch_limit(bead),
+                &[],
+                None,
+            )?;
+        }
         self.emit_chains(&hits, &links, Role::Sparse)
     }
 }

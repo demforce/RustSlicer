@@ -11,6 +11,8 @@ mod commands;
 mod cooling;
 mod equalize;
 mod fan;
+mod fixed;
+use fixed::fixed;
 mod labels;
 mod layer_change;
 pub(super) use labels::Labels;
@@ -19,6 +21,7 @@ pub(super) use layer_change::lifecycle::Program;
 mod pressure;
 mod temperature;
 pub use arcs::ArcFitting;
+pub(crate) use arcs::RadiusArc;
 
 use super::{Job, Move, Role, bead_pitch};
 use crate::{medial::length, profile::Motion, travel::Lift};
@@ -71,6 +74,29 @@ impl Gcode {
         }
     }
 
+    fn preamble(self, code: &mut String, after_priming: bool) {
+        let absolute = ("G90", "absolute positioning");
+        let units = ("G21", "millimetres");
+        let commands = if after_priming {
+            [absolute, units]
+        } else {
+            [units, absolute]
+        };
+        for (command, label) in commands {
+            code.push_str(command);
+            self.finish(code, label);
+        }
+        if self.relative {
+            code.push_str("M83");
+            self.finish(code, "relative extrusion");
+        } else {
+            code.push_str("M82");
+            self.finish(code, "absolute extrusion");
+            code.push_str("G92 E0");
+            self.finish(code, "reset extrusion");
+        }
+    }
+
     fn finish(self, code: &mut String, comment: &str) {
         if self.comments {
             code.push_str(" ; ");
@@ -90,14 +116,16 @@ struct Cursor {
 impl Cursor {
     fn machine(&self, code: &mut String, d: usize) {
         let [x, y, z] = self.frame.as_ref().unwrap().to_machine(self.point);
-        write!(code, "G1 X{x:.d$} Y{y:.d$} Z{z:.d$}").unwrap();
+        fixed(code, "G1 X", x, d);
+        fixed(code, " Y", y, d);
+        fixed(code, " Z", z, d);
     }
     fn z(&mut self, code: &mut String, z: f64, d: usize) {
         if self.frame.is_some() {
             self.point[2] = z;
             self.machine(code, d);
         } else {
-            write!(code, "G1 Z{z:.d$}").unwrap();
+            fixed(code, "G1 Z", z, d);
         }
     }
     fn xy(&mut self, code: &mut String, [x, y]: [f64; 2], d: usize, height: Option<(f64, usize)>) {
@@ -105,9 +133,10 @@ impl Cursor {
             self.point = [x, y, height.map_or(self.point[2], |h| h.0)];
             self.machine(code, d);
         } else {
-            write!(code, "G1 X{x:.d$} Y{y:.d$}").unwrap();
+            fixed(code, "G1 X", x, d);
+            fixed(code, " Y", y, d);
             if let Some((z, zd)) = height {
-                write!(code, " Z{z:.zd$}").unwrap();
+                fixed(code, " Z", z, zd);
             }
         }
     }
@@ -166,7 +195,8 @@ impl Extruder {
             } else {
                 cfg.speed
             };
-            write!(code, "G1 E{value:.digits$} F{:.3}", 60. * speed).unwrap();
+            fixed(code, "G1 E", value, digits);
+            fixed(code, " F", 60. * speed, 3);
         }
         options.finish(code, if restart { "unretract" } else { "retract" });
     }
@@ -184,19 +214,13 @@ impl Extruder {
         motion: &Motion,
         digits: usize,
         wipe: &[Move],
-        last_speed: f64,
+        speed: f64,
     ) {
         let cfg = motion.retraction;
         let options = motion.gcode;
         if wipe.is_empty() {
             self.feed(code, motion, digits, -cfg.length, false);
         } else {
-            let speed = if cfg.wipe.role_speed {
-                last_speed
-            } else {
-                cfg.wipe.speed.resolve(motion.travel)
-            }
-            .max(10.);
             let total: f64 = wipe.iter().map(|m| length(m.from, m.to)).sum();
             let [before, during, after] = cfg.wipe.split(cfg.length, cfg.speed * total / speed);
             self.feed(code, motion, digits, -before, false);
@@ -208,7 +232,7 @@ impl Extruder {
                 if during > 1e-12 {
                     let delta = -during * (length(m.from, m.to) / total);
                     let value = self.emit(delta, options.relative, digits);
-                    write!(code, " E{value:.digits$}").unwrap();
+                    fixed(code, " E", value, digits);
                 }
                 options.finish(code, "wipe and retract");
             }
@@ -241,7 +265,7 @@ impl Approach {
             Lift::None => (),
             Lift::Normal => {
                 cursor.z(code, z, zd);
-                write!(code, " F{vertical:.3}").unwrap();
+                fixed(code, " F", vertical, 3);
                 options.finish(code, "normal lift Z");
             }
             Lift::Slope { apex: [a, b] } => {
@@ -300,12 +324,12 @@ impl Approach {
                 xy,
                 (i == 0 && matches!(lift, Lift::Slope { .. })).then_some((z, zd)),
             );
-            write!(code, " F{travel:.3}").unwrap();
+            fixed(code, " F", travel, 3);
             options.finish(code, "Travel");
         }
         if lift != Lift::None {
             cursor.z(code, self.top, zd);
-            write!(code, " F{vertical:.3}").unwrap();
+            fixed(code, " F", vertical, 3);
             options.finish(code, "restore layer Z");
         }
     }
@@ -313,7 +337,7 @@ impl Approach {
 
 impl Job {
     pub(super) fn check_auto_speed(&self) -> Result<(), String> {
-        if self.motion.surface.bridge.speed.value == 0. {
+        if self.deposition.auto_bridge() {
             for (i, layer) in self.layers.iter().enumerate() {
                 for m in layer
                     .moves
@@ -333,9 +357,55 @@ impl Job {
         Ok(())
     }
 
+    // Orca revisits perimeter regions after ordinary infill, even if
+    // there are no deferred walls. Ironing runs after that final pass.
+    fn final_wipe_region<'a>(&self, moves: &'a [Move]) -> Option<&'a Move> {
+        let last = moves.last()?;
+        if self.deposition.has_volumes() && (last.role == Role::Sparse || last.role.is_solid()) {
+            return moves
+                .iter()
+                .rev()
+                .find(|m| {
+                    matches!(
+                        m.role,
+                        Role::InnerWall | Role::OuterWall | Role::Overhang | Role::Gap
+                    )
+                })
+                .or(Some(last));
+        }
+        Some(last)
+    }
+
+    // Same-layer travel uses the destination region. Layer-change
+    // and terminal pulls still belong to the outgoing layer.
+    fn wipe_speed(&self, layer: usize, start: usize, end: usize, last_speed: f64) -> f64 {
+        let moves = &self.layers[layer].moves;
+        let owner = if start == 0 && layer > 0 && self.motion.retraction.layer_change {
+            self.final_wipe_region(&self.layers[layer - 1].moves)
+                .map(|m| (layer - 1, m))
+        } else {
+            moves
+                .get(end)
+                .or_else(|| self.final_wipe_region(&moves[..start]))
+                .map(|m| (layer, m))
+        };
+        let wipe = owner.map_or(self.motion.retraction.wipe, |(i, m)| {
+            self.deposition.get(i, m).wipe
+        });
+        if wipe.role_speed {
+            last_speed
+        } else {
+            wipe.speed.resolve(self.motion.travel)
+        }
+        .max(10.)
+    }
+
     fn corrected(&self, m: &Move, layer: usize, len: f64, nominal: f64) -> f64 {
-        let small = &self.motion.small_area;
-        if small.applies(&self.motion.surface, m.role, layer == 0) {
+        let local = self.deposition.get(layer, m);
+        let small = &local.small_area;
+        // The small-area compensator is constructed at job startup only
+        // when enabled globally. A region can then suspend compensation.
+        if self.motion.small_area.enabled && small.applies(&local.surface, m.role, layer == 0) {
             nominal * small.model.factor(len)
         } else {
             nominal
@@ -344,8 +414,11 @@ impl Job {
 
     fn bead(&self, i: usize, m: &Move) -> (f64, f64, f64) {
         let l = &self.layers[i];
+        let local = self.deposition.get(i, m);
         let height = if m.role == Role::Ironing {
-            self.motion.surface.ironing_height(l.thickness, self.nozzle)
+            // Model ironing deposits a fraction of the configured layer
+            // height even on adaptive or locally thinner layers.
+            local.surface.ironing_height(self.model_height, self.nozzle)
         } else if m.role == Role::SupportIroning {
             let layer_height = if i < self.motion.support.raft_layers as usize {
                 self.model_height
@@ -354,30 +427,29 @@ impl Job {
             };
             layer_height * self.motion.support.iron_flow * 0.01
         } else {
-            self.motion.surface.bead_height(
-                m.role,
-                m.width,
-                l.thickness + f64::from(m.extra_height),
-            )
+            local
+                .surface
+                .bead_height(m.role, m.width, l.thickness + f64::from(m.extra_height))
         };
         let factor = m.spiral.map_or_else(
             || {
                 m.scarf
-                    .map_or(1., |slope| self.scarf.flow * f64::from(slope.flow))
+                    .map_or(1., |slope| local.scarf.flow * f64::from(slope.flow))
             },
             |r| f64::from(r.flow),
         );
         let (flow, speed) = self.motion.rate(
+            local,
             m,
             i,
             height,
             factor
                 * if m.role == Role::Ironing {
-                    self.motion.surface.spacing * l.thickness
+                    local.surface.spacing * self.model_height
                 } else {
                     bead_pitch(m.width, height) * height
                 },
-            m.scarf.map(|_| self.scarf.speed),
+            m.scarf.map(|_| local.scarf.speed),
         );
         // Orca determines the speed from the nominal bead, then scales
         // extrusion by the relative bead height at the segment endpoint.
@@ -467,7 +539,11 @@ impl Job {
             frame: None,
             inline: false,
             layers: self.physical_layers,
-            z: self.layers[index].z,
+            z: self
+                .script_z
+                .get(index)
+                .copied()
+                .unwrap_or(self.layers[index].z),
             load: self.layer_load(index),
             motion: &self.motion,
             nozzle: self.nozzle,
@@ -541,23 +617,26 @@ impl Job {
     }
 
     pub fn estimate(&self) -> &Estimate {
-        self.estimate
-            .get_or_init(|| estimate::estimate(self, &self.simulation_body()))
+        self.estimate.get_or_init(|| {
+            let jobs = std::slice::from_ref(self);
+            let (code, starts) = self.indexed_body(jobs);
+            estimate::sequence(jobs, &code, &starts)
+        })
     }
     pub fn simulation_gcode(&self) -> String {
         self.export_sequence(std::slice::from_ref(self))
     }
 
     pub(super) fn export_sequence(&self, jobs: &[Job]) -> String {
-        let mut code = self.sequence_body(jobs);
+        let (mut code, starts) = self.indexed_body(jobs);
         let export = &self.motion.export;
         if export.progress == Some(true) || export.stats {
             let plate;
             let estimate = if jobs.len() == 1 {
                 self.estimate
-                    .get_or_init(|| estimate::estimate(self, &code))
+                    .get_or_init(|| estimate::sequence(jobs, &code, &starts))
             } else {
-                plate = estimate::sequence(jobs, &code);
+                plate = estimate::sequence(jobs, &code, &starts);
                 &plate
             };
             if export.progress == Some(true) {
@@ -596,6 +675,13 @@ impl Job {
     }
 
     pub(super) fn sequence_body(&self, jobs: &[Job]) -> String {
+        self.indexed_body(jobs).0
+    }
+
+    // Vendor scripts may emit their own ;LAYER: comments. Record the
+    // actual headers while writing, before thumbnails and line numbering.
+    fn indexed_body(&self, jobs: &[Job]) -> (String, Vec<usize>) {
+        let mut starts = Vec::new();
         let mut deposited = 0.;
         let mut options = self.motion.gcode;
         let mut rates = equalize::Planner::default();
@@ -656,18 +742,8 @@ impl Job {
                 code.push_str("; bed_mesh_unavailable = empty intersection\n");
             }
         }
-        code.push_str("G21");
-        options.finish(&mut code, "millimetres");
-        code.push_str("G90");
-        options.finish(&mut code, "absolute positioning");
-        if options.relative {
-            code.push_str("M83");
-            options.finish(&mut code, "relative extrusion");
-        } else {
-            code.push_str("M82");
-            options.finish(&mut code, "absolute extrusion");
-            code.push_str("G92 E0");
-            options.finish(&mut code, "reset extrusion");
+        if !self.program.priming {
+            options.preamble(&mut code, false);
         }
         let mut commands = commands::Commands::new(&self.motion.dynamics, options);
         commands.header(&mut code);
@@ -682,12 +758,18 @@ impl Job {
         code.push_str(&self.program.filament);
         heaters.wait_bambu(&mut code);
         fans.start_filter(&mut code);
+        // As in GCodeWriter::preamble, prime with the script's own E mode,
+        // then establish fresh coordinates for the generated layers.
+        if self.program.priming {
+            options.preamble(&mut code, true);
+        }
         let pressure = &self.motion.pressure;
         let mut extruder = Extruder::default();
         extruder.cursor.frame = self.frame;
         let (zd, _) = options.digits(Role::Travel);
         let mut last_speed = 0.;
         let mut terminal = &[][..];
+        let mut terminal_speed = 0.;
         let mut end_object = "";
         let mut previous_role = None;
         let bbl = self.motion.details.bambu();
@@ -713,7 +795,7 @@ impl Job {
             if i == 0 && global > 0 {
                 let digits = options.digits(Role::Travel).1;
                 if job.motion.retraction.enabled() {
-                    extruder.retract(&mut code, &job.motion, digits, terminal, last_speed);
+                    extruder.retract(&mut code, &job.motion, digits, terminal, terminal_speed);
                 }
                 terminal = &[];
                 code.push_str(end_object);
@@ -747,6 +829,7 @@ impl Job {
             let mut last_width = 0.;
             let mut last_height = 0.;
             let top = l.z + options.z_offset;
+            starts.push(code.len());
             writeln!(code, ";LAYER:{global}").unwrap();
             // The firmware block stays open until the next layer header.
             // Close the final one after the terminal retract.
@@ -828,6 +911,7 @@ impl Job {
                     step.split_at(step.iter().take_while(|m| m.role == Role::Wipe).count());
                 if step.is_empty() && end == l.moves.len() {
                     terminal = wipe;
+                    terminal_speed = job.wipe_speed(i, j, end, last_speed);
                     continue;
                 }
                 let mut start = None;
@@ -867,28 +951,41 @@ impl Job {
                     // Leave a lowered edge vertically before moving in XY.
                     if current_z < top - 1e-7 {
                         extruder.cursor.z(&mut code, top, zd);
-                        write!(code, " F{:.3}", vertical * 60.).unwrap();
+                        fixed(&mut code, " F", vertical * 60., 3);
                         options.finish(&mut code, "leave Z contour");
                         current_z = top;
                     }
                     approach.top = current_z;
                 }
                 if pull.is_some() {
-                    extruder.retract(&mut code, &job.motion, e, wipe, last_speed);
+                    extruder.retract(
+                        &mut code,
+                        &job.motion,
+                        e,
+                        wipe,
+                        job.wipe_speed(i, j, end, last_speed),
+                    );
                 }
                 if let Some(labels) = start {
                     code.push_str(&labels.start);
                 }
-                // With one direct leg and a common XYZ feed, approach the
-                // next layer diagonally. Keep separate Z moves for lifts,
-                // speed-limited Z, detours and ramped extrusion.
+                // A retraction without a hop still permits one direct XYZ
+                // approach. Respect the Z feed component on short travels
+                // and leave detours, wipes and ramped starts separate.
                 if j == 0
                     && i > 0
                     && step.len() == 1
                     && m.role == Role::Travel
-                    && pull.is_none()
-                    && vertical == travel
+                    && wipe.is_empty()
+                    && pull.is_none_or(|p| p.lift == Lift::None)
                     && job.motion.bed.collisions().is_empty()
+                    && !job.motion.surface.contour.enabled
+                    && (vertical == travel
+                        || (job.frame.is_none() && {
+                            let rise = l.z - job.layers[i - 1].z;
+                            rise > 0.
+                                && rise * travel <= vertical * length(m.from, m.to).hypot(rise)
+                        }))
                     && !job.motion.vase.enabled
                     && l.moves.get(end).is_some_and(|next| next.scarf.is_none())
                 {
@@ -896,8 +993,11 @@ impl Job {
                     extruder
                         .cursor
                         .xy(&mut code, [x, y], xy, Some((current_z, zd)));
-                    write!(code, " F{:.3}", travel * 60.).unwrap();
+                    fixed(&mut code, " F", travel * 60., 3);
                     options.finish(&mut code, "change layer");
+                    if pull.is_some() {
+                        extruder.restart(&mut code, &job.motion, e);
+                    }
                     continue;
                 }
                 if j == 0 && global == 0 && self.frame.is_some() && m.role.travel() {
@@ -905,7 +1005,7 @@ impl Job {
                     extruder.cursor.point[2] = current_z;
                 } else if j == 0 {
                     extruder.cursor.z(&mut code, current_z, zd);
-                    write!(code, " F{:.3}", vertical * 60.).unwrap();
+                    fixed(&mut code, " F", vertical * 60., 3);
                     options.finish(&mut code, "change layer");
                 }
                 if m.role.travel() || pull.is_some() {
@@ -936,14 +1036,23 @@ impl Job {
                             &job.motion,
                             end,
                             next.role,
-                            job.motion.rate(next, i, l.thickness, area, None).1,
+                            job.motion
+                                .rate(
+                                    job.deposition.get(i, next),
+                                    next,
+                                    i,
+                                    l.thickness,
+                                    area,
+                                    None,
+                                )
+                                .1,
                         )
                     } else {
                         last_speed
                     };
                     let [x, y] = options.machine_xy(m.to);
                     extruder.cursor.xy(&mut code, [x, y], xy, None);
-                    write!(code, " F{:.3}", speed * 60.).unwrap();
+                    fixed(&mut code, " F", speed * 60., 3);
                     options.finish(&mut code, m.role.label());
                     continue;
                 }
@@ -967,18 +1076,20 @@ impl Job {
                 let (height, flow, nominal_speed) = job.bead(i, m);
                 fans.deposition(&mut code, &plan, m, l.moves.get(end));
                 if (height - last_height).abs() > 1e-7 {
-                    writeln!(code, ";HEIGHT:{height:.6}").unwrap();
+                    fixed(&mut code, ";HEIGHT:", height, 6);
+                    code.push('\n');
                     last_height = height;
                 }
                 if (m.width - last_width).abs() > 1e-7 {
-                    writeln!(code, ";WIDTH:{:.6}", m.width).unwrap();
+                    fixed(&mut code, ";WIDTH:", m.width, 6);
+                    code.push('\n');
                     last_width = m.width;
                 }
                 if job.motion.surface.contour.enabled && m.scarf.is_none() {
                     let start_z = top + f64::from(m.contour[0]);
                     if (start_z - current_z).abs() > 1e-7 {
                         extruder.cursor.z(&mut code, start_z, zd);
-                        write!(code, " F{:.3}", vertical * 60.).unwrap();
+                        fixed(&mut code, " F", vertical * 60., 3);
                         options.finish(&mut code, "set Z contour");
                         current_z = start_z;
                     }
@@ -987,7 +1098,7 @@ impl Job {
                     let start_z = top - l.thickness * (1. - f64::from(slope.from));
                     if (start_z - current_z).abs() > 1e-6 {
                         extruder.cursor.z(&mut code, start_z, zd);
-                        write!(code, " F{:.3}", vertical * 60.).unwrap();
+                        fixed(&mut code, " F", vertical * 60., 3);
                         options.finish(&mut code, "start scarf");
                         current_z = start_z;
                     }
@@ -1002,8 +1113,12 @@ impl Job {
                         &l.moves[j..],
                         j,
                         &plan,
-                        height,
-                        (flow, plan.peak(&job.motion, j, m.role, nominal_speed)),
+                        job.deposition.get(i, m),
+                        (
+                            height,
+                            flow,
+                            plan.peak(&job.motion, j, m.role, nominal_speed),
+                        ),
                     );
                 }
                 let len = arc.as_ref().map_or_else(|| m.path_length(), |a| a.length);
@@ -1028,7 +1143,11 @@ impl Job {
                         let [x, y] = options.machine_xy(l.moves[covered - 1].to);
                         let [a, b] = arc.offset;
                         let command = if arc.ccw { "G3" } else { "G2" };
-                        write!(code, "{command} X{x:.xy$} Y{y:.xy$} I{a:.xy$} J{b:.xy$}").unwrap();
+                        code.push_str(command);
+                        fixed(&mut code, " X", x, xy);
+                        fixed(&mut code, " Y", y, xy);
+                        fixed(&mut code, " I", a, xy);
+                        fixed(&mut code, " J", b, xy);
                     } else {
                         let point = if t == 1. {
                             m.to
@@ -1059,7 +1178,8 @@ impl Job {
                         before + adjusted * t
                     };
                     last_speed = plan.speed(m.role, feed);
-                    write!(code, " E{extrusion:.e$} F{:.3}", 60. * last_speed).unwrap();
+                    fixed(&mut code, " E", extrusion, e);
+                    fixed(&mut code, " F", 60. * last_speed, 3);
                     if options.comments && adjusted != nominal && previous == 0. {
                         writeln!(
                             code,
@@ -1106,7 +1226,7 @@ impl Job {
                 &self.motion,
                 options.digits(Role::Travel).1,
                 terminal,
-                last_speed,
+                terminal_speed,
             );
         }
         code.push_str(end_object);
@@ -1130,7 +1250,7 @@ impl Job {
             writeln!(code, "; total filament used [g] = {:.6}", usage.mass_g).unwrap();
             writeln!(code, "; total filament cost = {:.6}", usage.cost).unwrap();
         }
-        code
+        (code, starts)
     }
 }
 

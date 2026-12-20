@@ -28,7 +28,14 @@ impl Paths {
             limit,
             count,
         } = rows;
-        let (sin, cos) = angle.rem_euclid(180.).to_radians().sin_cos();
+        // An ironing sweep is monotonic. Rotating it by 180 degrees
+        // changes its starting edge even though the lines stay parallel.
+        let angle = if role == Role::Ironing {
+            angle
+        } else {
+            angle.rem_euclid(180.)
+        };
+        let (sin, cos) = angle.to_radians().sin_cos();
         let ux = [cos, sin];
         let uy = [-sin, cos];
         let lo: Point2 = rect.min().into();
@@ -37,14 +44,10 @@ impl Paths {
             return Ok(false);
         }
         let mid: Point2 = rect.center().into();
-        // Ironing uses pairs centred on the face. Sparse rows use
-        // the same body or assembly origin as the general raster.
+        // A modifier clips the face, but the ironing grid still starts
+        // half a pitch from the object's origin (Fill.cpp, make_ironing).
         let iron = role == Role::Ironing;
-        let mid_grid = if iron && self.surface.contour.enabled {
-            center
-        } else {
-            mid
-        };
+        let mid_grid = if iron { center } else { mid };
         let origin = if role == Role::Sparse {
             center
         } else if iron || count % 2 == 0 {

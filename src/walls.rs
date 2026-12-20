@@ -1,6 +1,14 @@
 //! Width-aware wall planning and placement of starts on closed loops.
 pub(crate) mod frame;
 mod taper;
+pub(crate) use taper::{
+    center_loop, expand_triangle, flank_width, is_tapered_triangle, solid_strip, solid_track,
+    tapered_solid, triangular_solid,
+};
+pub(crate) mod grid;
+mod junction;
+pub(crate) use junction::spoke_order;
+mod branch;
 mod tee;
 
 use crate::{
@@ -53,7 +61,7 @@ pub struct WallSettings {
     pub min_length_factor: f64,
     pub wall_maximum_resolution: f64,
     pub wall_maximum_deviation: f64,
-    pub wall_distribution_count: u8,
+    pub wall_distribution_count: i32,
     pub wall_transition_filter_deviation: f64,
     pub wall_transition_angle: f64,
     pub wall_transition_length: f64,
@@ -134,6 +142,16 @@ impl WallSettings {
     /// Largest single nozzle in the OrcaSlicer 2.5.4 vendor catalogs.
     pub const MAX_NOZZLE: f64 = 8.;
 
+    /// Orca's percentage options for wall transitions have no explicit
+    /// upper bound. ConfigOptionDef uses a float for its range.
+    pub const MAX_TRANSITION_PERCENT: f64 = f32::MAX as f64;
+
+    /// Orca sets no explicit upper limit for these percentages. The
+    /// resolved thickness must fit the medial axis solver's i32 grid.
+    pub fn max_feature_percent(nozzle: f64) -> f64 {
+        100. * f64::from(i32::MAX) / grid::GRID / nozzle.clamp(0.1, Self::MAX_NOZZLE)
+    }
+
     /// Orca's MAX_LINE_WIDTH_MULTIPLIER applies to non-bridge roles.
     /// Use the same bounds for the editor and slice validation.
     pub fn line_width_range(nozzle: f64) -> std::ops::RangeInclusive<f64> {
@@ -170,17 +188,21 @@ impl WallSettings {
         if !(0.0..=max_threshold).contains(&self.reverse_threshold.value)
             || !(0.0..=1e6).contains(&self.small_perimeter_threshold)
             || !(0.1..=Self::MAX_NOZZLE).contains(&self.nozzle)
-            || !(0.0..=100.).contains(&self.min_feature_size)
-            || ![self.min_bead_width, self.initial_layer_min_bead_width]
-                .iter()
-                .all(|v| (1.0..=150.).contains(v))
+            || ![
+                self.min_feature_size,
+                self.min_bead_width,
+                self.initial_layer_min_bead_width,
+            ]
+            .iter()
+            .all(|v| (0.0..=Self::max_feature_percent(self.nozzle)).contains(v))
             || !(0.0..=25.).contains(&self.min_length_factor)
             || !(0.005..=0.5).contains(&self.wall_maximum_resolution)
             || !(0.005..=0.05).contains(&self.wall_maximum_deviation)
-            || !(1..=10).contains(&self.wall_distribution_count)
-            || !(0.0..=100.).contains(&self.wall_transition_filter_deviation)
+            || self.wall_distribution_count < 1
+            || !(0.0..=Self::MAX_TRANSITION_PERCENT)
+                .contains(&self.wall_transition_filter_deviation)
             || !(1.0..=59.).contains(&self.wall_transition_angle)
-            || !(0.0..=500.).contains(&self.wall_transition_length)
+            || !(0.0..=Self::MAX_TRANSITION_PERCENT).contains(&self.wall_transition_length)
             || !(0.0..=1e6).contains(&self.filter_out_gap_fill)
             || !(0.01..=3.).contains(&self.gap_fill_flow_ratio)
             || !(0.0..=100.).contains(&self.seam_gap)
@@ -206,20 +228,65 @@ pub(crate) fn box_bounds(r: &geo::LineString) -> Option<geo::Rect> {
     }
 }
 
-// For an axis-aligned box or rectangular frame the narrowest span is
+// A printable bead needs a disk of the requested diameter on the
+// inset outline. Project onto the normal of a long edge to bound the
+// diameter from above. This also handles narrow rotated strips whose
+// short edges lose orthogonality when STL coordinates are rounded.
+fn below_feature_width(poly: &geo::Polygon, cutoff: f64) -> bool {
+    let ring = poly.exterior();
+    let Some(edge) = ring.lines().max_by(|a, b| {
+        let squared = |v| grid::dot(v, v);
+        squared(a.delta()).total_cmp(&squared(b.delta()))
+    }) else {
+        return false;
+    };
+    let axis = edge.delta();
+    let limit = (cutoff - 1e-6) * grid::norm(axis);
+    let (mut lo, mut hi) = (0_f64, 0_f64);
+    for &p in &ring.0 {
+        let d = grid::cross(axis, p - edge.start);
+        lo = lo.min(d);
+        hi = hi.max(d);
+        if hi - lo >= limit {
+            return false;
+        }
+    }
+    true
+}
+
+// For a rectangle or axis-aligned rectangular frame the narrowest span is
 // available analytically. Avoid repeated offset/union probes in those cases.
 // A non-uniform frame below the threshold still needs the polygon algorithm.
 fn spans(region: &Region) -> Option<(f64, f64)> {
     let [poly] = region.0.as_slice() else {
         return None;
     };
-    let outer = box_bounds(poly.exterior())?;
     match poly.interiors() {
         [] => {
-            let span = outer.width().min(outer.height());
+            let ring: &[_; 5] = poly.exterior().0.as_slice().try_into().ok()?;
+            // Rounding STL coordinates can skew the angle of a short cap.
+            // Bound its displacement along the flank in mm as well as
+            // the angular error. Opposite edges must still agree in length
+            // so that a taper keeps its variable-width path.
+            let edges: [_; 4] = std::array::from_fn(|i| ring[i + 1] - ring[i]);
+            let lengths = edges.map(frame::norm);
+            let [a, b, c, d] = lengths;
+            if (a - c).abs() > frame::TOL || (b - d).abs() > frame::TOL {
+                return None;
+            }
+            for i in 0..4 {
+                let j = (i + 1) % 4;
+                let product = lengths[i] * lengths[j];
+                let tolerance = frame::TOL * product.max(lengths[i]).max(lengths[j]);
+                if product < 1e-8 || grid::dot(edges[i], edges[j]).abs() > tolerance {
+                    return None;
+                }
+            }
+            let span = 0.5 * (a + c).min(b + d);
             Some((span, span))
         }
         [hole] => {
+            let outer = box_bounds(poly.exterior())?;
             let h = box_bounds(hole)?;
             let gaps = [
                 h.min().x - outer.min().x,
@@ -329,15 +396,25 @@ fn join_side(
     edge: usize,
     [foot, origin, next]: [Point2; 3],
     material: &Region,
-    rib: f64,
+    (rib, aperture): (f64, Option<f64>),
     correction: f64,
     transition: f64,
 ) -> Option<Point2> {
     let width = wall.widths[edge];
-    if rib <= width || transition <= 0. {
+    if transition <= 0. {
         return None;
     }
-    let reach = (0.5 * (rib - correction)).min(transition);
+    let reach = if rib <= width {
+        // A bead widened to the minimum printable width can be wider
+        // than the actual opening. Use both shoulders for the contact.
+        let half = 0.5 * aperture?;
+        if half <= correction {
+            return None;
+        }
+        (half - correction).min(transition)
+    } else {
+        (0.5 * (rib - correction)).min(transition)
+    };
     let offset = (width * 0.5 - correction).min(transition);
     let (a, b) = (wall.points[edge], wall.points[edge + 1]);
     let (left, right) = (length(a, foot), length(foot, b));
@@ -354,8 +431,8 @@ fn join_side(
         return None;
     }
     let mut patch = Track::uniform(vec![a, start], width);
-    patch.ramp(tip, width, rib);
-    patch.ramp(end, rib, width);
+    patch.ramp(tip, width, rib.max(width));
+    patch.ramp(end, rib.max(width), width);
     patch.widths.push(width);
     wall.points
         .splice(edge + 1..edge + 1, patch.points.into_iter().skip(1));
@@ -369,6 +446,7 @@ fn join_ribs(
     ribs: &mut [Track],
     loops: &mut [Track],
     material: &Region,
+    aperture: Option<f64>,
     reach: f64,
     transition: f64,
     correction: f64,
@@ -417,7 +495,7 @@ fn join_ribs(
                         j,
                         [pt, origin, rib.points[next]],
                         material,
-                        width,
+                        (width, aperture),
                         correction,
                         transition,
                     ) {
@@ -514,10 +592,12 @@ fn fit_pair(
 // t, its radius r solves sqrt(2) * (t - r) = r.
 fn frame_pair(
     region: &Region,
+    rounded: Option<&Region>,
     inset: f64,
     nominal: f64,
     flat: f64,
     correction: f64,
+    opts: &WallSettings,
 ) -> Option<[Track; 2]> {
     use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
     let (min, max) = spans(region)?;
@@ -527,7 +607,12 @@ fn frame_pair(
     if (max - min).abs() > 1e-6 {
         return None;
     }
-    let t = min + 2. * (inset - correction);
+    let site = if opts.precise_outer_wall && opts.sequence == Sequence::InnerOuter {
+        correction
+    } else {
+        0.5 * correction
+    };
+    let t = min + 2. * (inset - site);
     let branch = t * (SQRT_2 - 1.);
     let extra = branch * SQRT_2 - t * 0.5;
     let pitch = nominal - correction;
@@ -539,11 +624,21 @@ fn frame_pair(
         flat + extra
     };
     let delta = (peak - flat) * 0.5;
-    let radius = inset + flat * 0.5 - correction;
+    let radius = inset + flat * 0.5 - site;
     let reach = t - radius;
-    if reach - branch + delta <= 0. || radius + delta <= 0. {
+    if reach - branch <= delta.abs() || radius + delta <= 0. {
         return None;
     }
+    let expanding = rounded.is_some() && delta > 0.;
+    let transition = (delta < 0. || expanding)
+        .then(|| frame::bore::Transition::new(t, radius, delta, opts))
+        .flatten()
+        .filter(|_| {
+            hole.lines().all(|edge| {
+                frame::norm(edge.end - edge.start) - 2. * (inset - site)
+                    > 2. * opts.wall_maximum_resolution
+            })
+        });
     let build = |ring: &geo::LineString, bore: bool| {
         let mut path = Track {
             points: Vec::new(),
@@ -562,7 +657,19 @@ fn frame_pair(
                 [p.x, p.y]
             };
             let d = if bore { radius } else { reach };
-            let start = point(d, 0.);
+            // The bore runs clockwise, the outline counterclockwise.
+            // On a long incoming straight, extend the last chord of
+            // the swept transition to its intersection with the tangent.
+            let shift = transition.as_ref().map_or(0., |mark| {
+                if bore && (u.x.abs() > frame::TOL || v.x > 0.) {
+                    mark.bore_shift
+                } else if !bore && u.y < 0. && v.x < 0. {
+                    mark.outline_shift
+                } else {
+                    0.
+                }
+            });
+            let start = point(d - shift, 0.);
             if i == 0 {
                 path.points.push(start);
             } else {
@@ -571,10 +678,33 @@ fn frame_pair(
             if bore {
                 let a = radius - (radius + delta) * FRAC_1_SQRT_2;
                 path.ramp(point(a, a), flat, peak);
-                path.ramp(point(0., d), peak, flat);
+                if let Some(mark) = &transition
+                    && u.x < 0.
+                    && v.y < 0.
+                {
+                    let marked = flat + mark.rise;
+                    path.ramp(
+                        point(radius - mark.radial, radius - mark.along),
+                        peak,
+                        marked,
+                    );
+                    path.ramp(point(0., d), marked, flat);
+                } else {
+                    path.ramp(point(0., d), peak, flat);
+                }
             } else {
-                path.ramp(point(d - branch, delta), flat, peak);
-                path.ramp(point(delta, delta), peak, peak);
+                // The short approach to the outline apex may lie
+                // within the accepted deviation of a single chord.
+                let shoulder = d - branch - delta;
+                if expanding
+                    && shoulder < opts.wall_maximum_resolution
+                    && shoulder * delta <= opts.wall_maximum_deviation * (d - delta).hypot(delta)
+                {
+                    path.ramp(point(delta, delta), flat, peak);
+                } else {
+                    path.ramp(point(d - branch, delta), flat, peak);
+                    path.ramp(point(delta, delta), peak, peak);
+                }
                 path.ramp(point(delta, d - branch), peak, peak);
                 path.ramp(point(0., d), peak, flat);
             }
@@ -586,7 +716,11 @@ fn frame_pair(
     paths
         .iter()
         .flat_map(|t| t.points.windows(2))
-        .all(|p| region.contains(&geo::Line::new(p[0], p[1])))
+        .all(|p| {
+            rounded
+                .unwrap_or(region)
+                .contains(&geo::Line::new(p[0], p[1]))
+        })
         .then_some(paths)
 }
 
@@ -804,6 +938,13 @@ fn round_reentrant(
         let (a, b, c) = (p[prev], p[i], p[i + 1]);
         let (ab, bc) = (length(a, b), length(b, c));
         let reach = tangent(angle);
+        // A short ledge can end before the tangent. Clip just that
+        // tangent to the ledge instead of keeping a square inside turn.
+        let reach = if !hole && radius < width * 0.5 && ab.min(bc) > reach * 0.5 {
+            reach.min(ab.min(bc) * 0.95)
+        } else {
+            reach
+        };
         if ab <= reach + tangent(turn(prev)) + 1e-5
             || bc <= reach + tangent(turn((i + 1) % n)) + 1e-5
         {
@@ -813,6 +954,7 @@ fn round_reentrant(
         let start = mix(b, a, reach / ab);
         let end = mix(b, c, reach / bc);
         points.push(start);
+        let radius = reach / (angle * 0.5).tan();
         // Bound the sagitta (the gap between the arc and its chord).
         let step = 2. * (1. - tolerance / radius).clamp(0., 1.).acos();
         let steps = (angle / step).ceil() as usize;
@@ -964,11 +1106,16 @@ fn clean_holes(region: &mut Region) {
 }
 
 pub(crate) struct Plan {
+    pub raster_fill: Option<Box<Region>>,
+    pub split_taper: bool,
+    pub clipped_forks: Vec<(usize, Track)>,
     pub walls: Vec<Vec<Track>>,
     pub gaps: Vec<Track>,
     pub fill: Region,
     pub junction: Option<Box<geo::Polygon>>,
     pub reduced: bool,
+    pub frame_layout: frame::Layout,
+    pub fill_bores: std::collections::BTreeMap<usize, geo::LineString>,
 }
 fn topology(r: &Region) -> (usize, usize) {
     (r.0.len(), r.iter().map(|p| p.interiors().len()).sum())
@@ -991,14 +1138,26 @@ pub(crate) fn short_width(width: f64, pitch: f64) -> f64 {
     width - 0.5 * SHORT_OVERLAP * pitch
 }
 
+pub(crate) struct Spacing {
+    pub width: f64,
+    pub wall: f64,
+    pub solid: f64,
+}
+
 pub(crate) fn plan(
     material: &Region,
-    width: f64,
-    pitch: f64,
+    before_foot: Option<&Region>,
+    spacing: Spacing,
     loops: u8,
     opts: WallSettings,
+    placement: Option<grid::Placement>,
+    hollow: bool,
 ) -> Result<Plan, String> {
+    let width = spacing.width;
+    let pitch = spacing.wall;
     let adaptive = opts.generator == Generator::Arachne;
+    // A hollow Classic section skips only the extra offset after the last wall.
+    let final_gaps = opts.gap_fill && (adaptive || !hollow);
     let nominal = width;
     let correction = width - pitch;
     let inner = opts.inner_width.unwrap_or(nominal);
@@ -1008,36 +1167,116 @@ pub(crate) fn plan(
     let mut walls = Vec::new();
     let mut gaps = Vec::new();
     let mut reduced = false;
+    let mut frame_layout = frame::Layout::Separate;
+    let mut fill_bores = std::collections::BTreeMap::new();
     let mut junction = None;
     let mut remaining = material.clone();
-    // Solve independent thin frames and tapers before the general offset pass.
-    // A one-wall taper can leave a small pocket at its broad end.
+    // Solve independent junctions, thin frames and tapers before the general offset pass.
+    // A wall-limited taper can leave a small pocket at its broad end.
     let mut pockets = Vec::new();
     let mut solved = Vec::new();
-    if adaptive {
+    let mut raster_pockets = Vec::new();
+    let mut split_taper = false;
+    let mut clipped_forks = Vec::new();
+    if !adaptive && opts.gap_fill && !opts.detect_thin_wall && (!hollow || loops > 1) {
         remaining.0.retain(|poly| {
+            let Some(shell) = taper::classic::plan(poly, width, correction, loops, opts, hollow)
+            else {
+                return true;
+            };
+            reduced |= shell.walls.len() < usize::from(loops);
+            gaps.extend(shell.gaps);
+            pockets.extend(shell.fill);
+            merge_depths(&mut solved, shell.walls);
+            false
+        });
+    } else if adaptive {
+        // Correction preserves the order and number of the input islands.
+        let mut originals = before_foot
+            .filter(|region| region.0.len() == material.0.len())
+            .into_iter()
+            .flat_map(|region| region.0.iter());
+        // Orca measures the feature threshold on the inset outline.
+        // On a rectangular island the maximum medial diameter is the
+        // short side less the inset at both flanks, even after rotation.
+        let precise = opts.precise_outer_wall && opts.sequence == Sequence::InnerOuter;
+        let cutoff = minimum + if precise { 2. * correction } else { correction };
+        remaining.0.retain(|poly| {
+            let original = originals.next();
+            if below_feature_width(poly, cutoff) {
+                reduced = true;
+                return false;
+            }
+            if let Some(paths) = junction::single(poly, width, correction, opts, placement) {
+                reduced |= loops > 1 || paths.is_empty();
+                merge_depths(&mut solved, vec![paths]);
+                return false;
+            }
             if let Some(track) = frame::single(poly, width, correction, opts) {
                 reduced |= loops > 1;
                 merge_depths(&mut solved, vec![vec![track]]);
                 return false;
             }
-            let Some((paths, pocket)) = taper::plan(poly, width, correction, loops, opts) else {
+            if loops == 1
+                && let Some((paths, fill)) = frame::outer::pair(poly, width, correction, opts)
+            {
+                if material.0.len() == 1 {
+                    frame_layout = frame::Layout::OuterPair;
+                }
+                pockets.extend(fill);
+                merge_depths(&mut solved, vec![paths]);
+                return false;
+            }
+            let Some(taper::Plan {
+                raster_pocket,
+                walls: paths,
+                fill: pocket,
+                clipped,
+            }) = taper::plan(poly, original, &spacing, loops, opts, placement)
+            else {
                 return true;
             };
             reduced |= paths.len() < usize::from(loops);
+            if let Some((index, raster)) = raster_pocket {
+                raster_pockets.push((pockets.len() + index, raster));
+            }
+            // The two pockets belong to one medial branch even if
+            // one is too short to fit a concentric solid ring.
+            split_taper = material.0.len() == 1 && pocket.len() == 2;
+            clipped_forks.extend(clipped);
             pockets.extend(pocket);
             merge_depths(&mut solved, paths);
             false
         });
-        if remaining.0.is_empty() && !solved.is_empty() {
-            return Ok(Plan {
-                walls: solved,
-                gaps,
-                fill: MultiPolygon(pockets),
-                junction,
-                reduced,
-            });
+    }
+    // Taper pockets follow the ordinary fill polygons. Substitute
+    // their raster contours only where the two representations differ.
+    let pocket_count = pockets.len();
+    let raster_fill = |fill: &Region| {
+        if raster_pockets.is_empty() {
+            return None;
         }
+        let mut raster = fill.clone();
+        let base = fill.0.len() - pocket_count;
+        for (i, pocket) in raster_pockets {
+            raster.0[base + i] = pocket;
+        }
+        Some(Box::new(raster))
+    };
+    if remaining.0.is_empty() && !solved.is_empty() {
+        let fill = MultiPolygon(pockets);
+        return Ok(Plan {
+            raster_fill: raster_fill(&fill),
+            split_taper,
+            clipped_forks,
+            walls: solved,
+            gaps,
+            fill,
+            junction,
+            reduced,
+            frame_layout,
+            fill_bores,
+        });
     }
     let mut wall_inset = 0.;
     for depth in 0..loops {
@@ -1047,6 +1286,22 @@ pub(crate) fn plan(
             inner
         };
         let pitch = width - correction;
+        // A shared middle wall can branch at a turn even though the
+        // whole straight span would fit the single-bead classifier.
+        if adaptive
+            && depth > 0
+            && material.0.len() == 1
+            && solved.is_empty()
+            && let [poly] = remaining.0.as_slice()
+            && let Some(paths) = frame::split(poly, wall_inset, depth, nominal, correction, opts)
+        {
+            frame_layout = frame::Layout::Split;
+            walls.push(paths);
+            fill_bores.clear();
+            remaining.0.clear();
+            reduced |= depth + 1 < loops;
+            break;
+        }
         let precise =
             depth == 0 && opts.precise_outer_wall && opts.sequence == Sequence::InnerOuter;
         // Classic uses the mean width for the first pair. Arachne
@@ -1068,7 +1323,32 @@ pub(crate) fn plan(
         } else {
             width
         };
-        let wide = if adaptive || opts.detect_thin_wall && depth == 0 {
+        let mut aperture = None;
+        let wide = if depth == 0
+            && (adaptive && precise || !adaptive && !opts.detect_thin_wall)
+            && let [poly] = remaining.0.as_slice()
+            && poly.interiors().is_empty()
+            && let Some(branch) = branch::Branch::find(poly.exterior(), width)
+            && branch.span <= boundary + 1e-5
+        {
+            // At exactly one Classic width a rotated miter can leave two
+            // coincident passes. Reject that zero-area centerline.
+            if adaptive && branch.span >= minimum {
+                let bead = (branch.span - inset_loss)
+                    .max(bead_floor + correction)
+                    .max(height);
+                let rib = branch.single(bead);
+                if rib.keep_open_wall(opts.min_length_factor, correction) {
+                    aperture = Some(branch.span);
+                    tracks.push(rib);
+                } else {
+                    reduced = true;
+                }
+            } else {
+                reduced = true;
+            }
+            branch.bodies()
+        } else if adaptive || opts.detect_thin_wall && depth == 0 {
             let (wide, thin) = separate(&remaining, boundary / 2.);
             for poly in &thin {
                 let mut paths = skeleton(
@@ -1077,6 +1357,10 @@ pub(crate) fn plan(
                     boundary * 1.5,
                     if adaptive && depth > 0 {
                         (pitch * (bead_floor / width).clamp(0.01, 0.99) + correction).max(height)
+                    } else if adaptive {
+                        // Like a tapered wall, a narrow strip only needs
+                        // positive bead pitch, not a full layer of width.
+                        bead_floor.max(1e-6) + correction
                     } else {
                         (bead_floor + correction).max(height)
                     },
@@ -1099,6 +1383,11 @@ pub(crate) fn plan(
         let rib_count = tracks.len();
         let single = wide.0.len() == 1;
         let mut rounded_hole = false;
+        enum FrameTrack {
+            Ramp,
+            Bore(f64),
+        }
+        let mut frames = std::collections::BTreeMap::new();
         let mut next = Vec::new();
         for poly in wide.0 {
             let region = MultiPolygon(vec![poly]);
@@ -1127,7 +1416,7 @@ pub(crate) fn plan(
             {
                 line_width = (0.5 * (hi + correction - inset_loss)).max(height);
                 consumed = true;
-            } else if adaptive && count <= opts.wall_distribution_count {
+            } else if adaptive && i32::from(count) <= opts.wall_distribution_count {
                 let target = width
                     + (inner - correction) * f64::from(count - 1)
                     + if count > 1 { extra_spacing } else { 0. };
@@ -1136,16 +1425,16 @@ pub(crate) fn plan(
                 // has already been consumed at inner depths.
                 // The one-pair limit uses the same 0.01 mm transition
                 // to a central fill pocket as a taper at constant width.
-                let pocket = count == 1
-                    && depth == 0
-                    && region.0[0].interiors().is_empty()
-                    && spans(&region)
-                        .is_some_and(|(span, _)| span >= 2. * pitch + inner - 0.01 + inset_loss);
                 let reserve = count == 1
-                    && depth > 0
-                    && !region.0[0].interiors().is_empty()
-                    && spans(&region)
-                        .is_some_and(|(lo, hi)| hi - lo < 1e-5 && lo > width + 2. * pitch + 1e-6);
+                    && spans(&region).is_some_and(|(lo, hi)| {
+                        let frame = !region.0[0].interiors().is_empty();
+                        if depth == 0 {
+                            (!frame || hi - lo < frame::TOL)
+                                && lo >= 2. * pitch + inner - 0.01 + inset_loss - 2e-6
+                        } else {
+                            frame && hi - lo < frame::TOL && lo > width + 2. * pitch + 1e-6
+                        }
+                    });
                 // On an elbow a full pitch left behind the last wall
                 // is usable by a continuous medial infill line.
                 let elbow = count == 1
@@ -1157,10 +1446,7 @@ pub(crate) fn plan(
                 } else {
                     target + pitch * 0.5
                 };
-                if !pocket
-                    && !reserve
-                    && let Some(radius) = half_thickness(&region, limit)
-                {
+                if !reserve && let Some(radius) = half_thickness(&region, limit) {
                     let allowance = if count == 1 {
                         (correction - inset_loss) * 0.5
                     } else {
@@ -1173,14 +1459,34 @@ pub(crate) fn plan(
                     }
                 }
             }
+            // Beyond the second loop the previous bore has already
+            // been filleted. Its square construction outline can
+            // exclude a valid chord. Only use the original boundary
+            // for a single verified concentric frame.
+            let rounded = (consumed
+                && !fill_bores.is_empty()
+                && depth > 1
+                && single
+                && material.0.len() == 1
+                && frame::rectangle(&material.0[0]).is_some())
+            .then_some(material);
             if consumed
                 && depth > 0
                 && rib_count == 0
-                && opts.precise_outer_wall
-                && opts.sequence == Sequence::InnerOuter
                 && opts.wall_distribution_count == 1
-                && let Some(pair) = frame_pair(&region, wall_inset, width, line_width, correction)
+                && (rounded.is_some()
+                    || opts.precise_outer_wall && opts.sequence == Sequence::InnerOuter)
+                && let Some(pair) = frame_pair(
+                    &region, rounded, wall_inset, width, line_width, correction, &opts,
+                )
             {
+                // frame_pair has already reduced the chords before splitting
+                // the width ramps. A second simplification can erase the peak.
+                if depth == 1 && material.0.len() == 1 && single {
+                    frame_layout = frame::Layout::Pair;
+                }
+                frames.insert(tracks.len(), FrameTrack::Ramp);
+                frames.insert(tracks.len() + 1, FrameTrack::Ramp);
                 tracks.extend(pair);
                 continue;
             }
@@ -1209,23 +1515,135 @@ pub(crate) fn plan(
                 clean_holes(&mut wall);
             }
             if topology(&wall) != topology(&region) {
-                // A collapsed neck can leave two printable islands.
-                // Keep both and warn, failing only on a lost outer wall.
-                if depth == 0 && !adaptive && !opts.detect_thin_wall && wall.0.is_empty() {
-                    return Err(
-                        "Una parete è troppo sottile per la larghezza di estrusione selezionata."
-                            .into(),
-                    );
-                }
+                // A modifier can leave a disconnected strip narrower than
+                // one Classic bead. Keep the printable islands and warn.
+                // The empty-tracks check below still rejects a layer that
+                // has lost its entire outer wall.
                 reduced = true;
+                if wall.0.is_empty() && depth == 0 && !adaptive && !opts.detect_thin_wall {
+                    continue;
+                }
             }
             let start = tracks.len();
+            // Recover the original distance between the inset sites before
+            // the next offset removes the frame from the remaining region.
+            if adaptive
+                && depth > 0
+                && !consumed
+                && rib_count == 0
+                && wall.0.len() == 1
+                && wall.0[0].interiors().len() == 1
+                && let Some((lo, hi)) = spans(&region)
+                && (lo - hi).abs() < frame::TOL
+            {
+                let loss = if opts.precise_outer_wall && opts.sequence == Sequence::InnerOuter {
+                    2. * correction
+                } else {
+                    correction
+                };
+                frames.insert(start + 1, FrameTrack::Bore(lo + 2. * wall_inset - loss));
+            }
             for shape in &wall {
                 for ring in std::iter::once(shape.exterior()).chain(shape.interiors()) {
                     tracks.push(Track::uniform(
                         ring.0.iter().map(|c| [c.x, c.y]).collect(),
                         line_width,
                     ));
+                }
+            }
+            // A narrow branch can run out of room for another pair while
+            // the adjoining bodies still need their normal wall and fill passes.
+            let check_branch = if adaptive {
+                (count > 1 && precise || depth > 0 && count == 1)
+                    && opts.wall_distribution_count == 1
+            } else {
+                !opts.detect_thin_wall && (count > 1 || final_gaps)
+            };
+            if check_branch
+                && !consumed
+                && tracks.len() == start + 1
+                && rib_count == 0
+                && let [body] = wall.0.as_slice()
+                && let Some(branch) = branch::Branch::find(body.exterior(), width)
+            {
+                let advance = if count == 1 {
+                    0.5 * pitch
+                } else {
+                    0.5 * width - correction + extra_spacing
+                };
+                // After the precise outer pair, only the pitch loss
+                // remains. Reserve one solid pitch before opening a core.
+                let reserve = if count == 1 { pitch - 0.01 } else { middle };
+                if adaptive
+                    && branch.span + width < 2. * pitch + correction + inset_loss + reserve
+                    && let Some(pair) = branch.pair(
+                        width,
+                        0.5 * (branch.span + width + correction - inset_loss),
+                        wall_inset + width * 0.5 - correction,
+                        opts.wall_maximum_deviation,
+                    )
+                {
+                    tracks[start] = pair;
+                    next.extend(branch.core(advance).0);
+                    continue;
+                }
+                if !adaptive {
+                    let spacing = if depth == 0 {
+                        0.5 * (line_width + inner) - correction + extra_spacing
+                    } else {
+                        pitch
+                    };
+                    let free = branch.span - spacing;
+                    if free <= spacing + 0.6 * (inner - correction) - 2e-6 {
+                        if opts.gap_fill
+                            && free >= 0.12 * opts.outer_width.unwrap_or(nominal).min(inner)
+                            && free < 2. * (inner - correction)
+                            && let Some(path) =
+                                branch.gap(spacing, correction, opts.filter_out_gap_fill)
+                        {
+                            gaps.push(path);
+                        }
+                        next.extend(branch.core(advance).0);
+                        continue;
+                    }
+                }
+            }
+            // Classic probes one offset past the last requested wall when
+            // filling gaps. Its opening must leave 0.3 inner pitches on
+            // each side, even if the remaining area could fit a raster row.
+            if !adaptive && (count > 1 || final_gaps) {
+                let spacing = if depth == 0 {
+                    0.5 * (line_width + inner) - correction + extra_spacing
+                } else {
+                    pitch
+                };
+                let closes = |free: f64| free <= spacing + 0.6 * (inner - correction) - 2e-6;
+                let printable = |free: f64| {
+                    opts.gap_fill
+                        && free >= 0.12 * opts.outer_width.unwrap_or(nominal).min(inner)
+                        && free < 2. * (inner - correction)
+                };
+                if tracks.len() == start + 1
+                    && let Some(slot) = ClassicSlot::find(&tracks[start].points, &wall)
+                {
+                    let free = slot.span() - spacing;
+                    if closes(free) {
+                        reduced |= count > 1;
+                        if printable(free) {
+                            gaps.extend(slot.track(spacing, correction, opts.filter_out_gap_fill));
+                        }
+                        continue;
+                    }
+                }
+                if let Some((corners, span)) = frame::rectangle(&region.0[0]) {
+                    let free = span - line_width - spacing;
+                    if closes(free) {
+                        reduced |= count > 1;
+                        if printable(free) {
+                            gaps.extend(frame::classic_gap(corners, span, free, correction, opts));
+                        }
+                        continue;
+                    }
                 }
             }
             if !consumed {
@@ -1236,6 +1654,21 @@ pub(crate) fn plan(
                 };
                 let mut core = inset(&region, distance);
                 clean_holes(&mut core);
+                // Repeated miters can leave sub-micron edges along the
+                // inside of a bend. A subsequent inset amplifies them
+                // into a cut across the arm. Keep the six real corners.
+                if !adaptive
+                    && depth + 1 < loops
+                    && let [shape] = core.0.as_mut_slice()
+                    && shape.interiors().is_empty()
+                    && (8..=25).contains(&shape.exterior().0.len())
+                {
+                    let mut ring = shape.exterior().clone();
+                    crate::dimensions::clean_ring(&mut ring);
+                    if frame::Elbow::fit(&ring).is_some() {
+                        shape.exterior_mut(|outer| *outer = ring);
+                    }
+                }
                 if rounded_hole {
                     round_shoulder(
                         &mut core,
@@ -1278,6 +1711,7 @@ pub(crate) fn plan(
                 ribs,
                 regular,
                 &remaining,
+                aperture,
                 width * 0.5 + opts.wall_transition_length * opts.nozzle / 100.,
                 if adaptive {
                     opts.wall_transition_length * opts.nozzle / 100.
@@ -1288,10 +1722,38 @@ pub(crate) fn plan(
             );
         }
         if adaptive {
+            let outer_inset = if opts.precise_outer_wall && opts.sequence == Sequence::InnerOuter {
+                correction
+            } else {
+                0.5 * correction
+            };
             let single_core = depth + 1 == loops
                 && tracks.len() == 1
                 && matches!(next.as_slice(), [p] if p.interiors().is_empty());
-            for track in &mut tracks {
+            if !tracks.is_empty() {
+                fill_bores.clear();
+            }
+            for (index, track) in tracks.iter_mut().enumerate() {
+                match frames.get(&index) {
+                    Some(FrameTrack::Ramp) => continue,
+                    Some(FrameTrack::Bore(span)) => {
+                        let radius = wall_inset + 0.5 * width - outer_inset;
+                        if let Some(printed) = frame::bore::round(track, *span, radius, &opts) {
+                            // The solid and sparse fill planners need the original
+                            // tangent positions, even if a chord moved them when
+                            // simplifying the extrusion. Only the last inset is used.
+                            if round_reentrant(track, width, radius, opts, None) {
+                                fill_bores.insert(
+                                    index,
+                                    geo::LineString::from(std::mem::take(&mut track.points)),
+                                );
+                            }
+                            *track = printed;
+                            continue;
+                        }
+                    }
+                    None => {}
+                }
                 if rib_count == 0
                     && track.closed()
                     && track.widths.len() > 4
@@ -1309,7 +1771,16 @@ pub(crate) fn plan(
                 }
                 simplify(track, opts, &remaining);
                 if rib_count == 0 && track.closed() && !(rounded_hole && track.is_hole()) {
-                    let radius = wall_inset + 0.5 * width - correction;
+                    let loss = if depth == 0
+                        && track.is_hole()
+                        && material.0.len() == 1
+                        && frame::rectangle(&material.0[0]).is_some()
+                    {
+                        outer_inset
+                    } else {
+                        correction
+                    };
+                    let radius = wall_inset + 0.5 * width - loss;
                     let core = single_core.then(|| &mut next[0]);
                     fillet(track, core, &mut junction, radius, width, pitch, opts);
                 }
@@ -1331,23 +1802,19 @@ pub(crate) fn plan(
         }
     }
     merge_depths(&mut walls, solved);
-    // Classic on hollow parts has no gap pass. A strip half a pitch
+    // Classic on hollow parts skips the final gap pass. A strip half a pitch
     // wide can still take a solid line after overlap with both walls.
-    let radius = if !adaptive && !opts.gap_fill {
-        0.25
-    } else {
-        0.5
-    };
+    let radius = if !adaptive && !final_gaps { 0.25 } else { 0.5 };
     let (mut fill, slivers) = separate(&remaining, radius * pitch);
     fill.0.extend(pockets);
     if !slivers.0.is_empty() || fill.0.len() != 1 {
         junction = None;
     }
-    if opts.gap_fill {
+    if final_gaps {
         for poly in &slivers {
             if !adaptive
                 && fill.0.is_empty()
-                && let Some(slot) = classic_slot(poly, width, height, correction, loops, opts)
+                && let Some(slot) = classic_slot(poly, width, correction, loops, opts)
             {
                 gaps.extend(slot);
                 continue;
@@ -1372,15 +1839,20 @@ pub(crate) fn plan(
         }
     }
     Ok(Plan {
+        raster_fill: raster_fill(&fill),
+        split_taper: false,
+        clipped_forks,
         walls,
         gaps,
         fill,
         junction,
         reduced,
+        frame_layout,
+        fill_bores,
     })
 }
 
-fn rectangle(points: &[Point2]) -> bool {
+pub(crate) fn rectangle(points: &[Point2]) -> bool {
     if points.len() != 5 {
         return false;
     }
@@ -1398,13 +1870,62 @@ fn rectangle(points: &[Point2]) -> bool {
     true
 }
 
+pub(crate) fn rectangular_ring(ring: &geo::LineString) -> Option<&[geo::Coord; 5]> {
+    let points: &[_; 5] = ring.0.as_slice().try_into().ok()?;
+    rectangle(&points.map(|p| [p.x, p.y])).then_some(points)
+}
+
+// Dimensions are measured on the last wall centerline. Only classify
+// whole strips here, so an adjacent wide pocket keeps its own infill.
+enum ClassicSlot {
+    Straight { a: Point2, b: Point2, span: f64 },
+    Bend(frame::Elbow),
+}
+
+impl ClassicSlot {
+    fn find(points: &[Point2], wall: &Region) -> Option<Self> {
+        if rectangle(points) {
+            let i = usize::from(length(points[0], points[1]) > length(points[1], points[2]));
+            return Some(Self::Straight {
+                a: mix(points[i], points[i + 1], 0.5),
+                b: mix(points[i + 2], points[i + 3], 0.5),
+                span: length(points[i], points[i + 1]),
+            });
+        }
+        let [body] = wall.0.as_slice() else {
+            return None;
+        };
+        if !(7..=25).contains(&points.len()) {
+            return None;
+        }
+        let mut ring = body.exterior().clone();
+        crate::dimensions::clean_ring(&mut ring);
+        frame::Elbow::fit(&ring).map(Self::Bend)
+    }
+
+    fn span(&self) -> f64 {
+        match self {
+            Self::Straight { span, .. } => *span,
+            Self::Bend(bend) => bend.span,
+        }
+    }
+
+    fn track(self, spacing: f64, correction: f64, minimum: f64) -> Option<Track> {
+        match self {
+            Self::Straight { a, b, span } => {
+                slot_line(a, b, 0.5 * spacing, span - spacing, correction, minimum)
+            }
+            Self::Bend(bend) => bend.classic_gap(spacing, correction, minimum),
+        }
+    }
+}
+
 // ExPolygon::medial_axis extends free ends up to the gap boundary
 // before applying the length filter. For an isolated rectangular slot
 // the two intersections are simply the midpoints of the short sides.
 fn classic_slot(
     poly: &geo::Polygon,
     width: f64,
-    height: f64,
     correction: f64,
     loops: u8,
     opts: WallSettings,
@@ -1435,17 +1956,32 @@ fn classic_slot(
     if spacing < 0.17 * width || spacing > 1.5 * width {
         return None;
     }
-    let span = length(a, b);
-    let line = (span - 2. * trim >= opts.filter_out_gap_fill.max(2. * spacing)).then(|| {
-        Track::uniform(
-            vec![mix(a, b, trim / span), mix(b, a, trim / span)],
-            (spacing + correction).max(height),
-        )
-    });
-    Some(line.into_iter().collect())
+    Some(
+        slot_line(a, b, trim, spacing, correction, opts.filter_out_gap_fill)
+            .into_iter()
+            .collect(),
+    )
 }
 
-// On a rectangular prism all four exposed corners tie. Classic starts
+fn slot_line(
+    a: Point2,
+    b: Point2,
+    trim: f64,
+    spacing: f64,
+    correction: f64,
+    minimum: f64,
+) -> Option<Track> {
+    let span = length(a, b);
+    (span - 2. * trim >= minimum.max(2. * spacing)).then(|| {
+        Track::uniform(
+            vec![mix(a, b, trim / span), mix(b, a, trim / span)],
+            // Gap width encodes actual area, even below the layer height.
+            spacing + correction,
+        )
+    })
+}
+
+// Fallback for rectangular walls with tied corner scores. Classic starts
 // at the right extremum after the scanline cut. Arachne usually starts
 // at the rear corner when it lies on the right half of the part.
 pub(crate) fn rectangular_start(points: &[Point2], generator: Generator) -> Option<usize> {
@@ -1525,12 +2061,22 @@ pub(crate) fn seam(
         .unwrap()
 }
 
-pub(crate) fn trim_end(path: &mut Track, mut gap: f64) {
-    if gap <= 0. || !path.closed() {
-        return;
+pub(crate) fn trim_end(path: &mut Track, gap: f64) {
+    if path.closed() {
+        clip_end(path, gap);
     }
-    gap = gap.min(path.length() * 0.1);
-    while gap > 0. {
+}
+
+pub(crate) fn clip_end(path: &mut Track, gap: f64) {
+    if gap > 0. {
+        clip_fill_end(path, gap.min(path.length() * 0.1));
+    }
+}
+
+// FillConcentricInternal clips even a short open line by the full
+// configured gap. The caller must discard any exhausted path.
+pub(crate) fn clip_fill_end(path: &mut Track, mut gap: f64) {
+    while gap > 0. && !path.widths.is_empty() {
         let n = path.widths.len();
         let (a, b) = (path.points[n - 1], path.points[n]);
         let d = length(a, b);

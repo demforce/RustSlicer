@@ -23,6 +23,44 @@ impl ArcFitting {
     }
 }
 
+/// A G2/G3 radius word chooses one of two centers. The center is
+/// relative to the starting point, just like the I,J words of a fitted arc.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RadiusArc {
+    pub center: Point2,
+    pub sweep: f64,
+}
+
+impl RadiusArc {
+    pub(crate) fn new([x, y]: Point2, r: f64, ccw: bool) -> Option<Self> {
+        let chord = x.hypot(y);
+        let half = chord * 0.5;
+        let radius = r.abs();
+        if !radius.is_finite()
+            || !chord.is_finite()
+            || chord <= 1e-8
+            || half > radius + 1e-9
+            || radius <= 1e-8
+        {
+            return None;
+        }
+        let sine = (half / radius).min(1.);
+        let height = radius * (1. - sine * sine).sqrt();
+        let side = if (r > 0.) == ccw { height } else { -height };
+        let center = [x * 0.5 - y / chord * side, y * 0.5 + x / chord * side];
+        let short = 2. * sine.asin();
+        let angle = if r > 0. {
+            short
+        } else {
+            std::f64::consts::TAU - short
+        };
+        Some(Self {
+            center,
+            sweep: if ccw { angle } else { -angle },
+        })
+    }
+}
+
 pub(super) struct Arc {
     pub count: usize,
     pub ccw: bool,
@@ -103,6 +141,7 @@ fn through(moves: &[Move], point: Point2, tol: f64, grid: f64, shift: Point2) ->
             || m.spiral.is_some()
             || m.contoured()
             || m.role != first.role
+            || m.local_rate != first.local_rate
             || m.from != end
             || (i > 0 && (m.seam || m.starts_path))
             || m.width != first.width
@@ -259,6 +298,10 @@ mod tests {
         let mut path = circle(128, 1.);
         let original = path[4];
         for change in [
+            Move {
+                local_rate: 1,
+                ..original
+            },
             Move {
                 role: Role::InnerWall,
                 ..original

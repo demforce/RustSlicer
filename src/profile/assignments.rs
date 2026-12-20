@@ -3,14 +3,7 @@
 use super::{Details, details::field};
 use serde_json::{Map, Value};
 
-const MODEL: [&str; 6] = [
-    "outer_wall_filament_id",
-    "inner_wall_filament_id",
-    "sparse_infill_filament_id",
-    "internal_solid_filament_id",
-    "top_surface_filament_id",
-    "bottom_surface_filament_id",
-];
+const MODEL: [&str; 6] = crate::mesh::LayerRange::MATERIAL_OPTIONS;
 pub(super) const SUPPORT: [&str; 2] = ["support_filament", "support_interface_filament"];
 
 pub(super) fn supports(key: &str) -> bool {

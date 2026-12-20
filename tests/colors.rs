@@ -309,3 +309,262 @@ fn invalid_joint_options_are_rejected_even_without_paint() {
         );
     }
 }
+
+#[test]
+fn small_painted_roof_bridges_in_the_upper_filament() {
+    use orca_rust_core::job::Role;
+    for mode in ["classic", "arachne"] {
+        for limit in [0, 15] {
+            let job = painted(
+                8..10,
+                2,
+                json!({
+                    "wall_generator":mode, "top_color_penetration_layers":4,
+                    "top_shell_layers":1,"bottom_shell_layers":1,
+                    "top_shell_thickness":0,"bottom_shell_thickness":0,
+                    "sparse_infill_density":"20%","sparse_infill_pattern":"rectilinear",
+                    "infill_direction":0, "solid_infill_direction":0,
+                    "minimum_sparse_infill_area":limit,"infill_wall_overlap":"15%",
+                    "top_bottom_infill_wall_overlap":"25%"
+                }),
+            )
+            .unwrap();
+            let mut found = false;
+            for (i, m) in job.layers()[6].moves.iter().enumerate() {
+                if m.extrude && m.role == Role::InternalBridge {
+                    found = true;
+                    assert!(
+                        job.painted(6)
+                            .iter()
+                            .any(|span| span.movement == i && span.filament == 2)
+                    );
+                }
+            }
+            assert_eq!(found, limit > 0, "{mode} {limit}");
+        }
+    }
+}
+
+#[test]
+fn bridge_ends_cross_the_frame_without_repainting_its_walls() {
+    use orca_rust_core::job::Role;
+    for mode in ["classic", "arachne"] {
+        for (faces, layer, axis) in [(8..10, 6, 0), (10..12, 3, 1)] {
+            let job = painted(
+                faces,
+                2,
+                json!({
+                    "wall_generator":mode, "top_color_penetration_layers":4,
+                    "bottom_color_penetration_layers":4,
+                    "top_shell_layers":1,"bottom_shell_layers":1,
+                    "top_shell_thickness":0,"bottom_shell_thickness":0,
+                    "sparse_infill_density":"20%","sparse_infill_pattern":"rectilinear",
+                    "infill_direction":0, "solid_infill_direction":0,
+                    "infill_anchor_max":0, "minimum_sparse_infill_area":15,
+                    "infill_wall_overlap":"15%", "top_bottom_infill_wall_overlap":"25%"
+                }),
+            )
+            .unwrap();
+            let origin = [16., 39.][axis];
+            let mut rows = [0; 3];
+            let mut frame_wall = false;
+            for (i, m) in job.layers()[layer]
+                .moves
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.extrude)
+            {
+                let painted = job
+                    .painted(layer)
+                    .iter()
+                    .any(|span| span.movement == i && span.filament == 2);
+                let a = m.from[axis] - origin;
+                let b = m.to[axis] - origin;
+                if m.role == Role::InternalBridge {
+                    assert!(painted);
+                    let strip = if a.max(b) < -2. {
+                        0
+                    } else if a.min(b) > 2. {
+                        2
+                    } else {
+                        assert!(
+                            a.abs().max(b.abs()) < 1.5,
+                            "bridge crosses the inner wall {m:?}"
+                        );
+                        1
+                    };
+                    if (a - b).abs() > 0.5 {
+                        rows[strip] += 1;
+                    }
+                } else if a.abs().max(b.abs()) > 3.7 {
+                    assert!(!painted);
+                    frame_wall = true;
+                }
+                assert_ne!(m.role, Role::Sparse);
+            }
+            assert!(frame_wall);
+            assert_eq!(rows, [7, 6, 7], "{mode} on layer {layer}");
+            let supports = job.layers()[layer - 1]
+                .moves
+                .iter()
+                .filter(|m| {
+                    m.extrude && m.role == Role::Solid && (m.from[axis] - origin).abs() > 3.
+                })
+                .count();
+            assert_eq!(supports, 2);
+        }
+    }
+}
+
+#[test]
+fn diagonal_bridge_ignores_rows_hidden_under_the_painted_boundary() {
+    use orca_rust_core::job::Role;
+    let job = painted(
+        8..10,
+        2,
+        json!({
+            "wall_generator":"arachne", "top_color_penetration_layers":4,
+            "top_shell_layers":1,"bottom_shell_layers":1,
+            "top_shell_thickness":0,"bottom_shell_thickness":0,
+            "sparse_infill_density":"30%","sparse_infill_pattern":"rectilinear",
+            "infill_direction":45,"solid_infill_direction":0, "infill_anchor_max":0,
+            "minimum_sparse_infill_area":15,"infill_wall_overlap":"15%",
+            "top_bottom_infill_wall_overlap":"25%"
+        }),
+    )
+    .unwrap();
+    let mut length = 0.;
+    let mut sides = [false; 2];
+    for m in job.layers()[6]
+        .moves
+        .iter()
+        .filter(|m| m.extrude && m.role == Role::InternalBridge)
+    {
+        let [x, y] = m.to;
+        length += (x - m.from[0]).hypot(y - m.from[1]);
+        if (x - 16.).abs() > 2. && (y - 39.).abs() > 2. {
+            sides[usize::from(x > 16.)] = true;
+        }
+    }
+    assert_eq!(sides, [true; 2]);
+    // Orca 2.5.4 deposits 6.16 mm³ with a round 0.4 mm bead.
+    let volume = length * std::f64::consts::PI * 0.2_f64.powi(2);
+    assert!((volume - 6.16).abs() < 0.25, "{volume}");
+}
+
+#[test]
+fn painted_bridges_follow_the_lower_infill_across_materials() {
+    use orca_rust_core::job::Role;
+    // Internal bridge volumes in Orca 2.5.4 with a round 0.4 mm bead.
+    for (pattern, faces, layer, expected) in [
+        ("crosshatch", 8..10, 6, 7.011),
+        ("crosshatch", 10..12, 3, 7.845),
+        ("grid", 8..10, 6, 7.906),
+        ("gyroid", 10..12, 3, 7.840),
+    ] {
+        let job = painted(
+            faces,
+            2,
+            json!({
+                "wall_generator":"arachne", "top_color_penetration_layers":4,
+                "bottom_color_penetration_layers":4,
+                "top_shell_layers":1,"bottom_shell_layers":1,
+                "top_shell_thickness":0,"bottom_shell_thickness":0,
+                "sparse_infill_density":"15%","sparse_infill_pattern":pattern,
+                "infill_direction":45,"solid_infill_direction":0, "infill_anchor_max":0,
+                "minimum_sparse_infill_area":15,"infill_wall_overlap":"15%",
+                "top_bottom_infill_wall_overlap":"25%"
+            }),
+        )
+        .unwrap();
+        let mut length = 0.;
+        let mut direction = None;
+        let mut ends = false;
+        for (i, m) in job.layers()[layer]
+            .moves
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.extrude && m.role == Role::InternalBridge)
+        {
+            assert!(
+                job.painted(layer)
+                    .iter()
+                    .any(|span| span.movement == i && span.filament == 2)
+            );
+            ends |= (m.to[0] - 16.).abs().max((m.to[1] - 39.).abs()) > 2.;
+            let dx = m.to[0] - m.from[0];
+            let dy = m.to[1] - m.from[1];
+            let dist = dx.hypot(dy);
+            length += dist;
+            // Ignore short connectors between the parallel bridge strands.
+            if dist > 1.2 {
+                let (x, y) = *direction.get_or_insert((dx / dist, dy / dist));
+                assert!((x * dy - y * dx).abs() < 0.002, "{pattern} {layer} {m:?}");
+            }
+        }
+        let volume = length * std::f64::consts::PI * 0.2_f64.powi(2);
+        assert!(ends && direction.is_some());
+        assert!(
+            (volume - expected).abs() < 0.1,
+            "{pattern} {layer} {volume}"
+        );
+    }
+}
+
+#[test]
+fn painted_crossed_infill_uses_the_dominant_bridge_direction() {
+    use orca_rust_core::job::Role;
+    // OrcaSlicer 2.5.4. The central crossing remains in both Grid cases.
+    // The wider frame exposes additional anchors at depth four.
+    for mode in ["classic", "arachne"] {
+        for (pattern, depth, angle, density, expected) in [
+            ("grid", 3, 0, "20%", 90_f64),
+            ("grid", 4, 0, "20%", 0.),
+            ("grid", 4, 30, "20%", 30.),
+            ("triangles", 4, 45, "15%", 15.),
+            ("cubic", 4, 45, "15%", 15.),
+            ("tri-hexagon", 4, 0, "20%", 150.),
+            // These forecasts must precede the final short stitches.
+            // Voting on the joined extrusion paths gives 170° and 169.5°.
+            ("honeycomb", 4, 45, "15%", 105.),
+            ("tpmsfk", 4, 0, "20%", 124.476),
+        ] {
+            let job = painted(
+                10..12,
+                2,
+                json!({
+                    "wall_generator":mode,"bottom_color_penetration_layers":depth,
+                    "top_shell_layers":1,"bottom_shell_layers":1,
+                    "top_shell_thickness":0,"bottom_shell_thickness":0,
+                    "sparse_infill_density":density,"sparse_infill_pattern":pattern,
+                    "infill_direction":angle,"solid_infill_direction":0,"infill_anchor_max":0,
+                    "minimum_sparse_infill_area":(if depth==3 {20}else{15}),
+                    "infill_wall_overlap":"15%","top_bottom_infill_wall_overlap":"25%"
+                }),
+            )
+            .unwrap();
+            let (sin, cos) = expected.to_radians().sin_cos();
+            let mut aligned = 0.;
+            let mut total = 0.;
+            for m in job.layers()[depth - 1]
+                .moves
+                .iter()
+                .filter(|m| m.extrude && m.role == Role::InternalBridge)
+            {
+                let dx = m.to[0] - m.from[0];
+                let dy = m.to[1] - m.from[1];
+                let length = dx.hypot(dy);
+                if length > 1.2 {
+                    total += length;
+                    if (dx * sin - dy * cos).abs() < 0.002 {
+                        aligned += length;
+                    }
+                }
+            }
+            assert!(
+                aligned > 0.8 * total,
+                "{mode} {pattern} {depth} {angle}: {aligned} / {total}"
+            );
+        }
+    }
+}

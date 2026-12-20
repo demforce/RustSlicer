@@ -3,6 +3,30 @@ use super::{Job, layer_change::number};
 use serde_json::Value;
 use std::{path::Path, sync::Arc};
 
+// A reproducible build can pin the script and filename clocks to one UTC instant.
+pub(super) fn clock() -> time::OffsetDateTime {
+    if let Some(t) = std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .and_then(|seconds| time::OffsetDateTime::from_unix_timestamp(seconds).ok())
+    {
+        return t;
+    }
+    time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc())
+}
+
+pub(super) fn timestamp(t: time::OffsetDateTime) -> String {
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second()
+    )
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Export {
     pub(super) filename: Option<Arc<str>>,
@@ -165,18 +189,7 @@ impl Format<'_> {
                         .into(),
                 );
             }
-            "timestamp" => {
-                let t = self.stamp;
-                return Some(format!(
-                    "{:04}{:02}{:02}-{:02}{:02}{:02}",
-                    t.year(),
-                    u8::from(t.month()),
-                    t.day(),
-                    t.hour(),
-                    t.minute(),
-                    t.second()
-                ));
-            }
+            "timestamp" => return Some(timestamp(self.stamp)),
             "year" => self.stamp.year() as f64,
             "month" => u8::from(self.stamp.month()) as f64,
             "day" => self.stamp.day() as f64,
@@ -320,8 +333,7 @@ impl Job {
         let format = Format {
             job: self,
             base,
-            stamp: time::OffsetDateTime::now_local()
-                .unwrap_or_else(|_| time::OffsetDateTime::now_utc()),
+            stamp: clock(),
         };
         portable(
             format

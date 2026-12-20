@@ -60,7 +60,7 @@ def simulate(args, vendor, selection, choice, changes, error):
         raise ValueError((selection, choice, fixed.stderr[-300:], manual.stderr[-300:]))
     if 'Avviso preset:' in fixed.stderr:
         raise ValueError((selection, fixed.stderr[:330]))
-    layers, moves = validate_gcode(fixed.stdout, selection)
+    layers, moves = validate_gcode(fixed.stdout, selection, fixed.stderr)
     return dict(vendor=vendor, selection=json.dumps(selection, sort_keys=True),
                 choice=choice, manual=json.dumps(changes), layers=layers, moves=moves,
                 sha256=sha256(fixed.stdout.encode()).hexdigest())

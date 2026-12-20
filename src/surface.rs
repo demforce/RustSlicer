@@ -1,4 +1,5 @@
 //! Solid-surface controls independent of the perimeter gap-fill switch.
+mod options;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GapTarget {
     Nowhere,
@@ -18,17 +19,6 @@ pub enum Plane {
     Archimedean,
     Octagram,
 }
-impl Plane {
-    pub(crate) fn parse(value: &str) -> Option<Self> {
-        match value {
-            "hilbertcurve" => Some(Self::Hilbert),
-            "archimedeanchords" => Some(Self::Archimedean),
-            "octagramspiral" => Some(Self::Octagram),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Center {
     Surface,
@@ -44,6 +34,7 @@ pub enum Pattern {
     Monotonic,
     MonotonicLine,
     Concentric,
+    SpiralInset,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Order {
@@ -127,6 +118,25 @@ pub enum Counterbore {
     None,
     Partial,
     Sacrificial,
+}
+
+impl Counterbore {
+    pub const CHOICES: [Self; 3] = [Self::None, Self::Partial, Self::Sacrificial];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Partial => "partiallybridge",
+            Self::Sacrificial => "sacrificiallayer",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Result<Self, String> {
+        Self::CHOICES
+            .into_iter()
+            .find(|mode| mode.name() == value)
+            .ok_or_else(|| format!("Valore non valido per counterbore_hole_bridging: {value}"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -236,7 +246,7 @@ impl InternalBridge {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DensityMode {
     Disabled,
     DistanceWarp,
@@ -468,6 +478,23 @@ impl Surface {
         if !(1..=10).contains(&self.multiline) {
             return Err("fill_multiline deve essere un intero da 1 a 10.".into());
         }
+        // Orca's 1000 mm literal limit is independent of the percentage
+        // of sparse pitch. Both anchor fields accept the same units.
+        for (key, amount) in [
+            ("infill_anchor", self.anchor),
+            ("infill_anchor_max", self.anchor_max),
+        ] {
+            let max = if amount.percent {
+                f64::from(f32::MAX)
+            } else {
+                1000.
+            };
+            if !(0.0..=max).contains(&amount.value) {
+                return Err(format!(
+                    "{key} richiede una lunghezza da 0 a 1000 mm o una percentuale non negativa."
+                ));
+            }
+        }
         if !(0.0..=1000.).contains(&self.top_expansion)
             || !(0.0..=10.).contains(&self.expansion_margin)
             || !(0.0..=100.).contains(&self.top.density)
@@ -475,8 +502,6 @@ impl Surface {
             || !(0.0..=1000.).contains(&self.top.thickness)
             || !(0.0..=1000.).contains(&self.bottom.thickness)
             || !(0.0..=1e6).contains(&self.min_sparse_area)
-            || !(0.0..=1000.).contains(&self.anchor_max.value)
-            || !(0.0..=1000.).contains(&self.anchor.value)
             || !(0.0..=1000.).contains(&self.combine_height.value)
             || !(0.0..=100.).contains(&self.overlap)
             || !(0.0..=100.).contains(&self.face_overlap)
@@ -496,5 +521,90 @@ impl Surface {
             return Err("Angolo o parametri stiratura non validi.".into());
         }
         Ok(())
+    }
+}
+
+/// Filament overrides are resolved after process settings, including those
+/// supplied by a height range. A nil entry leaves the process value active.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct IroningOverrides {
+    pub flow: bool,
+    pub speed: bool,
+    pub spacing: bool,
+    pub inset: bool,
+}
+
+/// Keep the process value behind each filament override. An explicit
+/// nil on a child region can uncover it after several nested modifiers.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct IroningValues {
+    speed: Option<f64>,
+    flow: Option<f64>,
+    spacing: Option<f64>,
+    inset: Option<f64>,
+}
+
+impl IroningValues {
+    pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
+        let invalid = || format!("Valore non valido per {key}: {value}");
+        let (field, range) = match key {
+            "filament_ironing_speed" => (&mut self.speed, 1.0..=5000.),
+            "filament_ironing_flow" => (&mut self.flow, 0.0..=100.),
+            "filament_ironing_spacing" => (&mut self.spacing, 0.01..=1.),
+            "filament_ironing_inset" => (&mut self.inset, 0.0..=100.),
+            _ => return Err(invalid()),
+        };
+        let text = if key == "filament_ironing_flow" {
+            value.strip_suffix('%').unwrap_or(value)
+        } else {
+            value
+        };
+        *field = if value == "nil" {
+            None
+        } else {
+            Some(
+                text.parse::<f64>()
+                    .ok()
+                    .filter(|v| range.contains(v))
+                    .ok_or_else(invalid)?,
+            )
+        };
+        Ok(())
+    }
+
+    /// Swap only the fields supplied by the filament. Calling this again
+    /// restores the process and returns the active filament values.
+    pub fn exchange(mut self, surface: &mut Surface) -> Self {
+        for (slot, target) in [
+            (&mut self.speed, &mut surface.speed),
+            (&mut self.flow, &mut surface.flow),
+            (&mut self.spacing, &mut surface.spacing),
+            (&mut self.inset, &mut surface.inset),
+        ] {
+            if let Some(value) = slot {
+                std::mem::swap(value, target);
+            }
+        }
+        self
+    }
+
+    // Motion is also constructed directly by library clients, without a
+    // profile decoder. In that case use the supplied value as the fallback.
+    pub fn for_profile(self, flags: IroningOverrides, s: &Surface) -> Self {
+        Self {
+            speed: flags.speed.then_some(self.speed.unwrap_or(s.speed)),
+            flow: flags.flow.then_some(self.flow.unwrap_or(s.flow)),
+            spacing: flags.spacing.then_some(self.spacing.unwrap_or(s.spacing)),
+            inset: flags.inset.then_some(self.inset.unwrap_or(s.inset)),
+        }
+    }
+
+    pub fn flags(self) -> IroningOverrides {
+        IroningOverrides {
+            speed: self.speed.is_some(),
+            flow: self.flow.is_some(),
+            spacing: self.spacing.is_some(),
+            inset: self.inset.is_some(),
+        }
     }
 }

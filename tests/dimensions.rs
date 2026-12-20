@@ -249,3 +249,143 @@ fn round_bore_produces_four_wall_wipes_per_layer_without_gap_fragments() {
     assert_eq!(job.simulation_gcode().matches(";WIPE_START").count(), 40);
     assert!((job.distance(Role::Wipe) - 80.).abs() < 1e-6);
 }
+
+fn bore_modifier(y0: f64, y1: f64, opts: &[(&str, &str)]) -> orca_rust_core::mesh::InfillVolume {
+    let edge = |z| vec![[6., y0, z], [14., y0, z], [14., y1, z], [6., y1, z]];
+    orca_rust_core::mesh::InfillVolume {
+        faces: support::loft(vec![edge(-0.2), edge(2.2)], [10., (y0 + y1) / 2.]),
+        options: opts
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    }
+}
+
+fn bore_radii(job: &Job) -> Vec<f64> {
+    job.layers()
+        .iter()
+        .map(|l| {
+            l.moves
+                .iter()
+                .filter(|m| m.role == Role::OuterWall)
+                .flat_map(|m| [m.from, m.to])
+                .map(|p| (p[0] - 20.).hypot(p[1] - 20.))
+                .filter(|r| *r < 5.)
+                .fold(0., f64::max)
+        })
+        .collect()
+}
+
+#[test]
+fn polyhole_modifiers_need_a_complete_contour_and_survive_3mf() {
+    use orca_rust_core::mesh::{Model, Pose};
+    let mut mesh = tube();
+    let plain = bore_radii(&slice(&mesh, "{}").unwrap());
+    let enabled = r#"{"hole_to_polyhole":1}"#;
+    let global = bore_radii(&slice(&mesh, enabled).unwrap());
+    assert!(global[0] > plain[0] + 0.1);
+    let half = |a, b| bore_modifier(a, b, &[("hole_to_polyhole", "1")]);
+    mesh.set_infill_volumes(vec![half(6., 10.)]).unwrap();
+    assert_eq!(bore_radii(&slice(&mesh, "{}").unwrap()), plain);
+    mesh.set_infill_volumes(vec![half(6., 10.), half(10., 14.)])
+        .unwrap();
+    assert_eq!(bore_radii(&slice(&mesh, "{}").unwrap()), global);
+    // A cut between two sampled vertices also breaks the contour.
+    mesh.set_infill_volumes(vec![bore_modifier(
+        10.05,
+        10.06,
+        &[("hole_to_polyhole", "0")],
+    )])
+    .unwrap();
+    assert_eq!(bore_radii(&slice(&mesh, enabled).unwrap()), plain);
+    mesh.set_layer_ranges(vec![
+        "0,2,0.2,hole_to_polyhole=1,hole_to_polyhole_threshold=2%"
+            .parse()
+            .unwrap(),
+    ])
+    .unwrap();
+    mesh.set_infill_volumes(vec![bore_modifier(
+        6.,
+        14.,
+        &[
+            ("hole_to_polyhole_twisted", "0"),
+            ("hole_to_polyhole_max_edges", "6"),
+        ],
+    )])
+    .unwrap();
+    let cap = bore_radii(&slice(&mesh, "{}").unwrap());
+    assert!(cap[0] > global[0] + 0.1);
+    let bytes = mesh.to_3mf(Pose::default(), [20., 20.]).unwrap();
+    let restored = Model::from_3mf(&bytes).unwrap().mesh;
+    assert_eq!(restored.layer_ranges(), mesh.layer_ranges());
+    assert_eq!(
+        restored.infill_volumes()[0].options,
+        mesh.infill_volumes()[0].options
+    );
+    for (a, b) in bore_radii(&slice(&restored, "{}").unwrap())
+        .into_iter()
+        .zip(cap)
+    {
+        close(a, b);
+    }
+}
+
+#[test]
+fn polyhole_ranges_use_the_first_confirmed_run_for_each_hole() {
+    let mut mesh = tube();
+    let enabled = r#"{"hole_to_polyhole":1}"#;
+    let global = bore_radii(&slice(&mesh, enabled).unwrap());
+    let plain = bore_radii(&slice(&mesh, "{}").unwrap());
+    for (range, config, active) in [
+        ("0.6,1.4,0.2,hole_to_polyhole=0", enabled, 0..3),
+        ("0.6,1.4,0.2,hole_to_polyhole=1", "{}", 3..7),
+        ("0.4,0.6,0.2,hole_to_polyhole=1", "{}", 0..0),
+        ("0,0.2,0.2,hole_to_polyhole=1", "{}", 0..1),
+    ] {
+        mesh.set_layer_ranges(vec![range.parse().unwrap()]).unwrap();
+        for (i, r) in bore_radii(&slice(&mesh, config).unwrap())
+            .into_iter()
+            .enumerate()
+        {
+            close(
+                r,
+                if active.contains(&i) {
+                    global[i]
+                } else {
+                    plain[i]
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_local_polyhole_options_are_rejected_before_replacing_the_mesh_settings() {
+    let mut mesh = tube();
+    mesh.set_layer_ranges(vec!["0,2,0.2,hole_to_polyhole=1".parse().unwrap()])
+        .unwrap();
+    mesh.set_infill_volumes(vec![bore_modifier(
+        6.,
+        14.,
+        &[("hole_to_polyhole_twisted", "0")],
+    )])
+    .unwrap();
+    let ranges = mesh.layer_ranges().to_vec();
+    let volumes = mesh.infill_volumes().to_vec();
+    for (key, v) in [
+        ("hole_to_polyhole", "2"),
+        ("hole_to_polyhole_twisted", "-1"),
+        ("hole_to_polyhole_max_edges", "2"),
+        ("hole_to_polyhole_threshold", "-1%"),
+    ] {
+        let mut bad = ranges.clone();
+        bad[0].options.insert(key.into(), v.into());
+        assert!(mesh.set_layer_ranges(bad).is_err());
+        assert!(
+            mesh.set_infill_volumes(vec![bore_modifier(6., 14., &[(key, v)])])
+                .is_err()
+        );
+        assert_eq!(mesh.layer_ranges(), ranges);
+        assert_eq!(mesh.infill_volumes(), volumes);
+    }
+}

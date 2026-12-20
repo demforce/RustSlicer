@@ -39,6 +39,14 @@ impl Plate {
         Self::Supertack,
     ];
 
+    /// Legacy printer presets use one-based plate numbers.
+    pub(crate) fn from_default(name: &str) -> Option<Self> {
+        let number = name.parse::<usize>().ok();
+        Self::ALL
+            .into_iter()
+            .find(|p| p.name().eq_ignore_ascii_case(name) || number == Some(*p as usize + 1))
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Cool => "Cool Plate",

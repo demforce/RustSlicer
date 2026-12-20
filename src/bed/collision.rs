@@ -1,6 +1,7 @@
 //! Closed vertical prisms in model coordinates. A material keep-out remains
 //! separate: it excludes deposition but is legal to cross on a travel move.
 use super::{Bed, points};
+use crate::job::gcode::RadiusArc;
 use crate::mesh::{Mesh, Point};
 use geo::{
     BooleanOps, BoundingRect, Coord, Distance, Euclidean, InteriorPoint, Intersects, Line,
@@ -86,18 +87,24 @@ impl Collision {
                 || radius > 0. && Euclidean.distance(line, &self.footprint) < radius)
     }
 
-    // Clip a segment to the height interval before testing its XY projection.
-    fn motion(&self, from: Point, to: Point) -> bool {
+    // Both linear moves and helices interpolate Z uniformly.
+    fn active_span(&self, from: Point, to: Point) -> Option<(f64, f64)> {
         if !self.active(from[2], to[2]) {
-            return false;
+            return None;
         }
         let dz = to[2] - from[2];
-        let (a, b) = if dz.abs() < EPS {
+        Some(if dz.abs() < EPS {
             (0., 1.)
         } else {
             let enter = (self.bottom - from[2]) / dz;
             let exit = (self.top - from[2]) / dz;
             (enter.min(exit).clamp(0., 1.), enter.max(exit).clamp(0., 1.))
+        })
+    }
+
+    fn motion(&self, from: Point, to: Point) -> bool {
+        let Some((a, b)) = self.active_span(from, to) else {
+            return false;
         };
         let at = |t: f64| {
             [
@@ -106,6 +113,57 @@ impl Collision {
             ]
         };
         self.hits(&Line::new(at(a), at(b)), 0.)
+    }
+
+    // A helix may clear the prism before reaching an edge. Clip its
+    // angular interval first, including contacts at the two height caps.
+    fn arc_motion(&self, from: Point, to: Point, arc: RadiusArc) -> bool {
+        let Some((a, b)) = self.active_span(from, to) else {
+            return false;
+        };
+        let [i, j] = arc.center;
+        let radius = i.hypot(j);
+        let initial = (-j).atan2(-i);
+        let start = initial + a * arc.sweep;
+        let sweep = (b - a) * arc.sweep.abs();
+        for t in [a, b] {
+            let p = if t == 0. {
+                [from[0], from[1]]
+            } else if t == 1. {
+                [to[0], to[1]]
+            } else {
+                let (sin, cos) = (initial + t * arc.sweep).sin_cos();
+                [from[0] + i + radius * cos, from[1] + j + radius * sin]
+            };
+            if self.hits(&Line::new(p, p), EPS) {
+                return true;
+            }
+        }
+        self.footprint.exterior().lines().any(|edge| {
+            let dx = edge.dx();
+            let dy = edge.dy();
+            let len = dx.hypot(dy);
+            if len == 0. {
+                return false;
+            }
+            let (ux, uy) = (dx / len, dy / len);
+            let x = edge.start.x - from[0] - i;
+            let y = edge.start.y - from[1] - j;
+            let along = -x * ux - y * uy;
+            let distance = (x * uy - y * ux).abs();
+            if distance > radius + EPS {
+                return false;
+            }
+            let half = ((radius - distance).max(0.) * (radius + distance)).sqrt();
+            [along - half, along + half].into_iter().any(|t| {
+                if t < -EPS || t > len + EPS {
+                    return false;
+                }
+                let angle = (y + uy * t).atan2(x + ux * t);
+                let turn = ((angle - start) * arc.sweep.signum()).rem_euclid(TAU);
+                turn <= sweep + EPS / radius
+            })
+        })
     }
 
     fn intersects(&self, mesh: &Mesh, offset: [f64; 2], lift: f64) -> bool {
@@ -304,29 +362,80 @@ impl Bed {
     pub(crate) fn verify(&self, offset: [f64; 2], code: &str) -> Result<(), String> {
         let mut pos = [0.; 3];
         let mut known = false;
+        let mut relative = false;
         for (index, line) in code.lines().enumerate() {
-            let mut words = line.split_ascii_whitespace();
-            if !matches!(words.next(), Some("G1" | "G2" | "G3")) {
-                continue;
-            }
+            let mut words = line.split(';').next().unwrap().split_whitespace();
+            let kind = match words.next() {
+                Some(mode @ ("G90" | "G91")) => {
+                    relative = mode == "G91";
+                    continue;
+                }
+                Some(movement @ ("G0" | "G1" | "G2" | "G3")) => movement,
+                _ => continue,
+            };
+            let mut radius = None;
+            let mut center = [0.; 2];
             let mut end = pos;
             let mut xy = false;
-            for word in words.take_while(|s| !s.starts_with(';')) {
-                let Some(axis) = "XYZ".find(word.as_bytes()[0] as char) else {
+            for word in words {
+                if matches!(kind, "G2" | "G3")
+                    && let Some(axis) = "IJ".find(word.as_bytes()[0] as char)
+                {
+                    center[axis] = word[1..]
+                        .parse::<f64>()
+                        .map_err(|_| "Centro non valido nel G-code.")?;
+                    continue;
+                }
+                if matches!(kind, "G2" | "G3")
+                    && let Some(r) = word.strip_prefix('R')
+                {
+                    radius = Some(
+                        r.parse::<f64>()
+                            .map_err(|_| "Raggio non valido nel G-code.")?,
+                    );
+                    continue;
+                }
+                let Some(axis) = "XYZ".find((word.as_bytes()[0] as char).to_ascii_uppercase())
+                else {
                     continue;
                 };
                 xy |= axis != 2;
                 end[axis] = word[1..]
                     .parse::<f64>()
                     .map_err(|_| "Posizione non valida nel G-code.")?;
-                if axis < 2 {
+                if relative {
+                    end[axis] += pos[axis];
+                } else if axis < 2 {
                     end[axis] += offset[axis];
                 }
             }
             let start = if known { pos } else { end };
-            if (known && pos != end || !known && xy)
-                && let Some(i) = self.collisions.iter().position(|c| c.motion(start, end))
-            {
+            let arc = if let Some(r) = radius {
+                Some(
+                    RadiusArc::new([end[0] - start[0], end[1] - start[1]], r, kind == "G3")
+                        .ok_or("Arco di avvio non valido nel G-code.")?,
+                )
+            } else if !xy && center != [0.; 2] {
+                if !known {
+                    return Err("Posizione di partenza dell’elica sconosciuta.".into());
+                }
+                Some(RadiusArc {
+                    center,
+                    sweep: if kind == "G3" { TAU } else { -TAU },
+                })
+            } else {
+                None
+            };
+            let conflict = if let Some(arc) = arc {
+                self.collisions
+                    .iter()
+                    .position(|c| c.arc_motion(start, end, arc))
+            } else if known && pos != end || !known && xy {
+                self.collisions.iter().position(|c| c.motion(start, end))
+            } else {
+                None
+            };
+            if let Some(i) = conflict {
                 return Err(format!(
                     "Movimento nella riga {} del G-code dentro il volume di collisione {}.",
                     index + 1,
@@ -343,6 +452,53 @@ impl Bed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_turn_helix_clips_angle_to_collision_height() {
+        let mut bed = Bed::default();
+        let lift = "G1 X90 Y90 Z1\nG2 I10 J0 Z5 F600";
+        // Clockwise from the left: Y=100 at Z=2, Y=80 at Z=4.
+        for band in ["1.9..2.1", "1.99..2.01"] {
+            bed.configure(
+                "shared",
+                &format!("{band};99x99,101x99,101x101,99x101"),
+                "",
+                100.,
+            )
+            .unwrap();
+            assert!(bed.verify([0.; 2], lift).is_err());
+            assert!(bed.verify([0.; 2], &lift.replace("G2", "G3")).is_ok());
+            assert!(bed.verify([3., 0.], lift).is_ok());
+            assert!(
+                bed.verify([0.; 2], &lift.replace("G2", "G91\nG1 X3\nG90\nG2"))
+                    .is_ok()
+            );
+            assert!(
+                bed.verify([0.; 2], &lift.replace("G2 I10 J0", "G1"))
+                    .is_ok()
+            );
+        }
+        bed.configure("shared", "3..5;99x100,101x100,101x101,99x101", "", 100.)
+            .unwrap();
+        assert!(bed.verify([0.; 2], lift).is_ok());
+        assert!(bed.verify([0.; 2], &lift.replace("G2", "G3")).is_err());
+    }
+
+    #[test]
+    fn radius_purge_checks_the_sweep_not_its_chord() {
+        let mut bed = Bed::default();
+        bed.configure("shared", "0.5..1.1;99x89,101x89,101x90,99x90", "", 100.)
+            .unwrap();
+        let lower = "G0 X90 Y100 Z1\nG3 X110 Y100 R10 E3 F600";
+        assert!(bed.verify([0.; 2], lower).is_err()); // tangent contact
+        assert!(bed.verify([0.; 2], &lower.replace("G3", "G2")).is_ok());
+        assert!(bed.verify([0.; 2], &lower.replace("Z1", "Z2")).is_ok());
+        assert!(bed.verify([0., 1.], lower).is_ok());
+        bed.configure("shared", "0..2;99x99,101x99,101x101,99x101", "", 100.)
+            .unwrap();
+        assert!(bed.verify([0.; 2], lower).is_ok());
+        assert!(bed.verify([0.; 2], "G1 X90 Y100 Z1\nG1 X110").is_err());
+    }
+
     #[test]
     fn formatted_moves_include_diagonals_vertical_transits_and_collinear_contacts() {
         let mut bed = Bed::default();

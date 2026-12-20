@@ -52,6 +52,66 @@ impl ContourZ {
     }
 }
 
+// PrintObjectSlice uses one sampling offset for every region, including
+// layers outside the modifier. Preserve the individual limits for ContourZ.
+// Before slicing, bounds identify possible parents of an overlapping volume.
+pub(crate) fn sampling_minimum(mesh: &Mesh, base: ContourZ, ranges: bool) -> Option<f64> {
+    use rstar::Envelope;
+    let mut minimum = base.enabled.then_some(base.minimum);
+    let mut parents = Vec::<(AABB<Point>, bool, f64)>::new();
+    let mut register = |bounds: AABB<Point>,
+                        options: &std::collections::BTreeMap<String, String>,
+                        volume: bool| {
+        let enabled = options
+            .get("zaa_enabled")
+            .map(|v| matches!(v.as_str(), "1" | "true"));
+        let height = options.get("zaa_min_z").map(|v| v.parse::<f64>().unwrap());
+        if enabled.is_none() && height.is_none() {
+            return;
+        }
+        let mut active = base.enabled;
+        let mut offset = base.minimum;
+        if volume {
+            for &(area, on, z) in &parents {
+                if bounds.intersects(&area) {
+                    active |= on;
+                    if on || enabled == Some(true) {
+                        offset = offset.min(z);
+                    }
+                }
+            }
+        }
+        let active = enabled.unwrap_or(active);
+        let offset = height.unwrap_or(offset);
+        if active {
+            minimum = Some(minimum.map_or(offset, |z| z.min(offset)));
+        }
+        parents.push((bounds, active, offset));
+    };
+    if ranges {
+        for range in mesh.layer_ranges() {
+            register(
+                AABB::from_corners(
+                    [f64::MIN, f64::MIN, mesh.base() + range.start],
+                    [f64::MAX, f64::MAX, mesh.base() + range.end],
+                ),
+                &range.options,
+                false,
+            );
+        }
+    }
+    for volume in mesh.infill_volumes() {
+        if volume.options.contains_key("zaa_enabled") || volume.options.contains_key("zaa_min_z") {
+            register(
+                AABB::from_points(volume.faces.iter().flatten()),
+                &volume.options,
+                true,
+            );
+        }
+    }
+    minimum
+}
+
 // Barycentric coordinates of a vertical ray in the projected triangle.
 // Each face is indexed once, even if it spans many layers.
 struct Facet {
@@ -100,8 +160,7 @@ impl Facet {
 pub(crate) struct Index {
     facets: RTree<Facet>,
     position: Point2,
-    settings: ContourZ,
-    slope: f64,
+    minimum: f64,
 }
 
 struct Span<'a> {
@@ -113,6 +172,7 @@ struct Span<'a> {
     high: f64,
     radius: f64,
     wall: bool,
+    slope: f64,
 }
 
 impl Span<'_> {
@@ -140,7 +200,7 @@ impl Span<'_> {
                 .for_each(probe);
         }
         let mut d = nearest - self.top;
-        if self.wall && slope > self.index.slope && d > self.low {
+        if self.wall && slope > self.slope && d > self.low {
             d = (d - self.radius * slope).max(self.low);
         }
         if d > self.high + 0.03 || (self.wall && d > 0.) || d.abs() < 1e-6 {
@@ -151,7 +211,7 @@ impl Span<'_> {
 }
 
 impl Index {
-    pub fn new(mesh: &Mesh, position: Point2, settings: ContourZ) -> Self {
+    pub fn new(mesh: &Mesh, position: Point2, minimum: f64) -> Self {
         let facets = RTree::bulk_load(
             mesh.triangles()
                 .iter()
@@ -162,12 +222,7 @@ impl Index {
         Self {
             facets,
             position,
-            settings,
-            slope: if settings.wall_angle == 0. {
-                1.
-            } else {
-                settings.wall_angle.to_radians().sin()
-            },
+            minimum,
         }
     }
 
@@ -186,32 +241,49 @@ impl Index {
         let input = paths.moves.split_off(start);
         paths.remaining += input.len();
         let h = band.thickness;
-        let top = plane + h - self.settings.minimum;
+        let top = plane + h - self.minimum;
         let mut samples = Vec::new();
         let mut local = Vec::with_capacity(9);
         for m in input {
+            let settings = if m.local_rate == 0 {
+                paths.surface.contour
+            } else {
+                paths.local_fill.rates[usize::from(m.local_rate) - 1]
+                    .surface
+                    .contour
+            };
             let wall = matches!(m.role, Role::InnerWall | Role::OuterWall);
             let iron = m.role == Role::Ironing;
-            if !(wall || iron || m.role == Role::Top) || m.scarf.is_some() || m.spiral.is_some() {
+            if !settings.enabled
+                || !(wall || iron || m.role == Role::Top)
+                || m.scarf.is_some()
+                || m.spiral.is_some()
+            {
                 paths.charge(1)?;
                 paths.moves.push(m);
                 continue;
             }
+            if settings.minimum > h + 1e-6 {
+                return Err(
+                    "Quota minima del profilo Z superiore allo spessore dello strato.".into(),
+                );
+            }
             let radius = if wall { 0.5 * m.width } else { 0. };
-            let high = if iron { h } else { self.settings.minimum };
+            let high = if iron { h } else { settings.minimum };
             let span = Span {
                 index: self,
                 floor: plane,
                 top,
                 ceiling: top + radius + high + 0.03,
-                low: if iron {
-                    -h - 0.1
-                } else {
-                    self.settings.minimum - h
-                },
+                low: if iron { -h - 0.1 } else { settings.minimum - h },
                 high,
                 radius,
                 wall,
+                slope: if wall && settings.wall_angle > 0. {
+                    settings.wall_angle.to_radians().sin()
+                } else {
+                    1.
+                },
             };
             let [x, y] = self.position;
             let bounds = AABB::from_corners(

@@ -52,9 +52,13 @@ impl Track {
         self.length() + chord + 1e-6 >= factor * (min_width - correction)
     }
     pub fn ramp(&mut self, b: Point2, w: f64, v: f64) {
+        self.ramp_steps(b, w, v, ((w - v).abs() / 0.05).ceil() as usize);
+    }
+    // Preserve exact multiples of the 0.05 mm flow step when the
+    // endpoints are known in integer grid units.
+    pub fn ramp_steps(&mut self, b: Point2, w: f64, v: f64, steps: usize) {
         let a = *self.points.last().unwrap();
-        // Bound the change in volumetric flow along a taper.
-        let steps = (((w - v).abs() / 0.05).ceil() as usize).clamp(1, 64);
+        let steps = steps.clamp(1, 64);
         for k in 0..steps {
             self.points.push(if k + 1 == steps {
                 b

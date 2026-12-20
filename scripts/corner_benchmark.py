@@ -92,6 +92,11 @@ def export(exe, fixture, folder, settings, repeats, upstream):
     return text, median(times)
 
 
+def middle_spans(loops):
+    # Shift by two wall pitches to keep the residual span comparable.
+    return (i*.001 + (loops-1)*.71416 for i in range(1775, 2101, 25))
+
+
 def run(args):
     opts = json.loads(Path("examples/flow.json").read_text())
     programs = {"Orca": args.orca, "Rust": args.inspect}
@@ -105,9 +110,10 @@ def run(args):
         fixture = folder/"frame.stl"
         for loops in (1, 2, 3):
             settings = opts | dict(wall_loops=loops)
-            for i in range(190, 251, 5):
-                # Shift by two wall pitches to keep the residual span comparable.
-                t = i*.01 + (loops-2)*.71416
+            # Sweep both sides of the three-to-four-bead corner transition.
+            spans = middle_spans(loops) if args.middle else (
+                i*.01 + (loops-2)*.71416 for i in range(190, 251, 5))
+            for t in spans:
                 write(fixture, 10, 14+2*t, (10+t, 14+t))
                 for name, exe in programs.items():
                     upstream = name == "Orca"
@@ -146,6 +152,7 @@ if __name__ == "__main__":
     parser.add_argument("orca", type=Path)
     parser.add_argument("--inspect", type=Path, default=Path("target/release/examples/inspect"))
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--middle", action="store_true", help="test the split middle bead and adjacent spans")
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--repeats", type=int, default=1)
     args = parser.parse_args()

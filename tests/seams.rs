@@ -280,20 +280,34 @@ fn aligned_classic_bore_prefers_the_corner_hidden_through_more_layers() {
     // an uninterrupted run of low visibility through the stack.
     let mesh = support::frame(2., 0., 10., Some((2., 8.)));
     for position in [[6., 8.], [46., 38.]] {
-        let job = slice_at(&mesh, WallSettings::classic(), 1, position);
-        for layer in job.layers() {
-            let starts: Vec<_> = layer
-                .moves
-                .iter()
-                .filter(|m| m.seam)
-                .map(|m| m.from)
-                .collect();
-            assert_eq!(starts.len(), 2);
-            for (p, v) in starts.iter().zip([1.8, 9.8]) {
-                assert!(
-                    (p[0] - position[0] - v).hypot(p[1] - position[1] - v) < 0.0001,
-                    "{starts:?}"
-                );
+        use orca_rust_core::walls::Sequence;
+        for (sequence, expected) in [
+            (Sequence::OuterInner, [9.8, 1.8]),
+            (Sequence::InnerOuter, [1.8, 9.8]),
+        ] {
+            let job = slice_at(
+                &mesh,
+                WallSettings {
+                    sequence,
+                    ..WallSettings::classic()
+                },
+                1,
+                position,
+            );
+            for layer in job.layers() {
+                let starts: Vec<_> = layer
+                    .moves
+                    .iter()
+                    .filter(|m| m.seam)
+                    .map(|m| m.from)
+                    .collect();
+                assert_eq!(starts.len(), 2);
+                for (p, v) in starts.iter().zip(expected) {
+                    assert!(
+                        (p[0] - position[0] - v).hypot(p[1] - position[1] - v) < 0.0001,
+                        "{starts:?}"
+                    );
+                }
             }
         }
     }
@@ -1334,6 +1348,39 @@ fn aligned_medial_wall_stays_on_one_corner_and_clips_a_single_gap() {
                 }
                 let gap = (start.from[0] - last[0]).hypot(start.from[1] - last[1]);
                 assert!((gap - 0.04).abs() < 1e-5);
+            }
+        }
+    }
+}
+
+#[test]
+fn classic_inner_wall_projects_at_the_bore_cut_in_print_direction() {
+    use orca_rust_core::walls::Sequence;
+    let mesh = support::stock(2., true);
+    for (clockwise, expected) in [(false, [1.8, 6.6]), (true, [1.4, 6.2])] {
+        let options = WallSettings {
+            clockwise,
+            sequence: Sequence::InnerOuter,
+            ..WallSettings::classic()
+        };
+        let job = slice_at(&mesh, options, 2, [10., 10.]);
+        for layer in job.layers() {
+            let seams: Vec<_> = layer.moves.iter().filter(|m| m.seam).collect();
+            assert_eq!(seams.len(), 4);
+            for (movement, (role, p)) in seams.iter().zip([
+                (Role::InnerWall, expected),
+                (Role::OuterWall, [1.8, 6.2]),
+                (Role::InnerWall, [7.4, 7.4]),
+                (Role::OuterWall, [7.8, 7.8]),
+            ]) {
+                assert_eq!(movement.role, role);
+                for (value, local) in movement.from.into_iter().zip(p) {
+                    assert!(
+                        (value - 10. - local).abs() < 0.00001,
+                        "{:?} {p:?}",
+                        movement.from
+                    );
+                }
             }
         }
     }

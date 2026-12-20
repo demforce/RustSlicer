@@ -15,13 +15,14 @@ use crate::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+const FEATURES: [&str; 6] = crate::mesh::LayerRange::MATERIAL_OPTIONS;
 const SELECTORS: [&str; 8] = [
-    "outer_wall_filament_id",
-    "inner_wall_filament_id",
-    "sparse_infill_filament_id",
-    "internal_solid_filament_id",
-    "top_surface_filament_id",
-    "bottom_surface_filament_id",
+    FEATURES[0],
+    FEATURES[1],
+    FEATURES[2],
+    FEATURES[3],
+    FEATURES[4],
+    FEATURES[5],
     "support_filament",
     "support_interface_filament",
 ];
@@ -113,19 +114,33 @@ impl Plan {
         self.options.get(key) == "1"
     }
 
-    fn assigned(&self, role: Role, inner: bool) -> usize {
-        let index = match role {
-            Role::InnerWall => 1,
-            Role::Gap if inner => 1,
-            Role::Sparse => 2,
-            Role::Solid | Role::InternalBridge | Role::Bridge => 3,
-            Role::Top | Role::Ironing => 4,
-            Role::Bottom => 5,
-            Role::Support => 6,
-            Role::SupportInterface | Role::SupportIroning => 7,
-            _ => 0,
+    fn assigned(&self, job: &Job, layer: usize, path: &Path, inner: bool) -> Result<usize, String> {
+        if let Some(slot) = path.paint {
+            return Ok(slot);
+        }
+        let Some(index) = path.role.material_index(inner) else {
+            return Ok(match path.role {
+                Role::Support => self.slots[6],
+                Role::SupportInterface | Role::SupportIroning => self.slots[7],
+                _ => self.slots[0],
+            });
         };
-        self.slots[index]
+        let movement = &job.layers[layer].moves[path.start];
+        let id = job.deposition.get(layer, movement).materials[index];
+        if id == 0 {
+            return Ok(self.slots[index]);
+        }
+        let slot = usize::from(id - 1);
+        if self.config.filaments.get(slot).is_none_or(|f| {
+            f.settings.get("filament_is_mixed") == "1" && !self.mixer.contains(slot)
+        }) {
+            return Err(format!(
+                "Strato {}: {} richiede il filamento {id}, assente o senza ricetta nel piano materiali.",
+                layer + 1,
+                SELECTORS[index]
+            ));
+        }
+        Ok(slot)
     }
 
     fn auto_support(&self, role: Role) -> bool {
@@ -143,7 +158,13 @@ impl Plan {
         f.get("filament_soluble") != "1" && f.get("filament_is_support") != "1"
     }
 
-    fn required_slots(&self, layer: &mut Layer, previous: usize) -> Vec<usize> {
+    fn required_slots(
+        &self,
+        layer: &mut Layer,
+        previous: usize,
+        job: &Job,
+        index: usize,
+    ) -> Result<Vec<usize>, String> {
         // ToolOrdering.cpp collects perimeters and fills separately. A
         // collection that can be wiped in full does not force a tool change.
         let dedicated = self.enabled("flush_into_objects");
@@ -151,7 +172,7 @@ impl Plan {
         let mut required = [false; 2];
         let inner = layer.paths.iter().any(|p| p.role == Role::InnerWall);
         for p in &mut layer.paths {
-            p.slot = p.paint.unwrap_or_else(|| self.assigned(p.role, inner));
+            p.slot = self.assigned(job, index, p, inner)?;
             if p.bucket() == Some(Bucket::Model)
                 && (p.paint.is_some()
                     || self.mixer.contains(p.slot)
@@ -187,7 +208,7 @@ impl Plan {
         {
             ids.push(p.slot);
         }
-        ids
+        Ok(ids)
     }
 
     fn allocate(
@@ -204,9 +225,10 @@ impl Plan {
         let mut total = 0.;
         let mut assigned = Vec::new();
         let dedicated = self.enabled("flush_into_objects");
+        let wall_slot = layer.wall_slot(self.slots[0]);
         let wall_first = order
             .iter()
-            .position(|&i| i == self.slots[0])
+            .position(|&i| i == wall_slot)
             .is_some_and(|wall| order[wall] != to && order[wall + 1..].contains(&to));
         let interface_fixed = !self.auto_support(Role::SupportInterface);
         let protect = self.enabled("support_interface_not_for_body")
@@ -305,6 +327,24 @@ struct Layer {
     infill_first: bool,
 }
 
+impl Layer {
+    // When modifiers cover the entire contour, the first material comes
+    // from the actual outer walls. Retain the base region on a split wall.
+    fn wall_slot(&self, default: usize) -> usize {
+        let mut walls = self
+            .paths
+            .iter()
+            .filter(|p| p.role == Role::OuterWall && p.paint.is_none())
+            .map(|p| p.slot);
+        let first = walls.next().unwrap_or(default);
+        if first != default && walls.any(|slot| slot == default) {
+            default
+        } else {
+            first
+        }
+    }
+}
+
 impl Config {
     fn order_weights(&self, head: usize) -> Vec<Vec<f32>> {
         let fast = self.machine.get("prime_volume_mode") == "Fast";
@@ -328,6 +368,17 @@ impl Config {
                     .collect()
             })
             .collect()
+    }
+}
+
+impl crate::profile::Motion {
+    /// Bind one material plan before slicing so a modifier that explicitly
+    /// repeats the chosen filament leaves no internal boundary. When a job
+    /// must accept different plans later, keep its selectors unbound instead.
+    pub fn bind_materials(&mut self, profile: &Value) -> Result<(), String> {
+        let plan = Plan::parse(profile)?;
+        self.details.region_materials = std::array::from_fn(|i| (plan.slots[i] + 1) as u8);
+        Ok(())
     }
 }
 
@@ -370,6 +421,7 @@ impl Job {
                         && p.paint == paint
                         && p.role == m.role
                         && p.last + 1 == j
+                        && self.layers[i].moves[p.last].local_rate == m.local_rate
                     {
                         p.mm3 += mm3;
                         p.last = j;
@@ -411,15 +463,16 @@ impl Job {
         }
         let mut used = Vec::with_capacity(layers.len());
         let mut previous = plan.slots[0];
-        for layer in &mut layers {
+        for (index, layer) in layers.iter_mut().enumerate() {
             layer.infill_first = layer
                 .paths
                 .iter()
                 .find(|p| matches!(p.role, Role::InnerWall | Role::OuterWall | Role::Sparse))
                 .is_some_and(|p| p.role == Role::Sparse);
-            let mut ids = plan.required_slots(layer, previous);
+            let mut ids = plan.required_slots(layer, previous, self, index)?;
             if used.is_empty() {
-                ids.sort_unstable_by_key(|&id| (id != plan.slots[0], id));
+                let wall = layer.wall_slot(plan.slots[0]);
+                ids.sort_unstable_by_key(|&id| (id != wall, id));
             }
             previous = *ids.last().unwrap();
             used.push(ids);
