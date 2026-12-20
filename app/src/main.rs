@@ -17,6 +17,7 @@ use orca_rust_core::planar::job::MoveRole;
 
 mod shell;
 mod viewport;
+mod worksheet;
 mod workshop;
 use player::{DANGER, Player};
 use shell::LayoutState;

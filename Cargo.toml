@@ -7,6 +7,7 @@ rust-version = "1.91"
 publish = false
 
 [dependencies]
+csv = "1.4"
 planar = { package = "orca-rust-core", path = "offline" }
 roxmltree = "0.21"
 crc32fast = "1.5"

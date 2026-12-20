@@ -58,6 +58,7 @@ pub(super) struct Workshop {
     project: String,
     message: String,
     remote: Remote,
+    worksheet: crate::worksheet::Worksheet,
     task: Option<JoinHandle<Result<Outcome, String>>>,
 }
 fn save(path: &str, ext: &str, s: String) -> Result<String, String> {
@@ -414,7 +415,7 @@ impl Workshop {
                             1 => quality(u, p),
                             2 => support(u, p),
                             3 => material(u, p),
-                            4 => calibration(u, p),
+                            4 => { calibration(u, p); self.worksheet.show(u); },
                             _ => self.profile(u),
                         }
                     });

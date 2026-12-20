@@ -73,9 +73,12 @@ def package(binary, target, local_a1=False):
         for sample in sorted((ROOT / "samples").glob("*.stl")):
             (app / "samples").mkdir(exist_ok=True)
             shutil.copyfile(sample, app / "samples" / sample.name)
+        shutil.copyfile(ROOT / "calibration/A1-40x24x4.stl", app / "samples/A1-40x24x4.stl")
         # Keep corresponding source alongside the binaries, even for offline copies.
         source = app / "source"
-        for pattern in ("Cargo.*", ".gitignore", "src/**/*.rs", "tests/**/*.rs", "tests/support/*.txt",
+        for pattern in ("calibration/*.csv", "calibration/*.3mf", "calibration/*.stl",
+                        "calibration/*.py", "calibration/README.md", "fdm/scripts/coupon.py",
+                        "fdm/scripts/fixtures.py", "Cargo.*", ".gitignore", "src/**/*.rs", "tests/**/*.rs", "tests/support/*.txt",
                         "examples/*.rs", "app/Cargo.*", "app/src/**/*.rs", "app/src/*.wgsl", "app/tests/*.rs",
                         "offline/Cargo.toml", "offline/Cargo.lock", "offline/rust-toolchain.toml",
                         "offline/src/**/*.rs", "offline/examples/*.rs", "offline/tests/**/*.rs",
