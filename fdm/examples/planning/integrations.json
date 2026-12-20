@@ -1,0 +1,10 @@
+{
+  "host_type": "prusalink",
+  "print_host": "printer.invalid",
+  "printhost_authorization_type": "user",
+  "printer_agent": "Printer",
+  "plugins": ["Local;;Printer", "Research;demo-id;Preview"],
+  "slicing_pipeline_plugin": ["Preview", "Missing"],
+  "printer_plugin_config_overrides": "[{\"plugin_key\":\"Local\",\"capability\":\"Printer\",\"cap_config\":{\"timeout\":15}}]",
+  "print_plugin_config_overrides": "[{\"plugin_key\":\"demo-id\",\"capability\":\"Preview\",\"capability_type\":\"slicing-pipeline\",\"cap_config\":{\"verbose\":false}}]"
+}

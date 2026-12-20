@@ -1,0 +1,27 @@
+[
+  {
+    "type": "machine", "name": "Frame", "instantiation": "false",
+    "printer_model": "Workshop", "nozzle_diameter": ["0.4"],
+    "printer_notes": "PRINTER_MODEL_WORKSHOP HF_NOZZLE",
+    "default_bed_type": "Textured PEI Plate", "default_nozzle_volume_type": ["High Flow"],
+    "default_print_profile": "Quality", "default_filament_profile": ["Blue"]
+  },
+  {
+    "type": "machine", "name": "Workshop 0.4", "inherits": "Frame",
+    "printer_variant": "0.4", "printer_technology": "FFF"
+  },
+  {
+    "type": "process", "name": "Quality", "layer_height": "0.2",
+    "wall_loops": "2", "compatible_printers": ["Workshop 0.4"]
+  },
+  {
+    "type": "filament", "name": "PETG", "instantiation": "false",
+    "filament_id": "F200", "filament_type": ["PETG"], "nozzle_temperature": ["240"],
+    "textured_plate_temp": ["75"], "textured_plate_temp_initial_layer": ["80"]
+  },
+  {
+    "type": "filament", "name": "Blue", "inherits": "PETG",
+    "compatible_printers_condition": "printer_notes=~/.*HF_NOZZLE.*/ and nozzle_diameter[0]==0.4",
+    "compatible_prints": ["Quality"], "default_filament_colour": ["#287FC6"]
+  }
+]

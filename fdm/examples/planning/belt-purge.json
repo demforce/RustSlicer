@@ -1,0 +1,10 @@
+{
+  "filament_map": [1, 1, 1],
+  "outer_wall_filament_id": 1,
+  "inner_wall_filament_id": 2,
+  "internal_solid_filament_id": 3,
+  "single_extruder_multi_material": true,
+  "purge_in_prime_tower": true,
+  "flush_volumes_matrix": [0, 40, 45, 50, 0, 40, 45, 50, 0],
+  "flush_multiplier": 0.9
+}

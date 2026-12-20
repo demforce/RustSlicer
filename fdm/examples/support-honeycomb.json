@@ -1,0 +1,10 @@
+{
+  "enable_support": 1,
+  "support_type": "normal(auto)",
+  "support_style": "snug",
+  "support_base_pattern": "honeycomb",
+  "support_base_pattern_spacing": 2.5,
+  "support_angle": 0,
+  "support_interface_top_layers": 3,
+  "support_top_z_distance": 0.2
+}

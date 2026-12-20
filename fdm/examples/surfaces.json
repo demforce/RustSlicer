@@ -1,0 +1,21 @@
+{
+  "sparse_infill_pattern": "rectilinear",
+  "sparse_infill_density": "20%",
+  "bottom_shell_layers": 1,
+  "top_shell_layers": 1,
+  "bottom_shell_thickness": 0.4,
+  "top_shell_thickness": 0.4,
+  "top_surface_pattern": "monotonicline",
+  "bottom_surface_pattern": "rectilinear",
+  "top_layer_direction": 30,
+  "bottom_layer_direction": 0,
+  "top_surface_density": "60%",
+  "bottom_surface_density": "60%",
+  "top_surface_line_width": "125%",
+  "sparse_infill_line_width": "110%",
+  "internal_solid_infill_line_width": "0.42",
+  "top_surface_speed": 14,
+  "initial_layer_infill_speed": 18,
+  "top_solid_infill_flow_ratio": 0.94,
+  "bottom_solid_infill_flow_ratio": 1.03
+}

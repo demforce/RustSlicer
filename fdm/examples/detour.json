@@ -1,0 +1,17 @@
+{
+  "reduce_crossing_wall": true,
+  "max_travel_detour_distance": "0%",
+  "wall_loops": 2,
+  "top_shell_layers": 0,
+  "bottom_shell_layers": 0,
+  "sparse_infill_density": "20%",
+  "infill_direction": 0,
+  "infill_anchor_max": 0,
+  "retraction_length": 0.8,
+  "retraction_minimum_travel": 0.1,
+  "retract_when_changing_layer": false,
+  "reduce_infill_retraction": false,
+  "z_hop_types": "Normal Lift",
+  "z_hop": 0.4,
+  "gcode_comments": true
+}

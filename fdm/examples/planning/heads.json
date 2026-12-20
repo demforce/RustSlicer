@@ -1,0 +1,19 @@
+{
+  "is_imex": true,
+  "printable_area": ["0x0", "320x0", "320x300", "0x300"],
+  "imex_tools_per_gantry": 2,
+  "imex_gantry_count": 2,
+  "imex_tool_layout": "rear-left",
+  "imex_mode_names": ["primary", "copy", "mirror", "iq-copy", "iq-mirror", "mc-mirror"],
+  "imex_mode_active_tools": ["0:P", "0:P,1:C", "0:P,1:M", "0:P,1:C,2:C,3:C", "0:P,1:C,2:M,3:M", "0:P,1:S,2:M,3:M"],
+  "imex_mode_gcodes": ["SET_PRINT_MODE MODE=PRIMARY", "SET_PRINT_MODE MODE=COPY", "SET_PRINT_MODE MODE=MIRROR", "SET_PRINT_MODE MODE=COPY0123", "SET_PRINT_MODE MODE=MIRROR0123", "SET_PRINT_MODE MODE=MULTICOLOR_MIRROR01"],
+  "imex_parallel_mode": "iq-mirror",
+  "imex_nozzle_clearance_x": 40,
+  "imex_nozzle_clearance_y": 30,
+  "imex_carriage_margin": 8,
+  "imex_firmware_managed_zones": false,
+  "imex_viz_theme": "standard",
+  "physical_extruder_map": [0,1,2,3],
+  "imex_head_filament_map": "1:2,2:3,3:4",
+  "machine_start_gcode": "M117 {imex_mode} {imex_mode_index}"
+}

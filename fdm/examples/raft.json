@@ -1,0 +1,10 @@
+{
+  "raft_layers": 3,
+  "raft_contact_distance": 0.1,
+  "independent_support_layer_height": 1,
+  "raft_expansion": 1.5,
+  "raft_first_layer_density": "90%",
+  "raft_first_layer_expansion": 2,
+  "support_style": "grid",
+  "support_interface_spacing": 0.5
+}

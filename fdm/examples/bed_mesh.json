@@ -1,0 +1,7 @@
+{
+  "gcode_flavor": "klipper",
+  "bed_mesh_min": "5,5",
+  "bed_mesh_max": "195,195",
+  "adaptive_bed_mesh_margin": 4,
+  "bed_mesh_probe_distance": "4,6"
+}

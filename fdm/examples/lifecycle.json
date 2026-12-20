@@ -1,0 +1,20 @@
+{
+  "file_start_gcode": "; Durata {print_time_total_sec} s\n; Filamento {used_filament_length} m, {total_weight} g",
+  "machine_start_gcode": "M117 Avvio {total_layer_count} strati\nM109 S{first_layer_temperature[initial_extruder]}",
+  "filament_start_gcode": ["M117 Filamento {current_filament_id}"],
+  "filament_end_gcode": ["M117 Fine filamento {current_filament_id}"],
+  "machine_end_gcode": "M117 Fine Z{max_layer_z}\nM104 S0\nM140 S0",
+  "filament_density": 1.24,
+  "cool_plate_temp_initial_layer": 55,
+  "cool_plate_temp": 50,
+  "nozzle_temperature_initial_layer": 220,
+  "nozzle_temperature": 210,
+  "printer_structure": "corexy",
+  "time_lapse_gcode": "{if timelapse_inline_photo}M117 Foto {layer_num+1}{endif}",
+  "timelapse_type": "0",
+  "farthest_point_timelapse": true,
+  "enable_wrapping_detection": true,
+  "head_wrap_detect_zone": ["0x0", "16x0", "16x16", "0x16"],
+  "wrapping_detection_layers": 3,
+  "wrapping_detection_gcode": "{if layer_num < wrapping_detection_layers}M117 Controllo {layer_num+1} zona {in_head_wrap_detect_zone}{endif}"
+}

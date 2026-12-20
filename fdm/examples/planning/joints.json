@@ -1,0 +1,9 @@
+{
+  "interface_shells": true,
+  "interlocking_beam": true,
+  "interlocking_beam_width": 0.8,
+  "interlocking_beam_layer_count": 1,
+  "interlocking_orientation": 30,
+  "interlocking_depth": 2,
+  "interlocking_boundary_avoidance": 1
+}

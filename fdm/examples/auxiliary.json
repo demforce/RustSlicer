@@ -1,0 +1,12 @@
+{
+  "use_relative_e_distances": 0,
+  "close_additional_fan_first_x_layers": 2,
+  "first_x_layer_fan_speed": 12.5,
+  "additional_fan_full_speed_layer": 6,
+  "additional_cooling_fan_speed": 75,
+  "during_print_exhaust_fan_speed": 55,
+  "chamber_temperature": 35,
+  "chamber_minimal_temperature": 25,
+  "temperature_vitrification": 45,
+  "layer_change_gcode": "; AUX [layer_num] [first_x_layer_fan_speed] [close_additional_fan_first_x_layers] [additional_fan_full_speed_layer] [max_additional_fan] [min_vitrification_temperature] [overall_chamber_temperature] [chamber_minimal_temperature] {is_all_bbl_filament} {nozzle_diameter_at_nozzle_id[current_nozzle_id]}\n{if overall_chamber_temperature >= chamber_minimal_temperature[0]}\n{if layer_num < close_additional_fan_first_x_layers[0]}\nM106 P2 S{2.55 * first_x_layer_fan_speed[0]}\n{elsif layer_num+1 < additional_fan_full_speed_layer[0]}\nM106 P2 S{2.55 * (max_additional_fan - (max_additional_fan - first_x_layer_fan_speed[0]) * (additional_fan_full_speed_layer[0] - layer_num - 1) / max(1, additional_fan_full_speed_layer[0] - close_additional_fan_first_x_layers[0]))}\n{else}\nM106 P2 S{2.55 * max_additional_fan}\n{endif}\n{endif}"
+}

@@ -1,0 +1,10 @@
+{
+  "seam_position": "aligned",
+  "seam_gap": "0%",
+  "wall_loops": 1,
+  "sparse_infill_density": "0%",
+  "top_shell_layers": 0,
+  "bottom_shell_layers": 0,
+  "detect_overhang_wall": 0,
+  "resolution": 0.001
+}

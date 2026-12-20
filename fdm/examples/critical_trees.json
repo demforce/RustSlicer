@@ -1,0 +1,7 @@
+{
+  "enable_support": 1,
+  "support_type": "tree(auto)",
+  "support_style": "organic",
+  "support_critical_regions_only": 1,
+  "independent_support_layer_height": 0
+}

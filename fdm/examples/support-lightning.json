@@ -1,0 +1,9 @@
+{
+  "enable_support": 1,
+  "support_type": "tree(auto)",
+  "support_style": "tree_hybrid",
+  "support_base_pattern": "lightning",
+  "support_base_pattern_spacing": 2.5,
+  "tree_support_wall_count": 1,
+  "support_interface_top_layers": 3
+}

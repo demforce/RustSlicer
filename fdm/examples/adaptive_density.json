@@ -1,0 +1,15 @@
+{
+  "sparse_infill_pattern": "gyroid",
+  "sparse_infill_density": "20%",
+  "minimum_sparse_infill_area": 0,
+  "infill_direction": 45,
+  "infill_anchor_max": 0,
+  "top_shell_layers": 3,
+  "bottom_shell_layers": 3,
+  "top_shell_thickness": 0,
+  "bottom_shell_thickness": 0,
+  "resolution": 0.001,
+  "adaptive_infill_mode": "distance_warp",
+  "adaptive_infill_interior_density": "5%",
+  "adaptive_infill_gradient": "linear"
+}

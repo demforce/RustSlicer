@@ -1,0 +1,13 @@
+{
+  "enable_support": 1,
+  "support_style": "snug",
+  "support_interface_top_layers": 3,
+  "support_interface_loop_pattern": 0,
+  "support_ironing": 1,
+  "support_ironing_pattern": "rectilinear",
+  "support_ironing_flow": "10%",
+  "support_ironing_spacing": 0.1,
+  "ironing_speed": 20,
+  "small_support_perimeter_speed": "50%",
+  "small_support_perimeter_threshold": 0
+}

@@ -1,0 +1,7 @@
+/target/
+/app/target/
+/fixtures/
+*.simulation.gcode
+
+__pycache__/
+*.py[cod]

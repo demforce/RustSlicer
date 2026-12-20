@@ -1,0 +1,16 @@
+{
+  "retraction_length": ["0.8"],
+  "retraction_minimum_travel": ["2"],
+  "retraction_speed": ["25"],
+  "deretraction_speed": ["18"],
+  "retract_restart_extra": ["0.03"],
+  "retract_when_changing_layer": ["1"],
+  "z_hop": ["0.4"],
+  "z_hop_types": ["Slope Lift"],
+  "travel_slope": ["30"],
+  "travel_speed": ["120"],
+  "initial_layer_travel_speed": ["60%"],
+  "travel_speed_z": ["10"],
+  "gcode_comments": true,
+  "high_precision_gcode": true
+}

@@ -1,0 +1,15 @@
+{
+  "spiral_mode": 1,
+  "spiral_mode_smooth": 1,
+  "spiral_mode_max_xy_smoothing": "200%",
+  "spiral_starting_flow_ratio": 0.2,
+  "spiral_finishing_flow_ratio": 0.3,
+  "bottom_shell_layers": 2,
+  "bottom_shell_thickness": 0,
+  "wall_loops": 1,
+  "top_shell_layers": 0,
+  "sparse_infill_density": "0%",
+  "use_relative_e_distances": 1,
+  "seam_gap": "0%",
+  "resolution": 0.001
+}

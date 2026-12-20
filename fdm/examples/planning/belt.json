@@ -1,0 +1,11 @@
+{
+  "belt_printer": "1",
+  "belt_printer_infinite_y": "1",
+  "belt_slice_rotation": "x",
+  "belt_slice_rotation_angle": "45",
+  "belt_frame_tilt_decouple": "0",
+  "belt_frame_tilt_angle": "45",
+  "gcode_remap_x": "rev_x",
+  "gcode_remap_y": "pos_z",
+  "gcode_remap_z": "pos_y"
+}

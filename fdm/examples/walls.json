@@ -1,0 +1,13 @@
+{
+  "wall_generator": "arachne",
+  "wall_loops": 2,
+  "outer_wall_line_width": "0.44",
+  "inner_wall_line_width": "125%",
+  "initial_layer_line_width": "0.6",
+  "precise_outer_wall": "1",
+  "alternate_extra_wall": "1",
+  "only_one_wall_first_layer": "1",
+  "only_one_wall_top": "1",
+  "seam_position": "aligned",
+  "seam_gap": "10%"
+}

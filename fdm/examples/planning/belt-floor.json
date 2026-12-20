@@ -1,0 +1,17 @@
+{
+  "belt_printer": "1",
+  "belt_slice_rotation": "x",
+  "belt_slice_rotation_angle": "45",
+  "gcode_remap_x": "rev_x",
+  "gcode_remap_y": "pos_z",
+  "gcode_remap_z": "pos_y",
+  "wall_loops": 2,
+  "brim_type": "outer_only",
+  "brim_width": 0,
+  "brim_object_gap": 0,
+  "leading_brim_length": 2,
+  "extra_brim_width": 1,
+  "belt_support_floor_offset": 0,
+  "enable_belt_purge_tower": true,
+  "belt_purge_tower_width": 35
+}

@@ -1,0 +1,12 @@
+{
+  "wall_generator": "arachne",
+  "wall_loops": 2,
+  "only_one_wall_top": true,
+  "min_width_top_surface": "300%",
+  "top_surface_expansion": 1.0,
+  "top_surface_expansion_margin": 0.2,
+  "top_surface_expansion_direction": "inward_and_outward",
+  "top_shell_layers": 1,
+  "bottom_shell_layers": 1,
+  "sparse_infill_density": "0%"
+}

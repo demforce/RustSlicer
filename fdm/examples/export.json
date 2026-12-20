@@ -1,0 +1,11 @@
+{
+    "filename_format": "{input_filename_base}_{filament_type[initial_tool]}_{layer_height}_{print_time}.simulation.gcode",
+    "time_cost": 12,
+    "filament_cost": 25,
+    "filament_density": 1.24,
+    "disable_m73": false,
+    "machine_pause_gcode": "M117 Pausa allo strato {layer_num+1}\nM25",
+    "pause_layers": [3],
+    "template_custom_gcode": "M118 Altezza {layer_z}",
+    "custom_gcode_layers": [4]
+}

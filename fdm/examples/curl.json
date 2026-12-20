@@ -1,0 +1,21 @@
+{
+  "detect_overhang_wall": 1,
+  "enable_overhang_speed": 1,
+  "slowdown_for_curled_perimeters": ["1"],
+  "initial_layer_speed": 30,
+  "outer_wall_speed": 100,
+  "inner_wall_speed": 100,
+  "bridge_speed": 42,
+  "overhang_1_4_speed": "80%",
+  "overhang_2_4_speed": "60%",
+  "overhang_3_4_speed": "40%",
+  "overhang_4_4_speed": "20%",
+  "filament_max_volumetric_speed": 20,
+  "slow_down_for_layer_cooling": 0,
+  "wall_loops": 1,
+  "top_shell_layers": 0,
+  "bottom_shell_layers": 0,
+  "sparse_infill_density": "0%",
+  "seam_gap": "0%",
+  "resolution": 0.001
+}

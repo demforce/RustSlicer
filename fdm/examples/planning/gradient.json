@@ -1,0 +1,17 @@
+{
+  "filament_map": [1, 1, 1],
+  "filament_is_mixed": [false, false, true],
+  "filament_mixed_components": ["", "", "1,2"],
+  "filament_mixed_sublayer_ratios": ["", "", "3,2"],
+  "enable_mixed_color_sublayer": true,
+  "filament_mixed_gradient": [false, false, true],
+  "filament_mixed_gradient_range": ["", "", "0.85,0.15"],
+  "filament_mixed_gradient_curve": ["", "", "0,0.85|0.5,0.5,0,0|1,0.15"],
+  "filament_mixed_gradient_per_part": [false, false, true],
+  "outer_wall_filament_id": 3,
+  "inner_wall_filament_id": 3,
+  "sparse_infill_filament_id": 3,
+  "internal_solid_filament_id": 3,
+  "top_surface_filament_id": 3,
+  "bottom_surface_filament_id": 3
+}

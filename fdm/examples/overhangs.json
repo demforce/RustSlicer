@@ -1,0 +1,8 @@
+{
+  "detect_overhang_wall": "1",
+  "extra_perimeters_on_overhangs": "1",
+  "wall_loops": 2,
+  "bridge_speed": 23,
+  "bridge_flow": 1.0,
+  "detect_narrow_internal_solid_infill": "1"
+}

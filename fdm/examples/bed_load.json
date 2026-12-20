@@ -1,0 +1,9 @@
+{
+  "filament_density": [1.24],
+  "machine_max_acceleration_y": [3200, 1800],
+  "machine_max_force_Y": 1.2,
+  "machine_bed_mass_Y": 800,
+  "machine_max_printed_mass": 500,
+  "before_layer_change_gcode": "M117 Strato {layer_num+1}/{total_layer_count} Z[layer_z]",
+  "layer_change_gcode": "; Carico [curr_accumulated_mass] g, ultimo strato [previous_layer_mass] g\nM201 Y{round(curr_y_acceleration_limit)}"
+}
