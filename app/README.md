@@ -12,6 +12,10 @@ Il formato 3MF geometrico supporta mesh triangolari chiuse, istanze, componenti 
 
 Premi **Affetta** per visualizzare i percorsi. In **Anteprima** usa **Strato** o **Isola strato**. **Simulazione** segue i movimenti con i tempi stimati. Le stime e il prezzo facoltativo si riferiscono al processo planare. Vedi la [prova guidata e la copia del profilo su un nuovo piatto](../README.md#slicer-planare-offline).
 
+### Passaggio all’app FDM
+
+Nei sorgenti di `main`, **Oggetti → Salva 3MF per FDM** crea un nuovo file di geometria con una sola istanza. Le trasformazioni sono applicate ai triangoli, compresi quelli delle copie. La scena aperta resta modificabile. Per conservare nomi e oggetti separati usa **Salva geometria 3MF**. Le due operazioni non sovrascrivono file esistenti. Per aprire il modello nell’altro programma vedi la [guida al motore FDM](../README.md#motore-fdm-per-bambu-lab-a1).
+
 ## Processo avanzato
 
 Con uno STL caricato apri **Processo avanzato · Rete** → **+ A1 non planare · CAD**. Regola qualità e materiale, poi premi **Simula A1 · CAD**. **Affetta** conserva il processo applicato. Puoi tornare al motore classico dal pannello Progetto. Consulta la [prova completa](../docs/a1-process.md).

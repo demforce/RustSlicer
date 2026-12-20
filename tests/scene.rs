@@ -69,3 +69,24 @@ fn machine_archive_cannot_be_imported_as_geometry() {
     assert!(has_gcode(&bytes).unwrap());
     assert!(Scene::read(&bytes, "").unwrap_err().contains("G-code"));
 }
+
+#[test]
+fn export_for_fdm_keeps_positions_without_changing_editable_instances() {
+    let mut scene = pair();
+    assert!(scene.export_for_fdm([0.; 2]).is_err());
+    scene.arrange([40., 40.], 2., &[]).unwrap();
+    let offset = [2., 3.];
+    let regular = scene.export(offset).unwrap();
+    let grouped = scene.export_for_fdm(offset).unwrap();
+    assert!(!has_gcode(&grouped).unwrap());
+    assert_eq!(scene.items.len(), 2);
+    let separate = Scene::read(&regular, "").unwrap();
+    let fused = Scene::read(&grouped, "").unwrap();
+    assert_eq!(separate.items.len(), 2);
+    assert_eq!(fused.items.len(), 1);
+    assert_eq!(
+        fused.merged().unwrap().triangles(),
+        separate.merged().unwrap().triangles()
+    );
+    assert!(scene.export_for_fdm([f64::NAN, 0.]).is_err());
+}

@@ -16,6 +16,8 @@ Nel pannello **Progetto** apri **Processo avanzato · Rete**. Trascina un file S
 
 ## Strumenti di calibrazione
 
+Nella scheda **Calibrazione**, apri **Misure del provino A1** per registrare X, Y, Z e i due diametri del [provino con foro](../calibration/README.md). Ogni quota richiede tre letture in millimetri. La scheda mostra la media, lo scarto dal nominale, la differenza tra massimo e minimo e l’ovalizzazione del foro. I dati della prova restano separati dalle impostazioni del piatto. Per conservarli scegli un nuovo nome con estensione `.csv` o `.json` e premi **Salva nuova scheda**. L’importazione sostituisce le misure solo dopo la lettura del file.
+
 Seleziona prova, valore iniziale, passo, altezza della fascia e numero di fasce. Le quote si arrotondano a strati interi. Ogni fascia richiede almeno quattro strati. In anteprima usa la vista laterale per la torre. Il primo strato conserva il limite di velocità iniziale. I profili JSON permettono di salvare i valori scelti dopo una prova.
 
 | Prova | Geometria e parametro |

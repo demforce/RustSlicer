@@ -160,25 +160,32 @@ impl Studio {
                     }
                 });
                 u.text_edit_singleline(&mut self.objects.export);
-                if u.button("Salva geometria 3MF").clicked() {
-                    self.status = Some(match self.save_geometry() {
-                        Ok(()) => ("Geometria salvata · senza G-code".into(), false),
-                        Err(msg) => (msg, true),
-                    });
+                for (label, fdm) in [("Salva geometria 3MF", false), ("Salva 3MF per FDM", true)] {
+                    if u.button(label).clicked() {
+                        self.status = Some(match self.save_geometry(fdm) {
+                            Ok(()) if fdm => ("Modello unico salvato per l’app FDM".into(), false),
+                            Ok(()) => ("Geometria salvata · senza G-code".into(), false),
+                            Err(msg) => (msg, true),
+                        });
+                    }
                 }
+                u.small("Il 3MF per FDM raggruppa i pezzi in un modello unico. Usa Salva geometria per mantenere gli oggetti separati.");
             });
     }
-    fn save_geometry(&self) -> Result<(), String> {
+    fn save_geometry(&self, fdm: bool) -> Result<(), String> {
         let path = self.objects.export.trim();
         if !path.to_ascii_lowercase().ends_with(".3mf")
             || path.to_ascii_lowercase().ends_with(".gcode.3mf")
         {
             return Err("Usa un nuovo file .3mf per la geometria.".into());
         }
-        let data = self
-            .session
-            .scene()
-            .export(self.session.settings().position)?;
+        let scene = self.session.scene();
+        let offset = self.session.settings().position;
+        let data = if fdm {
+            scene.export_for_fdm(offset)?
+        } else {
+            scene.export(offset)?
+        };
         let mut f = OpenOptions::new()
             .create_new(true)
             .write(true)

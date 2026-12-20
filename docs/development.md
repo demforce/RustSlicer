@@ -14,6 +14,18 @@ cargo run --locked --quiet --example inspect -- samples/corner.stl --non-planar 
 
 Per rigenerare gli STL in una cartella temporanea usa `python3 scripts/fixtures.py fixtures`. Su Windows puoi sostituire `python3` con `py -3`. I sette modelli in `samples/` sono già pronti. Il desktop incorpora `samples/ridge.stl` e `samples/cube.stl` durante la compilazione. Mantieni la cartella `offline/` accanto a `app/`. La libreria planare è una dipendenza locale del core e incorpora i profili JSON. Il desktop di riferimento usa il proprio workspace e Rust 1.91.1.
 
+## Motore FDM e programmi desktop
+
+La radice contiene l’app principale e dipende da `offline/` per il pianificatore planare. Il progetto `fdm/` ha il proprio motore, i profili A1 e un secondo desktop. Compilalo con Rust 1.91.1. Gli alias in `.cargo/config.toml` partono dalla radice. I comandi della [guida FDM](../fdm/README.md) partono da `fdm/`.
+
+```sh
+cargo +1.91.1 test --locked --manifest-path fdm/Cargo.toml --test polygons --test walls
+cargo +1.91.1 test --locked --manifest-path fdm/app/Cargo.toml
+cargo +1.91.1 fdm calibration/A1-40x24x4.3mf --bambu-a1 --center-on-bed > provino.simulation.gcode
+```
+
+Per controllare il passaggio fra le due app, duplica il provino STL in **Oggetti**, disponi le copie e salva con **Salva 3MF per FDM**. Apri il file con `cargo +1.91.1 fdm-ui scena.3mf`. In anteprima devono essere visibili due pezzi con i fori liberi. Il test `export_for_fdm_keeps_positions_without_changing_editable_instances` confronta tutti i triangoli esportati nei due formati.
+
 ## Regressione
 
 ```sh

@@ -1,0 +1,4 @@
+# Keep the independent desktop dependency graphs and lockfiles separate.
+[alias]
+fdm = ["run", "--quiet", "--locked", "--manifest-path", "fdm/Cargo.toml", "--example", "inspect", "--"]
+fdm-ui = ["run", "--locked", "--manifest-path", "fdm/app/Cargo.toml", "--"]

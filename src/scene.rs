@@ -154,6 +154,17 @@ impl Scene {
         *self = tmp;
         Ok(())
     }
+    /// The FDM reader accepts one printable build item. Keep all transformed
+    /// shells in the same mesh so their relative positions survive import.
+    pub fn export_for_fdm(&self, offset: [f64; 2]) -> Res<Vec<u8>> {
+        if self.items.len() == 1 {
+            return self.export(offset);
+        }
+        let mut scene = Self::default();
+        scene.push("Piatto FDM".into(), Arc::new(self.merged()?), [0.; 3])?;
+        scene.export(offset)
+    }
+
     pub fn export(&self, offset: [f64; 2]) -> Res<Vec<u8>> {
         let base = self.merged()?.bounds().min[2];
         if offset.iter().any(|x| !x.is_finite()) {

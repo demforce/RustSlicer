@@ -10,16 +10,39 @@
   <a href="LICENSE"><img alt="Licenza AGPL 3.0" src="docs/assets/license.svg"></a>
 </p>
 
-**Orca / Rust 0.7.0** riunisce lo slicer planare, il processo avanzato e il simulatore non planare A1 nella stessa app per Windows e Linux. Apri uno STL o un 3MF geometrico, disponi i pezzi e controlla i percorsi strato per strato. Per provare il processo A1 puoi riutilizzare la scena e le impostazioni compatibili.
+RustSlicer è un simulatore di slicing FDM in Rust per Windows e Linux. Apri uno STL o un 3MF geometrico, disponi i pezzi e controlla i percorsi strato per strato.
+
+**I download e i launcher aprono la versione pubblicata 0.7.0.** Per provare il nuovo motore FDM, la scheda delle misure e le correzioni delle pareti Classic usa i sorgenti di `main`.
 
 > [!WARNING]
 > **Simulazione e ricerca.** I percorsi e gli ingombri della testina non sono stati convalidati su una stampante reale. Non inviare direttamente i file generati alla macchina.
 
 | Obiettivo | Da dove partire |
 | --- | --- |
+| Confrontare pareti Arachne e Classic, dettagli e giunzioni | [Simulazione A1 dai sorgenti](#motore-fdm-per-bambu-lab-a1) |
 | Provare la demo A1 senza compilare | [Scarica la v0.7.0](#installazione) per Windows o Linux. I launcher usano questa versione. |
 | Simulare il processo avanzato, controllare le collisioni e rileggere un 3MF A1 | Apri il [campione inclinato](#processo-avanzato) nell’app 0.7.0. |
 | Stimare tempo, peso e costo | Apri `samples/cube.stl` e segui la [prova planare](#slicer-planare-offline). |
+
+## Motore FDM per Bambu Lab A1
+
+Il ramo `main` include il [motore FDM](fdm/README.md) con profili A1 per ugelli da 0,2, 0,4, 0,6 e 0,8 mm. L’app FDM permette di controllare larghezza delle pareti, giunzioni, recupero dei dettagli sottili e riempimento degli interstizi. L’app principale conserva il flusso planare, la simulazione CAD e i percorsi non planari. I due programmi usano versioni diverse di egui e wgpu e hanno file Cargo separati.
+
+Con Rustup, dalla radice di un clone di `main`, puoi avviare l’app FDM o generare una simulazione del [provino A1](calibration/README.md).
+
+```sh
+rustup toolchain install 1.91.1 --profile minimal
+cargo +1.91.1 fdm-ui calibration/A1-40x24x4.stl
+cargo +1.91.1 fdm calibration/A1-40x24x4.stl --bambu-a1 --wall-generator arachne --center-on-bed > provino.simulation.gcode
+```
+
+Per trasferire una scena dall’app principale scegli **Prepara → Oggetti → Salva 3MF per FDM**. I pezzi vengono raggruppati in un unico modello mantenendo posizione e distanza. Per modificare ancora gli oggetti separatamente salva anche una copia con **Salva geometria 3MF**. Apri il file con `cargo +1.91.1 fdm-ui scena.3mf` e seleziona il profilo A1. Il file trasferisce la geometria. Le impostazioni del processo e la simulazione della testina si gestiscono separatamente.
+
+### Prove e limiti
+
+Su 1.488 configurazioni di cunei Arachne lo scarto di filamento sul modello rispetto a OrcaSlicer 2.5.4 è inferiore all’1% in tutti i casi. Su 14.880 strati resta un tratto centrale in più al primo strato con ugello da 0,2 mm. Questi risultati riguardano le geometrie della [prova sui cunei](fdm/docs/verification.md#cordone-centrale-su-cunei-arachne). Consulta la [mappa delle funzioni](fdm/docs/parity.md) per i limiti ancora aperti.
+
+In **Processo avanzato · Rete → Calibrazione → Misure del provino A1** l’app principale legge e salva schede CSV e JSON. Il [calcolatore delle misure](calibration/README.md#calcolo-delle-deviazioni) funziona anche senza interfaccia grafica.
 
 ## Slicer planare offline
 
@@ -51,10 +74,10 @@ Per provare i fori circolari apri `samples/polyhole.stl`, attiva **Polyholes** i
 
 ### Compilazione dai sorgenti
 
-Per ricompilare la versione pubblicata installa [Rustup](https://rustup.rs/). La prima compilazione scarica Rust 1.99.1 e le [dipendenze desktop](docs/development.md#compilazione-locale), incluso SolidCraft.
+Per compilare l’app principale da `main` installa [Rustup](https://rustup.rs/). La prima compilazione scarica Rust 1.99.1 e le [dipendenze desktop](docs/development.md#compilazione-locale), incluso SolidCraft.
 
 ```sh
-git clone --branch v0.7.0 https://github.com/demforce/RustSlicer.git
+git clone --branch main https://github.com/demforce/RustSlicer.git
 cd RustSlicer
 cargo run --locked --manifest-path app/Cargo.toml -- samples/ridge.stl
 ```
@@ -150,6 +173,7 @@ Dopo una modifica premi di nuovo **Affetta**. Controlla gli avvisi nella scheda 
 
 | Guida | Contenuto |
 |---|---|
+| [Opzioni FDM](fdm/docs/options.md) | Catalogo, preset e prove di importazione |
 | [App desktop](app/README.md) | Impostazioni, comandi della timeline, esportazione |
 | [Firmware e traiettorie XYZ](docs/a1-xyz.md) | Rampa diagonale, 3.136 scenari condizionali e [misure sulla A1](docs/a1-misure.md) |
 | [A1 non planare 0.6.0](docs/a1-process.md) | Percorsi avanzati, simulazione CAD e confronto su 72 slicing Studio |
