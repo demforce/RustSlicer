@@ -72,3 +72,40 @@ pub fn loft(rings: Vec<Vec<[f64; 3]>>, center: [f64; 2]) -> Vec<Triangle> {
     }
     faces
 }
+// The fixtures are convex or star-shaped about the origin of the cap fan.
+#[allow(dead_code)]
+pub fn prism(points: &[[f64; 2]]) -> Mesh {
+    from_faces(prism_faces(points))
+}
+
+#[allow(dead_code)]
+pub fn prism_faces(points: &[[f64; 2]]) -> Vec<Triangle> {
+    let at = |i: usize, z: f64| [points[i][0], points[i][1], z];
+    let mut faces = Vec::new();
+    for i in 0..points.len() {
+        let j = (i + 1) % points.len();
+        quad(&mut faces, [at(i, 0.), at(j, 0.), at(j, 2.), at(i, 2.)]);
+    }
+    for i in 1..points.len() - 1 {
+        faces.push([at(0, 2.), at(i, 2.), at(i + 1, 2.)]);
+        faces.push([at(0, 0.), at(i + 1, 0.), at(i, 0.)]);
+    }
+    faces
+}
+
+#[allow(dead_code)]
+pub fn diamond_hole_faces() -> Vec<Triangle> {
+    let outer = [[0., 0.], [8., 0.], [8., 8.], [0., 8.]];
+    let diamond = [[4., 2.], [6., 4.], [4., 6.], [2., 4.]];
+    let at = |p: [f64; 2], z| [p[0], p[1], z];
+    let mut faces = Vec::new();
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        let (a, b, c, d) = (outer[i], outer[j], diamond[i], diamond[j]);
+        quad(&mut faces, [at(a, 0.), at(b, 0.), at(b, 2.), at(a, 2.)]);
+        quad(&mut faces, [at(d, 0.), at(c, 0.), at(c, 2.), at(d, 2.)]);
+        quad(&mut faces, [at(a, 2.), at(b, 2.), at(d, 2.), at(c, 2.)]);
+        quad(&mut faces, [at(b, 0.), at(a, 0.), at(c, 0.), at(d, 0.)]);
+    }
+    faces
+}
